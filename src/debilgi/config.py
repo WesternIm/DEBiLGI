@@ -56,6 +56,15 @@ def sleep_replay_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def attention_enabled() -> bool:
+    """``DEBILGI_ATTENTION=1`` (stage Н7): an elliptic «какой?» is bound to a noun of the last
+    turns by soft attention (agreement of the interrogative, recency, similarity of the word
+    vectors), and a repair names that noun instead of asking «о чём?». Off by default. Read per
+    call."""
+    return os.environ.get("DEBILGI_ATTENTION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def habituation_enabled() -> bool:
     """``DEBILGI_HABITUATION=1`` (stage Н4): the agent tires of a clause skeleton it has used in
     this channel lately, by the same decay and genome constants as boredom (4.33), so among

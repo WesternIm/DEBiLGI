@@ -277,6 +277,121 @@ def ellipsis_variable(text: str) -> dict | None:
     return None
 
 
+# What a form of «какой» can agree with (closed paradigm): (gender, number) pairs.
+_WHICH_AGREES = {
+    "какой": {("masculine", "singular"), ("feminine", "singular")},
+    "какого": {("masculine", "singular"), ("neuter", "singular")},
+    "какому": {("masculine", "singular"), ("neuter", "singular")},
+    "каким": {("masculine", "singular"), ("neuter", "singular"), (None, "plural")},
+    "каком": {("masculine", "singular"), ("neuter", "singular")},
+    "какая": {("feminine", "singular")},
+    "какую": {("feminine", "singular")},
+    "какою": {("feminine", "singular")},
+    "какое": {("neuter", "singular")},
+    "какие": {(None, "plural")},
+    "каких": {(None, "plural")},
+    "какими": {(None, "plural")},
+}
+ATTENTION_DECAY = math.log(2.0)  # a turn further back weighs half as much
+ATTENTION_SIMILARITY = 2.0  # weight of the word-vector similarity between query and key
+ATTENTION_HORIZON = 6  # turns looked back
+ATTENTION_DOMINANCE = 0.5  # the winner must hold more than this share of attention
+
+
+def attend_antecedent(text: str, turns: tuple[str, ...], embeddings=None) -> dict | None:
+    """Stage Н7: soft attention of an elliptic «какой?» over the nouns of the last turns.
+
+    The query is the interrogative (what it can agree with) and the content words said with it;
+    each noun of the last ``ATTENTION_HORIZON`` turns is a key. A key that cannot agree with the
+    interrogative gets no attention; a question with its own noun («какой породы?») is not
+    elliptic and binds nothing. The logit is
+    ``-decay·distance + similarity·cos(query, key)``; attention is the softmax of the logits.
+    The winner binds only when it holds more than half of the attention: a spread attention is
+    not an antecedent. Returns ``{"lemma", "features", "weight", "turn"}`` or None.
+    """
+    variable = ellipsis_variable(text)
+    if not variable or variable["role"] != "attribute":
+        return None
+    structure = analyze_structured_utterance(text)
+    words = [t for t in structure.tokens if t.surface[:1].isalnum()]
+    which = next((t for t in words if t.lemma == "какой"), None)
+    if which is None:
+        return None
+    agrees = _WHICH_AGREES.get(which.surface.casefold(), set())
+    own = [t for t in words if t.part_of_speech == "noun"]
+    if own:
+        # «какой породы?» names its own head: what it is asked of is that noun's owner, and a
+        # repair that names the owner alone was seen to be unrealizable (left as it was)
+        return None
+    query = [t.lemma for t in words
+             if t.part_of_speech in {"verb", "adjective"} and t.lemma != "какой"]
+    asked: set[str] = set()
+    keys: dict[str, tuple[float, dict, int]] = {}
+    recent = [turn for turn in turns if turn.partition(": ")[2]][-ATTENTION_HORIZON:]
+    for distance, turn in enumerate(reversed(recent)):
+        said = turn.partition(": ")[2]
+        for token in analyze_structured_utterance(said).tokens:
+            if (token.part_of_speech != "noun" or token.lemma in asked
+                    or not token.surface[:1].isalpha()
+                    or not _agrees(token, agrees)):
+                continue
+            similarity = max((embeddings.cosine(q, token.lemma) for q in query),
+                             default=0.0) if embeddings is not None else 0.0
+            logit = -ATTENTION_DECAY * distance + ATTENTION_SIMILARITY * similarity
+            if token.lemma not in keys or keys[token.lemma][0] < logit:
+                keys[token.lemma] = (logit, dict(token.grammatical_features), distance)
+    if not keys:
+        return None
+    top = max(keys.values(), key=lambda item: item[0])[0]
+    total = sum(math.exp(logit - top) for logit, _, _ in keys.values())
+    lemma, (logit, features, distance) = max(keys.items(), key=lambda item: item[1][0])
+    weight = 1.0 / total
+    if weight <= ATTENTION_DOMINANCE:
+        return None
+    return {"lemma": lemma, "features": features, "weight": round(weight, 4), "turn": distance}
+
+
+def _agrees(token, agrees: set) -> bool:
+    features = dict(token.grammatical_features)
+    number = features.get("number")
+    if number == "plural":
+        return (None, "plural") in agrees
+    return (features.get("gender"), number) in agrees
+
+
+def _asked_about(evidence: tuple, attended: dict | None):
+    """``спрашивать(ты, о что?)``, or with an attended antecedent the polar
+    ``спрашивать(ты, о <noun>)?`` («ты спрашиваешь о книге?»)."""
+    from debilgi.language.productive_nlg import (
+        ClauseThought,
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
+    )
+
+    verb = ConceptLexeme("спрашивать", "спрашивать", "verb", (("tense", "present"),))
+    you = SemanticDependency("subject", ConceptArgument(ConceptLexeme("ты", "ты", "pronoun")))
+    if attended is None:
+        return ClauseThought(verb, (you, SemanticDependency("topic", ConceptArgument(
+            ConceptLexeme("что", "что", "pronoun"), preposition="о",
+            grammatical_case="prepositional"))), clause_kind="question", focus_role="topic",
+            confidence=0.78 ** 2, evidence=evidence)
+    noun = ConceptLexeme(attended["lemma"], attended["lemma"], "noun", tuple(
+        (k, v) for k, v in attended["features"].items() if k in {"gender", "number", "animacy"}))
+    return ClauseThought(verb, (you, SemanticDependency("topic", ConceptArgument(
+        noun, preposition="о", grammatical_case="prepositional"))), clause_kind="question",
+        confidence=0.78 * attended["weight"], evidence=evidence)
+
+
+def _attention_evidence(event, attended: dict | None, thought) -> tuple:
+    if attended is None:
+        return ()
+    from debilgi.language.generative_planner import SemanticEvidence
+
+    return (SemanticEvidence(event.event_id, "attention",
+                             f"{attended['lemma']}:{attended['weight']}", thought),)
+
+
 def thought_content_enabled_now() -> bool:
     from debilgi.config import thought_content_enabled
 
@@ -3335,18 +3450,12 @@ class DialogueStructureLearning:
         if "спрашивать" not in operations:
             return None
         source = operations["спрашивать"]
-        thought = ClauseThought(ConceptLexeme("спрашивать", "спрашивать", "verb", (
-            ("tense", "present"),)), (
-                SemanticDependency("subject", ConceptArgument(
-                    ConceptLexeme("ты", "ты", "pronoun"))),
-                SemanticDependency("topic", ConceptArgument(ConceptLexeme("что", "что", "pronoun"),
-                                                           preposition="о",
-                                                           grammatical_case="prepositional")),
-            ), clause_kind="question", focus_role="topic", confidence=0.78 ** 2,
-            evidence=(source,))
+        attended = self._attended_antecedent(event, context)
+        thought = _asked_about((source,), attended)
         return DerivedPlan(MessagePlan(goal, thought, speech_act="clarify_variable",
                                       mixture=(("reaction", 1.0),)), "ask_unbound_variable", (
-            SemanticEvidence(source, "human_question_grammar", "", thought),))
+            SemanticEvidence(source, "human_question_grammar", "", thought),
+            *_attention_evidence(event, attended, thought)))
 
     async def _ignorance_identity(self, event, prior):
         """(question, query, word): «кто/что X?» for the world topic of a delivered limit, or None.
@@ -3495,6 +3604,18 @@ class DialogueStructureLearning:
                 clause_kind="question", focus_role="purpose", confidence=0.78 ** 2,
                 evidence=source)
         else:
+            attended = self._attended_antecedent(event, context) if not pressed else None
+            if attended is not None:
+                # (Н7, flag only) the elliptic «какой?» attends to a noun of the last turns: the
+                # repair names what it understood instead of asking «о чём?»
+                kind, source = "attended", (seen["спрашивать"],)
+                thought = _asked_about(source, attended)
+                plan = MessagePlan(reader_goal(context.structure), thought,
+                                   speech_act="question", mixture=(("reaction", 1.0),))
+                return (DerivedPlan(plan, "repair", (
+                    SemanticEvidence(source[0], "human_question_grammar", kind, thought),
+                    *_attention_evidence(event, attended, thought),
+                    SemanticEvidence(event.event_id, "inner_failure", reason, thought))),)
             kind, source = "variable", (seen["спрашивать"],)
             thought = ClauseThought(verb, (you, SemanticDependency(
                 "topic", ConceptArgument(ConceptLexeme("что", "что", "pronoun"),
@@ -3506,6 +3627,21 @@ class DialogueStructureLearning:
         return (DerivedPlan(plan, "repair", (
             SemanticEvidence(source[0], "human_question_grammar", kind, thought),
             SemanticEvidence(event.event_id, "inner_failure", reason, thought)), "что"),)
+
+    @staticmethod
+    def _attended_antecedent(event, context) -> dict | None:
+        """Stage Н7 (``DEBILGI_ATTENTION``): the noun an elliptic «какой?» attends to."""
+        from debilgi.config import attention_enabled
+
+        if not attention_enabled():
+            return None
+        from debilgi.language import distributional
+
+        turns = getattr(context, "consultation_messages", ())
+        if not turns:
+            return None
+        return attend_antecedent(getattr(context, "turn_prompt", "") or context.prompt, turns,
+                                 distributional.for_guild(event.guild_id))
 
     async def _words_seen(self, event, lemma: str, stem: str) -> str | None:
         """The id of a turn of a person (not a bot) of this server that used `lemma`."""
