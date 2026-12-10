@@ -37,6 +37,16 @@ def dense_outcomes_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def expected_utility_enabled() -> bool:
+    """``DEBILGI_EXPECTED_UTILITY=1`` (stage Н3): what a move costs with a person is the expected
+    worth of that person's predicted reactions, each reaction worth what the agent's explicit
+    rewards after it have shown; off by default. With no such experience every reaction keeps the
+    worth the reception cost gives it (unwelcome -1, else 0), so the choice is unchanged until
+    experience moves it. Read per call."""
+    return os.environ.get("DEBILGI_EXPECTED_UTILITY", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def alternatives_enabled() -> bool:
     """``DEBILGI_ALTERNATIVES=1`` (stage Н2, first step): record which kinds of move the agent
     had to choose from on each turn and which kinds it never got; off by default. Diagnostic only:

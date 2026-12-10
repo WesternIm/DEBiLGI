@@ -245,6 +245,38 @@ def reception_cost(move: str, trust: dict[str, float]) -> float:
     return sum(trust.get(reaction, 0.0) for reaction in unwelcome)
 
 
+# (Н3) how many observations the worth a reaction starts with counts for: the same two checks
+# after which a person's forecast acts
+UTILITY_PRIOR_WEIGHT = 2.0
+
+
+def reaction_prior(move: str, reaction: str) -> float:
+    """The worth a reaction starts with, before experience: the reception cost read as a worth
+    (a reaction the move is never meant to get -1, any other 0)."""
+    unwelcome = _UNWELCOME | ({"laughed"} if move in {"serious", "stance"} else set())
+    return -1.0 if reaction in unwelcome else 0.0
+
+
+def expected_reception(move: str, trust: dict[str, float],
+                       learned: dict[tuple[str, str], tuple[float, int]]) -> tuple[float, dict]:
+    """(Н3) Σ_r p(r | move, person) · U(r): the worth of what this person is predicted to do after
+    the move. U(r) starts at the prior and is moved by the explicit rewards that followed r after
+    this kind of move (a mean shrunk to the prior by UTILITY_PRIOR_WEIGHT). «pressed» is weighed as
+    `unclosed`. With no experience the result is exactly -reception_cost(move, trust)."""
+    parts: dict[str, dict] = {}
+    value = 0.0
+    for reaction, p in sorted(trust.items()):
+        if reaction == "pressed":
+            continue
+        total, samples = learned.get((move, reaction), (0.0, 0))
+        worth = ((reaction_prior(move, reaction) * UTILITY_PRIOR_WEIGHT + total)
+                 / (UTILITY_PRIOR_WEIGHT + samples))
+        value += p * worth
+        parts[reaction] = {"p": round(p, 4), "worth": round(worth, 4), "samples": samples,
+                           "contribution": round(p * worth, 4)}
+    return value, parts
+
+
 async def reweigh_person(database: Database, hypothesis_ids, now: datetime) -> int:
     """Trust of person hypotheses from their evidence, each weighing 2^(-age/T_S): the day-time
     update and the night's recount are the same function. Evidence counts are the raw counts."""
@@ -593,6 +625,10 @@ class MeaningIntentRepository:
         # the person is for the agent
         forecast = await self.person_forecast(event) if ledger is not None else {}
         standing = await self.person_standing(event) if ledger is not None else None
+        from debilgi.config import expected_utility_enabled
+
+        learned = (await self.reaction_worths(event)
+                   if ledger is not None and forecast and expected_utility_enabled() else None)
         expressed = tuple(p for p in proposals if p.plan.key in review.get("viable_plan_keys", ())
                           or (playing or opining) and p.plan.knowledge_limit is not None)
         if expressed:
@@ -693,10 +729,15 @@ class MeaningIntentRepository:
             seen = forecast.get(move)
             # a kind of move tested fewer than twice by this person's reactions does not act
             acts = bool(seen) and seen["checks"] >= 2
+            utility = (expected_reception(move, seen["trust"], learned)
+                       if acts and learned is not None else None)
             person = ({"move": move, **({
                 "checks": seen["checks"], "top": seen["top"], "trust": seen["trust"],
                 "hypotheses": seen["hypotheses"], "acts": acts,
-                "cost": reception_cost(move, seen["trust"]) if acts else 0.0}
+                # (Н3) the cost is minus the expected worth of the predicted reactions
+                "cost": (-utility[0] if utility is not None
+                         else reception_cost(move, seen["trust"]) if acts else 0.0),
+                **({"expected_utility": utility[1]} if utility is not None else {})}
                 if seen else {})} if ledger is not None else None)
             alternatives.append(
                 {
@@ -946,16 +987,18 @@ class MeaningIntentRepository:
             # ids, evidence and the forecast; and, when they decided it, whom they passed over
             others = {a["behavior_key"]: a["person"]["hypotheses"] for a in selection.alternatives
                       if a["plan_key"] != proposal.plan.key
-                      and (a.get("person") or {}).get("cost")}
+                      and (a.get("person") or {}).get("cost", 0.0) > 0}
             basis = {**basis, "person_hypotheses": {
                 "move": person["move"], "forecast": person["top"], "checks": person["checks"],
                 "acts": person["acts"], "cost": person["cost"],
+                **({"expected_utility": person["expected_utility"]}
+                   if "expected_utility" in person else {}),
                 "hypotheses": person["hypotheses"],
                 **({"passed_over_costly": others} if others else {})}}
-        elif any((a.get("person") or {}).get("cost") for a in selection.alternatives):
+        elif any((a.get("person") or {}).get("cost", 0.0) > 0 for a in selection.alternatives):
             basis = {**basis, "person_hypotheses": {"passed_over_costly": {
                 a["behavior_key"]: a["person"]["hypotheses"] for a in selection.alternatives
-                if (a.get("person") or {}).get("cost")}}}
+                if (a.get("person") or {}).get("cost", 0.0) > 0}}}
         await self._database.execute(
             """UPDATE language_meaning_intentions SET behavior_key=?, operation=?,
                plan_key=?, plan_json=?, expected_reward=?, expected_outcome=?, sample_count=?,
@@ -1449,10 +1492,38 @@ class MeaningIntentRepository:
         """Operation -> what this person's reactions predict it costs (4.42, flag only): the
         kinds of move that the person, tested twice or more, meets with laughter (for a serious
         move), hostility or rejection. Like `unclosed_by_operation`, it opens alternatives."""
+        from debilgi.config import expected_utility_enabled
+
         forecast = await self.person_forecast(event)
-        costly = {move: reception_cost(move, entry["trust"]) for move, entry in forecast.items()
-                  if entry["checks"] >= 2}
-        return {move: cost for move, cost in costly.items() if cost}
+        learned = (await self.reaction_worths(event)
+                   if forecast and expected_utility_enabled() else None)
+        costly = {move: (-expected_reception(move, entry["trust"], learned)[0]
+                         if learned is not None else reception_cost(move, entry["trust"]))
+                  for move, entry in forecast.items() if entry["checks"] >= 2}
+        return {move: cost for move, cost in costly.items() if cost > 0}
+
+    async def reaction_worths(self, event: Event) -> dict[tuple[str, str], tuple[float, int]]:
+        """(Н3) (move, reaction) -> (sum of the agent's explicit rewards, count): what a reaction
+        to a kind of move has been worth to the agent on this server, from turns where both the
+        person's reaction and an explicit reward were observed. It is the agent's own value of an
+        outcome, not a fact about anyone; another server is never read."""
+        rows = await self._database.fetchall(
+            """SELECT DISTINCT i.intention_id, json_extract(e.details_json, '$.move') AS move,
+                      json_extract(e.details_json, '$.reaction') AS reaction, i.reward
+               FROM continuous_cognition_evidence e
+               JOIN continuous_cognition_hypotheses h ON h.hypothesis_id = e.hypothesis_id
+               JOIN language_meaning_intentions i
+                 ON i.intention_id = json_extract(e.details_json, '$.intention_id')
+               WHERE h.guild_id=? AND h.signature LIKE 'person:%' AND e.relation='supports'
+                 AND i.guild_id=? AND i.status='observed' AND i.reward IS NOT NULL
+                 AND e.observed_at <= ?""",
+            (event.guild_id, event.guild_id, event.utc_timestamp.isoformat()))
+        learned: dict[tuple[str, str], tuple[float, int]] = {}
+        for row in rows:
+            key = (str(row["move"]), str(row["reaction"]))
+            total, count = learned.get(key, (0.0, 0))
+            learned[key] = (total + float(row["reward"]), count + 1)
+        return learned
 
     async def person_forecast(self, event: Event) -> dict[str, dict]:
         """Move kind -> what THIS person is predicted to do after it (4.42, flag only).
