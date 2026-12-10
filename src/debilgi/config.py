@@ -26,6 +26,26 @@ def thought_content_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def dense_outcomes_enabled() -> bool:
+    """``DEBILGI_DENSE_OUTCOMES=1`` (stage Н1): a person's next message right after the agent's turn
+    to them is read as their reaction to it even without a Discord reply link; off by default.
+
+    It feeds what the agent learns of reactions (consequences, the person forecast), never reward,
+    a goal or a fact. Read per call, like ``DEBILGI_THOUGHT_CONTENT``.
+    """
+    return os.environ.get("DEBILGI_DENSE_OUTCOMES", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def alternatives_enabled() -> bool:
+    """``DEBILGI_ALTERNATIVES=1`` (stage Н2, first step): record which kinds of move the agent
+    had to choose from on each turn and which kinds it never got; off by default. Diagnostic only:
+    it changes no proposal and no choice.
+    """
+    return os.environ.get("DEBILGI_ALTERNATIVES", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def _path_from_env(name: str, default: str, root: Path) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else root / value

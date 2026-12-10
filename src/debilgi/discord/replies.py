@@ -1593,6 +1593,19 @@ class SafeMentionReplyService:
                 },
             },
         )
+        from debilgi.config import alternatives_enabled
+
+        if alternatives_enabled():
+            from debilgi.experience.meaning_intents import move_families
+
+            await self._trace_step(
+                event.event_id,
+                stage="intent",
+                component="move_families",
+                status="read",
+                summary="kinds of move the agent can choose between on this turn (Н2 diagnostic)",
+                details=move_families(proposals, mode_decision.mode),
+            )
         selection = None
         if self._meaning_intents is not None:
             proposals = tuple(

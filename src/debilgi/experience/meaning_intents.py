@@ -90,6 +90,11 @@ _TERMS_CACHE: dict[str, tuple] = {}
 # frequency of this outcome for this operation, in this context, for this person; no reward.
 UNCLOSED_OUTCOMES = frozenset({"follow_up_question"})
 
+# (stage Н1, ``DEBILGI_DENSE_OUTCOMES`` only) how long after the agent's turn a person's link-less
+# message is still read as the reaction to it: the five minutes within which the observed dialogue
+# structure (058) already pairs a turn with the next participant's one (hand-set, shared).
+NEAREST_TURN_WINDOW = timedelta(minutes=5)
+
 
 def social_half_life() -> float:
     """T_S of plan 4.36 §2.2: a day over (1 - memory_attachment) of the genome (≈ 3.6 days) — the
@@ -197,6 +202,23 @@ def move_type(operation: str, hypothesis_kind: str | None = None) -> str:
     if operation in _COUNTER_OPERATIONS or operation.startswith("clarify_"):
         return "counter"
     return "serious"
+
+
+MOVE_KINDS = ("serious", "counter", "reaction", "play", "stance")
+
+
+def move_families(proposals, mode: str | None = None) -> dict:
+    """What the agent could choose from on a turn (stage Н2 diagnostic, flag only).
+
+    The kinds of move among the proposals that reach the choice, how many proposals there were,
+    the committed response mode, and the kinds that never came: a single proposal, or a single
+    kind, leaves the agent's own choice nothing to choose between.
+    """
+    offered = sorted({move_type(p.operation, dict(p.plan.hypothesis).get("kind"))
+                      for p in proposals})
+    return {"count": len(proposals), "offered": offered, "mode": mode,
+            "missing": [kind for kind in MOVE_KINDS if kind not in offered],
+            "choice_possible": len(proposals) > 1}
 
 
 def reaction_class(text: str, outcome: str, hostile: bool) -> str:
@@ -1106,14 +1128,66 @@ class MeaningIntentRepository:
                 "WHERE guild_id=? AND position_key=?",
                 (view["stance"], score, confidence, prompt.guild_id, key))
 
+    async def _nearest_turn_target(self, event: Event) -> int | None:
+        """The agent's message that a link-less human message answers (stage Н1, flag only).
+
+        Only the person's first message after the agent's latest turn in the channel, when that
+        turn went to this very person, no other turn of the agent came after it, the message
+        names nobody else and it came within NEAREST_TURN_WINDOW. Anything else stays
+        unattributed, as before: a guess about whom a message answers is no consequence.
+        """
+        from debilgi.config import dense_outcomes_enabled
+
+        if (not dense_outcomes_enabled() or event.channel_id is None
+                or event.event_type not in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}):
+            return None
+        bot_id = event.payload.get("bot_user_id")
+        named = {int(user) for user in event.payload.get("mentioned_user_ids") or ()
+                 if isinstance(user, int) and not isinstance(user, bool)}
+        if named - {bot_id}:
+            return None  # the message is addressed to someone else as well
+        latest = await self._database.fetchone(
+            """SELECT intention_id, user_id, response_message_id, status, sent_at
+               FROM language_meaning_intentions
+               WHERE guild_id = ? AND channel_id = ? AND response_message_id IS NOT NULL
+                 AND status IN ('sent', 'observed') AND sent_at < ? AND sent_at >= ?
+               ORDER BY sent_at DESC LIMIT 1""",
+            (event.guild_id, event.channel_id, event.utc_timestamp.isoformat(),
+             (event.utc_timestamp - NEAREST_TURN_WINDOW).isoformat()))
+        if latest is None or latest["status"] != "sent" or latest["user_id"] != event.actor_id:
+            return None
+        if await self._database.fetchone(
+                "SELECT 1 FROM language_meaning_consequences WHERE intention_id = ? LIMIT 1",
+                (latest["intention_id"],)):
+            return None  # the turn already met its reaction
+        earlier = await self._database.fetchone(
+            """SELECT 1 FROM events
+               WHERE guild_id = ? AND channel_id = ? AND actor_id = ? AND event_id != ?
+                 AND event_type IN (?, ?) AND occurred_at > ? AND occurred_at < ?
+               LIMIT 1""",
+            (event.guild_id, event.channel_id, event.actor_id, event.event_id,
+             EventType.MESSAGE_CREATED.value, EventType.MESSAGE_REPLIED.value,
+             latest["sent_at"], event.utc_timestamp.isoformat()))
+        if earlier is not None:
+            return None  # only the first message after the turn reads as the reaction to it
+        return int(latest["response_message_id"])
+
     async def observe(self, event: Event) -> bool:
         if event.payload.get("author_is_bot") or event.actor_id is None:
             return False
         feedback = DEFAULT_FEEDBACK_ATTRIBUTOR.attribute(event)
-        # No nearest-turn attribution, continuation reward or silence penalty.
-        # An explicit target is needed to claim a consequence of this action.
+        # No continuation reward or silence penalty. An explicit target is needed to claim a
+        # consequence of this action; under ``DEBILGI_DENSE_OUTCOMES`` (stage Н1) the person's
+        # first message right after the agent's turn to them is that target too, but such a
+        # nearest-turn reading is a reaction only: it never carries reward.
+        nearest_turn = False
         if feedback.target_message_id is None:
-            return False
+            target = await self._nearest_turn_target(event)
+            if target is None:
+                return False
+            feedback = DEFAULT_FEEDBACK_ATTRIBUTOR.attribute(
+                event, fallback_target_message_id=target)
+            nearest_turn = True
         if event.event_type is EventType.REACTION_REMOVED:
             # Removing a reaction does not mean endorsing its opposite.
             return False
@@ -1138,7 +1212,7 @@ class MeaningIntentRepository:
         claim = plan["claim"]
         outcome = feedback.kind
         effect = None
-        reward = feedback.reward if feedback.is_learnable() else None
+        reward = feedback.reward if feedback.is_learnable() and not nearest_turn else None
         if event.event_type in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}:
             content = str(event.payload.get("content", ""))
             words = set(tokenize(content.casefold()))
@@ -1214,7 +1288,8 @@ class MeaningIntentRepository:
             status="observed", summary="attributed consequence; delivery is recorded separately",
             details={"feedback_event_id": event.event_id, "intention_id": prior["intention_id"],
                      "target_message_id": feedback.target_message_id, "outcome": outcome,
-                     "external_value": reward, "semantic_effect": effect},
+                     "external_value": reward, "semantic_effect": effect,
+                     **({"attribution": "nearest_turn"} if nearest_turn else {})},
             created_at=event.utc_timestamp,
         )
         await self.observe_person(event, prior, outcome)  # (4.42, flag only)
