@@ -130,6 +130,10 @@ class ContinuousCognitionService:
         )
 
     async def stop(self) -> None:
+        vectors = getattr(self, "_vector_task", None)
+        if vectors is not None and not vectors.done():
+            vectors.cancel()
+            await asyncio.gather(vectors, return_exceptions=True)
         if self._task is None:
             return
         self._task.cancel()
@@ -606,6 +610,8 @@ class ContinuousCognitionService:
                 return 0
             await self.review_person_hypotheses()
             await self.consolidate_chat_norms()
+            await self.refresh_word_vectors()
+            await self.consolidate_arbitration()
             produced = 0
             unit = None
             try:
@@ -1190,6 +1196,60 @@ class ContinuousCognitionService:
         guilds = await self._database.fetchall(
             "SELECT DISTINCT guild_id FROM language_observed_exchanges ORDER BY guild_id")
         return sum([await consolidate(self._database, row[0], self._now()) for row in guilds])
+
+    async def consolidate_arbitration(self) -> int:
+        """Night, by server (Н9, flag only): once per sleep cycle the learned choice weights are
+        replayed and partly forgotten (``ArbitrationRepository.sleep_consolidate``)."""
+        from debilgi.config import sleep_replay_enabled
+
+        repository = getattr(self, "_arbitration", None)
+        if repository is None or not sleep_replay_enabled():
+            return 0
+        runtime = await self._database.fetchone(
+            "SELECT sleep_cycles FROM continuous_cognition_runtime WHERE runtime_id=1")
+        cycle = int(runtime["sleep_cycles"]) if runtime is not None else 0
+        done = getattr(self, "_consolidated", {})
+        self._consolidated = done
+        guilds = await self._database.fetchall(
+            "SELECT DISTINCT guild_id FROM language_arbitration_decisions ORDER BY guild_id")
+        count = 0
+        for row in guilds:
+            if done.get(row[0]) == cycle:
+                continue
+            done[row[0]] = cycle
+            await repository.sleep_consolidate(row[0], self._now())
+            count += 1
+        return count
+
+    async def refresh_word_vectors(self) -> int:
+        """Night, by server (Н6, flag only): the server's own word vectors are recounted from the
+        messages people wrote there, at most once a day. They say which words are used alike,
+        never what is true; nothing transfers between servers."""
+        from debilgi.language import distributional
+
+        if not distributional.enabled():
+            return 0
+        running = getattr(self, "_vector_task", None)
+        if running is not None and not running.done():
+            return 0
+        guilds = await self._database.fetchall(
+            "SELECT DISTINCT guild_id FROM events WHERE event_type IN "
+            "('MESSAGE_CREATED', 'MESSAGE_REPLIED') ORDER BY guild_id")
+        stale = [row[0] for row in guilds if distributional.stale(row[0])]
+        if not stale:
+            return 0
+
+        async def rebuild_all() -> None:
+            # minutes of CPU off the event loop; the sleep lock is not held, so a tag that
+            # wakes the bot is never kept waiting by the recount
+            for guild_id in stale:
+                try:
+                    await distributional.rebuild(self._database, guild_id)
+                except Exception:
+                    logger.exception("sleep=word_vectors_failed guild=%s", guild_id)
+
+        self._vector_task = asyncio.create_task(rebuild_all())
+        return len(stale)
 
     async def review_person_hypotheses(self) -> int:
         """Night, by person (4.42, flag only): the trust of every hypothesis about a person is

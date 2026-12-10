@@ -32,6 +32,7 @@ from debilgi.language.arbitration import (
     ArbitrationProfile,
     ResponseArbitrator,
     ResponseCandidate,
+    expert_profile,
 )
 from debilgi.language.arbitration_repository import ArbitrationRepository
 from debilgi.language.archive_repository import ArchiveRepository
@@ -2048,6 +2049,12 @@ class SafeMentionReplyService:
             if self._arbitration_repository is not None
             else ArbitrationProfile.baseline(event.guild_id)
         )
+        from debilgi.config import gain_modulation_enabled
+
+        if gain_modulation_enabled() and context.turn_form is not None:
+            # (Н5) the expert for this kind of incoming turn; without its own experience it is
+            # the guild profile
+            profile = expert_profile(profile, context.turn_form.kind)
         structural_weights = (
             await self._arbitration_repository.structural_weights(event.guild_id)
             if self._arbitration_repository is not None

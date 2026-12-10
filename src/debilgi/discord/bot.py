@@ -370,6 +370,7 @@ class DebilgiBot(commands.Bot):
         )
         self.reply_service.sleep_cognition = self.continuous_cognition
         self.continuous_cognition._replay = self.reply_service.replay_sleep_episode
+        self.continuous_cognition._arbitration = self.arbitration_repository
         self.continuous_cognition._maintenance = (
             self._sleep_maintenance
         )

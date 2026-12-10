@@ -77,7 +77,8 @@ async def consequences(db):
         " FROM language_meaning_consequences ORDER BY observed_at")]
 
 
-async def test_without_the_flag_a_linkless_message_closes_nothing(database):
+async def test_without_the_flag_a_linkless_message_closes_nothing(database, monkeypatch):
+    monkeypatch.setenv("DEBILGI_DENSE_OUTCOMES", "0")
     repo = MeaningIntentRepository(database, exploration_rate=0)
     await turn(database, repo, "p", 0)
     assert not await say(database, repo, message("next", 5, "понятно"))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -300,6 +301,56 @@ DEFAULT_SOURCE_BIASES: Mapping[str, float] = MappingProxyType(
     }
 )
 
+# (Н5, flag only) the state the feature weights are modulated by: the same affect vector the
+# personal choice reads (``choice_context.affect``); a missing component is 0.
+GAIN_STATE = (
+    "emotion_valence", "emotion_arousal", "emotion_dominance", "emotion_novelty",
+    "emotion_affiliation", "state_interest", "state_tension", "state_uncertainty",
+)
+GAIN_PREFIX = "gain:"
+EXPERT_PREFIX = "act:"
+EXPERT_PRIOR = 20.0
+
+
+def gain_state(candidate) -> dict[str, float]:
+    """The state vector of one candidate's choice, rounded so that stored and live agree."""
+    context = candidate.metadata.get("choice_context")
+    affect = context.get("affect", {}) if isinstance(context, Mapping) else {}
+    return {name: round(float(affect.get(name, 0.0) or 0.0), 6) for name in GAIN_STATE}
+
+
+def gain(weights: Mapping[str, float], name: str, state: Mapping[str, float]) -> float:
+    """``sum_k M[name, k] * s_k`` from the ``gain:<feature>:<state>`` entries of a profile."""
+    return sum(float(weights.get(f"{GAIN_PREFIX}{name}:{key}", 0.0)) * value
+               for key, value in state.items() if value)
+
+
+def expert_profile(profile, act: str | None):
+    """(Н5) the guild profile specialized to the kind of the incoming turn: each weight is the
+    guild weight plus the turn kind's learned offset, trusted by ``n / (n + 20)`` of that kind's
+    own observations. With no observations it is the guild profile under the expert's id (so the
+    feedback on its decision knows which kind it was)."""
+    if not act:
+        return profile
+    prefix = f"{EXPERT_PREFIX}{act}:"
+    n = float(profile.weights.get(f"{prefix}#observations", 0.0))
+    trust = n / (n + EXPERT_PRIOR)
+    weights = dict(profile.weights)
+    if trust:
+        for name in DEFAULT_WEIGHTS:
+            offset = float(profile.weights.get(prefix + name, 0.0))
+            if offset:
+                weights[name] = max(0.05, min(3.0, float(weights.get(
+                    name, DEFAULT_WEIGHTS[name])) + trust * offset))
+    return replace(profile, profile_id=f"{profile.profile_id}:act:{act}",
+                   weights=MappingProxyType(weights))
+
+
+def expert_act(profile_id: str) -> str | None:
+    marker = ":act:"
+    return profile_id.rsplit(marker, 1)[1] if marker in profile_id else None
+
+
 _PENALTY_NAMES = frozenset(
     {
         "prompt_echo_penalty",
@@ -352,6 +403,9 @@ class ScoredCandidate:
     # (Н4, flag only) tiredness of the candidate's clause skeleton in this channel: it orders only
     # wordings of one answer status (the personal surface choice), never an answer against a limit.
     construction_fatigue: float = 0.0
+    # (Н5, flag only) the state the weights were modulated by; stored with the candidate so the
+    # feedback on this choice moves the modulation by the state it was made in.
+    gain_state: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -751,9 +805,32 @@ class ResponseArbitrator:
         measured_features = {
             name: value for name, value in features.as_dict().items() if value is not None
         }
+        admission_features = measured_features
+        from debilgi.language import distributional
+
+        embeddings = distributional.for_guild(profile.guild_id)
+        if embeddings is not None and measured_features.get("topic_continuity") is not None:
+            # (Н6, flag only) a lemma used like one of the prompt's counts as the same topic,
+            # by its cosine; ranking only: admission keeps the exact overlap
+            soft = distributional.soft_overlap(
+                set(content_lemmas(candidate.text)),
+                set(content_lemmas(prompt)) or set(focus_concepts), embeddings)
+            if soft > measured_features["topic_continuity"]:
+                measured_features = {**measured_features, "topic_continuity": soft}
+        from debilgi.config import gain_modulation_enabled
+
+        state = gain_state(candidate) if gain_modulation_enabled() else {}
+
+        def effective(name: str) -> float:
+            weight = float(profile.weights.get(name, DEFAULT_WEIGHTS.get(name, 0.0)))
+            if state:
+                # (Н5) gating: the same weight counts more or less in another state; M=0 → w
+                weight *= 1.0 + math.tanh(gain(profile.weights, name, state))
+            return weight
+
         for name, value in measured_features.items():
             assert value is not None
-            weight = float(profile.weights.get(name, DEFAULT_WEIGHTS.get(name, 0.0)))
+            weight = effective(name)
             components[name] = -weight * value if name in _PENALTY_NAMES else weight * value
         source_bias = float(
             profile.source_biases.get(
@@ -764,7 +841,7 @@ class ResponseArbitrator:
         components["source_bias"] = source_bias
         maximum = (
             sum(
-                float(profile.weights.get(name, DEFAULT_WEIGHTS.get(name, 0.0)))
+                effective(name)
                 for name in measured_features
                 if name not in _PENALTY_NAMES
             )
@@ -787,11 +864,16 @@ class ResponseArbitrator:
         # Feedback about wording ranks admitted answers, but cannot suppress an
         # otherwise grounded answer or turn lack of an answer into evidence.
         admission_score = total
+        if admission_features is not measured_features:
+            # (Н6) the similarity bonus ranks, it never admits
+            admission_score -= effective("topic_continuity") * (
+                measured_features["topic_continuity"] - admission_features["topic_continuity"]
+            ) / max(1.0, maximum)
         if answer_status in {"grounded_answer", "dialogue_response", "hypothesis_answer"}:
-            stable_weights = {name: DEFAULT_WEIGHTS.get(name, 0.0) for name in measured_features}
+            stable_weights = {name: DEFAULT_WEIGHTS.get(name, 0.0) for name in admission_features}
             admission_score = sum(
                 (-1 if name in _PENALTY_NAMES else 1) * stable_weights[name] * value
-                for name, value in measured_features.items()
+                for name, value in admission_features.items()
             ) / max(
                 1.0,
                 sum(
@@ -817,6 +899,7 @@ class ResponseArbitrator:
             spent=bool(bored.get("spent")) if isinstance(bored, Mapping) else False,
             construction_fatigue=float(bored.get("construction") or 0.0)
             if isinstance(bored, Mapping) else 0.0,
+            gain_state=MappingProxyType(state),
         )
 
     @staticmethod

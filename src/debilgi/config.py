@@ -37,6 +37,25 @@ def dense_outcomes_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def gain_modulation_enabled() -> bool:
+    """``DEBILGI_GAIN_MODULATION=1`` (stage Н5): the arbitrator's feature weights are modulated by
+    the agent's current state, ``w_eff = w * (1 + tanh(sum_k M[f, k] * s_k))``, and by the kind
+    of the incoming turn (an expert offset per turn kind, mixed in by ``n / (n + 20)`` of its own
+    observations). Both start at zero, so without experience the choice is the old one; they move
+    only by the same explicit feedback that moves the weights. Off by default. Read per call."""
+    return os.environ.get("DEBILGI_GAIN_MODULATION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def sleep_replay_enabled() -> bool:
+    """``DEBILGI_SLEEP_REPLAY=1`` (stage Н9): once a sleep every server's learned arbitration
+    values drift a little back toward their base (forgetting), and with arbitration learning on
+    the latest explicit feedback is replayed at a quarter of the learning rate. Off by default.
+    Read per call."""
+    return os.environ.get("DEBILGI_SLEEP_REPLAY", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def habituation_enabled() -> bool:
     """``DEBILGI_HABITUATION=1`` (stage Н4): the agent tires of a clause skeleton it has used in
     this channel lately, by the same decay and genome constants as boredom (4.33), so among

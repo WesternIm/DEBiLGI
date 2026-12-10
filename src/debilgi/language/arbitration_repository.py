@@ -6,13 +6,17 @@ import json
 from datetime import datetime
 from types import MappingProxyType
 
+from debilgi.config import gain_modulation_enabled
 from debilgi.events.models import Event
 from debilgi.experience.feedback import DEFAULT_FEEDBACK_ATTRIBUTOR
 from debilgi.language.arbitration import (
     DEFAULT_SOURCE_BIASES,
     DEFAULT_WEIGHTS,
+    EXPERT_PREFIX,
+    GAIN_PREFIX,
     ArbitrationDecision,
     ArbitrationProfile,
+    expert_act,
 )
 from debilgi.language.structural_learning import structural_response_features
 from debilgi.storage.database import Database
@@ -233,7 +237,9 @@ class ArbitrationRepository:
                         candidate.text[:4000],
                         _digest(candidate.text),
                         _json(tuple(fact.as_dict() for fact in candidate.required_facts)),
-                        _json(scored.features.as_dict()),
+                        _json({**scored.features.as_dict(),
+                               **{f"state:{key}": value
+                                  for key, value in scored.gain_state.items()}}),
                         _json(dict(scored.weighted_components)),
                         candidate.source_confidence,
                         scored.total,
@@ -505,16 +511,8 @@ class ArbitrationRepository:
         attribution: float,
         observed_at: datetime,
     ) -> None:
-        rows = await self._database.fetchall(
-            """SELECT source, features_json, selected, total_score
-               FROM language_response_candidates
-               WHERE decision_id = ? AND eligible = 1
-               ORDER BY total_score DESC""",
-            (decision_id,),
-        )
-        winner = next((row for row in rows if bool(row["selected"])), None)
-        alternatives = tuple(row for row in rows if not bool(row["selected"]))[:4]
-        if winner is None or not alternatives:
+        sides = await self._feedback_sides(decision_id)
+        if sides is None:
             return
         profile = await self.profile(guild_id)
         if profile.observations + 1 < self.minimum_feedback_observations:
@@ -532,46 +530,11 @@ class ArbitrationRepository:
                 (new_version, observed_at.isoformat(), feedback_event_id),
             )
             return
-        winner_features = {
-            key: float(value)
-            for key, value in json.loads(str(winner["features_json"])).items()
-            if value is not None
-        }
-        alternative_features = [
-            {
-                key: float(value)
-                for key, value in json.loads(str(row["features_json"])).items()
-                if value is not None
-            }
-            for row in alternatives
-        ]
         weights = dict(profile.weights)
-        deltas: dict[str, float] = {}
-        for name, current in weights.items():
-            winner_value = winner_features.get(name)
-            measured_alternatives = [
-                item[name] for item in alternative_features if name in item
-            ]
-            if winner_value is None or not measured_alternatives:
-                continue
-            alternative = sum(measured_alternatives) / len(measured_alternatives)
-            if name in _PENALTY_FEATURES:
-                winner_value = -winner_value
-                alternative = -alternative
-            direction = winner_value - alternative
-            raw_delta = self.learning_rate * reward * attribution * direction
-            delta = max(-self.maximum_weight_delta, min(self.maximum_weight_delta, raw_delta))
-            weights[name] = max(0.05, min(3.0, current + delta))
-            if delta:
-                deltas[name] = delta
         biases = dict(profile.source_biases)
-        winner_source = str(winner["source"])
-        bias_delta = max(
-            -self.maximum_weight_delta,
-            min(self.maximum_weight_delta, self.learning_rate * reward * attribution),
-        )
-        biases[winner_source] = max(-1.0, min(1.0, biases.get(winner_source, 0.0) + bias_delta))
-        deltas[f"source:{winner_source}"] = bias_delta
+        deltas = await self._learn_from(
+            weights, biases, sides, decision_id=decision_id, reward=reward,
+            attribution=attribution, rate=self.learning_rate)
         new_version = await self._store_profile(
             profile,
             weights=weights,
@@ -585,6 +548,159 @@ class ArbitrationRepository:
                WHERE feedback_event_id = ?""",
             (new_version, _json(deltas), observed_at.isoformat(), feedback_event_id),
         )
+
+    async def _feedback_sides(self, decision_id: str):
+        """(winner features, up to four alternatives' features, winner source) of a decision,
+        or None when there was nothing to compare."""
+        rows = await self._database.fetchall(
+            """SELECT source, features_json, selected, total_score
+               FROM language_response_candidates
+               WHERE decision_id = ? AND eligible = 1
+               ORDER BY total_score DESC""",
+            (decision_id,),
+        )
+        winner = next((row for row in rows if bool(row["selected"])), None)
+        alternatives = tuple(row for row in rows if not bool(row["selected"]))[:4]
+        if winner is None or not alternatives:
+            return None
+        winner_features = {
+            key: float(value)
+            for key, value in json.loads(str(winner["features_json"])).items()
+            if value is not None
+        }
+        alternative_features = [
+            {
+                key: float(value)
+                for key, value in json.loads(str(row["features_json"])).items()
+                if value is not None
+            }
+            for row in alternatives
+        ]
+        return winner_features, alternative_features, str(winner["source"])
+
+    async def _learn_from(
+        self, weights: dict[str, float], biases: dict[str, float], sides, *, decision_id: str,
+        reward: float, attribution: float, rate: float,
+    ) -> dict[str, float]:
+        """One feedback step on ``weights``/``biases`` in place; returns the deltas."""
+        winner_features, alternative_features, winner_source = sides
+        deltas: dict[str, float] = {}
+        directions: dict[str, float] = {}
+        for name, current in tuple(weights.items()):
+            winner_value = winner_features.get(name)
+            measured_alternatives = [
+                item[name] for item in alternative_features if name in item
+            ]
+            if winner_value is None or not measured_alternatives:
+                continue
+            alternative = sum(measured_alternatives) / len(measured_alternatives)
+            if name in _PENALTY_FEATURES:
+                winner_value = -winner_value
+                alternative = -alternative
+            direction = winner_value - alternative
+            raw_delta = rate * reward * attribution * direction
+            delta = max(-self.maximum_weight_delta, min(self.maximum_weight_delta, raw_delta))
+            weights[name] = max(0.05, min(3.0, current + delta))
+            if delta:
+                deltas[name] = delta
+                directions[name] = direction
+        if directions and gain_modulation_enabled():
+            await self._apply_gain_feedback(
+                weights, deltas, decision_id=decision_id, winner_features=winner_features,
+                directions=directions, reward=reward, attribution=attribution, rate=rate)
+        bias_delta = max(
+            -self.maximum_weight_delta,
+            min(self.maximum_weight_delta, rate * reward * attribution),
+        )
+        biases[winner_source] = max(-1.0, min(1.0, biases.get(winner_source, 0.0) + bias_delta))
+        deltas[f"source:{winner_source}"] = bias_delta
+        return deltas
+
+    async def _apply_gain_feedback(
+        self, weights: dict[str, float], deltas: dict[str, float], *, decision_id: str,
+        winner_features: dict[str, float], directions: dict[str, float], reward: float,
+        attribution: float, rate: float | None = None,
+    ) -> None:
+        """(Н5) the same feedback that moved a weight moves its modulation by the state the
+        choice was made in (``dM[f, k] = lr * reward * attribution * direction_f * s_k``) and the
+        offset of the incoming turn's kind (by the weight's own delta). Clipped like weights."""
+        bound = self.maximum_weight_delta
+        state = {key[len("state:"):]: value for key, value in winner_features.items()
+                 if key.startswith("state:") and value}
+        for name, direction in directions.items():
+            for key, value in state.items():
+                entry = f"{GAIN_PREFIX}{name}:{key}"
+                raw = (rate or self.learning_rate) * reward * attribution * direction * value
+                step = max(-bound, min(bound, raw))
+                if step:
+                    weights[entry] = max(-3.0, min(3.0, weights.get(entry, 0.0) + step))
+                    deltas[entry] = step
+        row = await self._database.fetchone(
+            "SELECT weight_profile_id FROM language_arbitration_decisions WHERE decision_id = ?",
+            (decision_id,),
+        )
+        act = expert_act(str(row["weight_profile_id"])) if row is not None else None
+        if act is None:
+            return
+        prefix = f"{EXPERT_PREFIX}{act}:"
+        for name in directions:
+            if name in deltas:
+                entry = prefix + name
+                weights[entry] = max(-3.0, min(3.0, weights.get(entry, 0.0) + deltas[name]))
+        weights[f"{prefix}#observations"] = weights.get(f"{prefix}#observations", 0.0) + 1.0
+
+    async def sleep_consolidate(
+        self, guild_id: int, observed_at: datetime, *, decay: float = 0.02,
+        replay_limit: int = 50, replay_scale: float = 0.25,
+    ) -> dict[str, float]:
+        """(Н9, flag only, once a sleep) forgetting and experience replay.
+
+        Every learned value is pulled toward its base by ``decay`` (weights and source biases to
+        the defaults, the Н5 modulation and turn-kind offsets to zero), so old experience fades
+        and fresh experience weighs more. With learning on, the latest explicit feedback is
+        replayed against the current weights at ``replay_scale`` of the learning rate: the same
+        rule, the same clipping, no new data. Nothing is said, nothing becomes a fact."""
+        profile = await self.profile(guild_id)
+        weights = dict(profile.weights)
+        biases = dict(profile.source_biases)
+        for key, value in tuple(weights.items()):
+            if key in DEFAULT_WEIGHTS:
+                weights[key] = value - decay * (value - DEFAULT_WEIGHTS[key])
+            elif key.startswith((GAIN_PREFIX, EXPERT_PREFIX)) and not key.endswith(
+                    "#observations"):
+                weights[key] = value * (1.0 - decay)
+        for key, value in tuple(biases.items()):
+            biases[key] = value - decay * (value - DEFAULT_SOURCE_BIASES.get(key, 0.0))
+        replayed = 0
+        if self.learning_enabled and profile.observations >= self.minimum_feedback_observations:
+            rows = await self._database.fetchall(
+                """SELECT feedback.decision_id, feedback.reward,
+                          feedback.attribution_confidence
+                   FROM language_arbitration_feedback AS feedback
+                   JOIN language_arbitration_decisions AS decision
+                     ON decision.decision_id = feedback.decision_id
+                   WHERE decision.guild_id = ? AND feedback.applied_at IS NOT NULL
+                   ORDER BY feedback.observed_at DESC LIMIT ?""",
+                (guild_id, replay_limit),
+            )
+            for row in rows:
+                sides = await self._feedback_sides(str(row["decision_id"]))
+                if sides is None:
+                    continue
+                await self._learn_from(
+                    weights, biases, sides, decision_id=str(row["decision_id"]),
+                    reward=float(row["reward"]),
+                    attribution=float(row["attribution_confidence"]),
+                    rate=self.learning_rate * replay_scale)
+                replayed += 1
+        moved = sum(abs(weights.get(k, 0.0) - v) for k, v in profile.weights.items()) + sum(
+            abs(biases.get(k, 0.0) - v) for k, v in profile.source_biases.items())
+        if moved == 0.0 and set(weights) == set(profile.weights):
+            return {"replayed": 0.0, "moved": 0.0}
+        await self._store_profile(
+            profile, weights=weights, source_biases=biases,
+            observations=profile.observations, observed_at=observed_at)
+        return {"replayed": float(replayed), "moved": round(moved, 6)}
 
     async def _store_profile(
         self,
