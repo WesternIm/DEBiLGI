@@ -83,6 +83,7 @@ BOREDOM_PENALTY = 3.0
 # person did not (hand-set).
 PEER_WEIGHT = 0.5  # a single fresh repeat costs about the 1.5 the repeat counter cost before
 _TERMS_CACHE: dict[str, tuple] = {}
+_CONSTRUCTION_CACHE: dict[str, tuple] = {}
 
 
 # A demand the person presses again (a question to the agent's reaction, a repeat, «почему»,
@@ -314,6 +315,7 @@ class BoredomRow:
     scope: str | None = None
     person: bool = True  # said to the one who asks now (else to someone else in the channel)
     material: frozenset = frozenset()  # what the reaction was about: goal topics and roles
+    construction: tuple | None = None  # (Н4, flag only) the clause skeleton of what was said
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,11 +326,14 @@ class BoredomReading:
     repeats: float  # weighted number of earlier equal meanings (the sum inside the exponent)
     sources: tuple[str, ...]
     same_plan: float = 0.0  # the part of it that is the very same plan (equal behavior key)
+    construction: float | None = None  # (Н4, flag only) tiredness of the clause skeleton
 
     def as_data(self) -> dict:
         return {"value": round(self.value, 4), "meaning": round(self.meaning, 4),
                 "surface": round(self.surface, 4), "repeats": round(self.repeats, 4),
-                "same_plan": round(self.same_plan, 4), "sources": list(self.sources)}
+                "same_plan": round(self.same_plan, 4), "sources": list(self.sources),
+                **({"construction": round(self.construction, 4)}
+                   if self.construction is not None else {})}
 
 
 class BoredomLedger:
@@ -370,9 +375,23 @@ class BoredomLedger:
         pull = self.sensitivity
         meaning = 1.0 - math.exp(-pull * same)
         words = 1.0 - math.exp(-pull * surface)
+        construction = None
+        if text and any(row.construction is not None for row in self.rows):
+            # (Н4, flag only) habituation: each earlier turn of the channel built on the same
+            # clause skeleton tires it, by the same decay as everything else here; what was said
+            # to another person counts as the room's (PEER_WEIGHT). A favourite construction
+            # comes back as the journal forgets it. It is kept apart from B (`value`): it only
+            # orders wordings of one answer status, never an answer against a limit.
+            from debilgi.language.communication import surface_construction
+
+            mine_skeleton = surface_construction(text)
+            built = sum(decay_weight(row.age, self.half_life)
+                        * (1.0 if row.person else PEER_WEIGHT)
+                        for row in self.rows if row.construction == mine_skeleton)
+            construction = 1.0 - math.exp(-pull * built)
         return BoredomReading(
             max(meaning, words), meaning, words, same,
-            tuple(i for _, i in sorted(sources, reverse=True)[:8]), identical)
+            tuple(i for _, i in sorted(sources, reverse=True)[:8]), identical, construction)
 
     def latest(self, behavior_key: str) -> BoredomRow | None:
         return next((r for r in self.rows if r.behavior_key == behavior_key), None)
@@ -490,6 +509,9 @@ class MeaningIntentRepository:
 
         if not thought_content_enabled() or event.actor_id is None or event.channel_id is None:
             return None
+        from debilgi.config import habituation_enabled
+
+        habituating = habituation_enabled()
         traits = DEBILGI_GENOME.traits()
         half_life = max(1e-3, 1.0 - traits["patience"]) * BOREDOM_DAY
         now = event.utc_timestamp
@@ -512,11 +534,21 @@ class MeaningIntentRepository:
                 _TERMS_CACHE[row["intention_id"]] = cached
             terms, scope, material = cached
             text = row["response_text"] or ""
+            skeleton = None
+            if habituating and text:
+                skeleton = _CONSTRUCTION_CACHE.get(row["intention_id"])
+                if skeleton is None:
+                    from debilgi.language.communication import surface_construction
+
+                    skeleton = surface_construction(text)
+                    if len(_CONSTRUCTION_CACHE) > 4096:
+                        _CONSTRUCTION_CACHE.clear()
+                    _CONSTRUCTION_CACHE[row["intention_id"]] = skeleton
             entries.append(BoredomRow(
                 row["intention_id"], (now - datetime.fromisoformat(row["sent_at"])).total_seconds(),
                 row["behavior_key"], row["operation"], terms, normalized_response(text),
                 f"receipt:{row['channel_id']}:{row['response_message_id']}", text, scope,
-                row["user_id"] == event.actor_id, material))
+                row["user_id"] == event.actor_id, material, skeleton))
         return BoredomLedger(tuple(entries), traits["novelty_seeking"], half_life)
 
     async def choose(

@@ -349,6 +349,9 @@ class ScoredCandidate:
     # Said so often lately that any admitted wording that is not spent goes before it (but a
     # spent one is still said when nothing else is admitted: B never silences by itself).
     spent: bool = False
+    # (Н4, flag only) tiredness of the candidate's clause skeleton in this channel: it orders only
+    # wordings of one answer status (the personal surface choice), never an answer against a limit.
+    construction_fatigue: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,13 +637,17 @@ class ResponseArbitrator:
         # State determines the preferred utterance length continuously. Exact
         # ties preserve the evidence/activation order, never alphabet or a draw.
         target = traits.get("target_tokens", 12) * (1 + affect.get("state_interest", 0) * .2)
-        features = [s.features.as_dict() for s in options]
+        features = [{**s.features.as_dict(),
+                     **({"construction_fatigue": s.construction_fatigue}
+                        if s.construction_fatigue else {})} for s in options]
         neutral = _neutral_siblings(options)
         selected = max(range(len(options)), key=lambda i: (
             int(not options[i].spent),
             int(options[i].marked_order == 0 or options[i].candidate.metadata.get(
                 "message_plan_key") not in neutral),
-            -options[i].boredom,
+            # (Н4, flag only) a skeleton just used tires like a meaning just said; without the
+            # flag construction_fatigue is 0 and this is B
+            -max(options[i].boredom, options[i].construction_fatigue),
             options[i].total,
             -abs(len(normalized_response(options[i].candidate.text).split()) - target),
             options[i].candidate.metadata.get("meaning_activation", 0.0),
@@ -808,6 +815,8 @@ class ResponseArbitrator:
             marked_order=_marked_order(candidate),
             boredom=float(bored.get("value", 0.0)) if isinstance(bored, Mapping) else 0.0,
             spent=bool(bored.get("spent")) if isinstance(bored, Mapping) else False,
+            construction_fatigue=float(bored.get("construction") or 0.0)
+            if isinstance(bored, Mapping) else 0.0,
         )
 
     @staticmethod

@@ -37,6 +37,16 @@ def dense_outcomes_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def habituation_enabled() -> bool:
+    """``DEBILGI_HABITUATION=1`` (stage Н4): the agent tires of a clause skeleton it has used in
+    this channel lately, by the same decay and genome constants as boredom (4.33), so among
+    wordings of equal standing it prefers a construction it has not just used; off by default. It
+    never changes which meaning is chosen and never ranks a wording above one of a better answer
+    status. Read per call."""
+    return os.environ.get("DEBILGI_HABITUATION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def expected_utility_enabled() -> bool:
     """``DEBILGI_EXPECTED_UTILITY=1`` (stage Н3): what a move costs with a person is the expected
     worth of that person's predicted reactions, each reaction worth what the agent's explicit
