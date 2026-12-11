@@ -313,6 +313,141 @@ ATTENTION_HORIZON = 6  # turns looked back
 ATTENTION_DOMINANCE = 0.5  # the winner must hold more than this share of attention
 
 
+_RECIPROCAL_WORDS = frozenset({
+    "а", "и", "ну", "ты", "вы", "тебя", "вас", "тебе", "вам", "у", "сам", "сама", "сами",
+    "как", "тоже", "насчёт", "насчет", "что", "ещё", "еще",
+})
+_ADDRESSEE_OF = {"я": "ты", "мы": "вы", "мой": "твой", "наш": "ваш"}
+
+
+def _first_person(text: str) -> bool:
+    for word in re.findall(r"[^\W\d_]+", text):
+        reading = DEFAULT_MORPHOLOGY.best(word)
+        if reading is None:
+            continue
+        if reading.lemma in _ADDRESSEE_OF or (
+                reading.part_of_speech == "verb" and reading.person == "first"):
+            return True
+    return False
+
+
+def _second_person(text: str) -> bool:
+    return any((r := DEFAULT_MORPHOLOGY.best(w)) is not None and (
+        r.lemma in {"ты", "вы", "твой", "ваш"}
+        or r.part_of_speech == "verb" and r.person == "second")
+        for w in re.findall(r"[^\W\d_]+", text))
+
+
+def _to_addressee(sentence: str) -> str | None:
+    """The person's own words about themselves, turned to the addressee (я люблю → ты любишь).
+
+    Only grammar changes: the pronoun's person (in its case, number and gender) and the verb's
+    person. Every other word is the person's own.
+    """
+    pieces = []
+    for piece in re.findall(r"[^\W\d_]+|[^\w\s]+|\d+|\s+", sentence):
+        reading = DEFAULT_MORPHOLOGY.best(piece) if piece[:1].isalpha() else None
+        if reading is not None and reading.lemma in _ADDRESSEE_OF:
+            features = {k: v for k, v in (("case", reading.case), ("number", reading.number),
+                                          ("gender", reading.gender)) if v}
+            if reading.lemma in {"я", "мы"}:
+                features.pop("gender", None)
+                features.pop("number", None)
+            turned = DEFAULT_MORPHOLOGY.inflect(_ADDRESSEE_OF[reading.lemma], **features)
+            if turned is None:
+                return None
+            piece = turned[:1].upper() + turned[1:] if piece[:1].isupper() else turned
+        elif reading is not None and reading.part_of_speech == "verb" \
+                and reading.person == "first":
+            turned = DEFAULT_MORPHOLOGY.inflect(piece, person="second")
+            if turned is None:
+                return None
+            piece = turned
+        pieces.append(piece)
+    return "".join(pieces)
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip(" ,;:)(-") for s in re.split(r"[.!?\n…]+", text) if s.strip(" ,;:)(-")]
+
+
+def draft_issues(draft: str, turn: str) -> tuple[str, ...]:
+    """Thinking, last move: the agent reads its own draft back before saying it.
+
+    A draft found by an inner move is a lower-confidence reading, so it must pass what the
+    first pass never needed: it must not hand the turn back (an echo of the person's own
+    words), and a question put to the agent must not get only a question in return (asking
+    instead of answering). Returns the reasons to drop the draft; empty means it may be said.
+    """
+    def words(text):
+        return {t.lemma for t in exchange_analysis(text)[0].tokens
+                if t.surface[:1].isalnum() and t.part_of_speech not in {"particle", "conjunction"}}
+
+    def asks(text):
+        return "?" in text or any(c.clause_kind == "question"
+                                  for c in exchange_analysis(text)[0].clauses)
+
+    def answers(text):
+        # A position on a polar question (the same markers dialogue acts read as one) or a
+        # statement clause is an answer, even when a question follows it.
+        structure = exchange_analysis(text)[0]
+        return (any(c.clause_kind != "question" for c in structure.clauses)
+                or any(t.lemma in {"да", "нет"} for t in structure.tokens))
+
+    issues = []
+    mine = words(draft) - {"ты", "я", "вы", "мы"}
+    if mine and mine <= words(turn):
+        issues.append("echo")
+    if asks(turn) and _second_person(turn) and asks(draft) and not answers(draft):
+        issues.append("question_for_question")
+    return tuple(issues)
+
+
+def restate_reciprocal(text: str, turns: tuple[str, ...]) -> str | None:
+    """Thinking, «переформулировать»: an elliptic return question («а ты?», «а у вас?») restated.
+
+    The omitted part is copied from where the ellipsis takes it: the person's own words about
+    themselves earlier in the same message, or in their previous turn, turned to the addressee
+    («я учусь в институте, а ты?» → «ты учишься в институте?»), or the agent's own last
+    question, which the person answered and now returns. Nothing is added that was not said.
+    """
+    words = re.findall(r"[^\W\d_]+", text.casefold())
+    if not words:
+        return None
+    # The tail is the last run of reciprocal words; it must hold an addressee pronoun.
+    tail = 0
+    while tail < len(words) and words[len(words) - 1 - tail] in _RECIPROCAL_WORDS:
+        tail += 1
+    tail_words = words[len(words) - tail:]
+    if not tail or not {"ты", "вы", "тебя", "вас", "тебе", "вам", "сам", "сама", "сами"} & set(
+            tail_words) or "?" not in text and tail < len(words):
+        return None
+    if tail_words[0] not in {"а", "и", "ну"} and tail < len(words):
+        return None  # «как у тебя дела, у тебя?» is no ellipsis
+    starts = [m.start() for m in re.finditer(
+        rf"(?<![^\W\d_]){re.escape(tail_words[0])}(?![^\W\d_])", text.casefold())]
+    head = text[:starts[-1]] if tail < len(words) and starts else ""
+    if head.strip(" ,.!?)(") and _first_person(head):
+        # Within the message the nearest own clause is the antecedent («меня зовут Влад, я
+        # студент, а ты?» returns «я студент»).
+        clauses = [c.strip() for s in _sentences(head) for c in s.split(",") if c.strip()]
+        own = [c for c in clauses if _first_person(c) and not _second_person(c)]
+        return (f"{turned}?" if own and (turned := _to_addressee(own[-1])) else None)
+    for turn in reversed(turns[-3:]):
+        speaker, separator, said = turn.partition(": ")
+        if not separator:
+            continue
+        if speaker == "agent":
+            asked = [s for s in re.findall(r"[^.!?\n…]*\?", said) if s.strip(" ?")]
+            if asked:
+                return asked[-1].strip()
+            continue  # an exclamation («ого!») is no antecedent: the ellipsis looks past it
+        if speaker == "user" and not head.strip(" ,.!?)(") and _first_person(said):
+            own = [s for s in _sentences(said) if _first_person(s) and not _second_person(s)]
+            return (f"{turned}?" if own and (turned := _to_addressee(own[-1])) else None)
+    return None
+
+
 def attend_antecedent(text: str, turns: tuple[str, ...], embeddings=None) -> dict | None:
     """Stage Н7: soft attention of an elliptic «какой?» over the nouns of the last turns.
 
@@ -4454,7 +4589,11 @@ class DialogueStructureLearning:
     async def forms_for(self, event: Event, prompt: str, *, accepting_report: bool = False,
                         hostile: bool = False,
                         question_admissible: bool | None = None,
+                        generalize: bool = False,
                         ) -> tuple[ObservedDialogueForm, ...]:
+        """``generalize`` (thinking, second move): a core rule learned on another turn kind may
+        answer this one, through the existing bridge (activation × 0.45), when the form shares
+        content with this turn. Off, nothing changes."""
         await self._load_analysis_cache()
         _, act, features = exchange_analysis(prompt)
         reaction = ("acknowledgment" if accepting_report else
@@ -4563,6 +4702,13 @@ class DialogueStructureLearning:
                    and t.semantic_role not in {
                        "pragmatic_marker", "question_target", "time", "duration"}}
         upgrades, constructions, rule_support = rows.projection_totals()
+        followed: dict[str, float] = {}
+        if generalize:
+            # A borrowed rule is weighed by how often its kind of answer has followed this
+            # kind of turn in what was observed: a laugh rarely follows a self-report.
+            kinds = [analyze_turn_form(r["answer"]).kind for r in rows.form_rows(witnessed_acts)
+                     if r["_reaction"] == reaction]
+            followed = {k: kinds.count(k) / len(kinds) for k in set(kinds)}
         grouped, rule_data = {}, {}
         for row_index, row in enumerate(rows.form_rows(witnessed_acts)):
             if row_index % 128 == 0:
@@ -4632,15 +4778,17 @@ class DialogueStructureLearning:
                 if component == "core":
                     if rule is None:
                         continue
+                    bridge = (meaning in {"reciprocal_question", "empathize"} and concern
+                              or meaning == "slot_question"
+                              and reaction in {"self_report", "fragment"}
+                              or directed_retort and reaction == "evaluation"
+                              and "turn:negative_evaluation" in rule["input"])
                     activation = activate_transformation(
-                        rule, current_features,
-                        memory=memory_currents,
-                        bridge=(meaning in {"reciprocal_question", "empathize"} and concern
-                                or meaning == "slot_question"
-                                and reaction in {"self_report", "fragment"}
-                                or directed_retort and reaction == "evaluation"
-                                and "turn:negative_evaluation" in rule["input"]),
-                    )
+                        rule, current_features, memory=memory_currents, bridge=bridge)
+                    if activation <= 0 and generalize and content_overlap and not bridge:
+                        activation = activate_transformation(
+                            rule, current_features, memory=memory_currents, bridge=True
+                        ) * followed.get(form.get("response_turn"), 0.0)
                     if meaning == "express_limit":
                         continue  # factual Unknown belongs to the scoped claim reader
                     if inhibiting and reaction in {"self_report", "emotion"} and meaning in {

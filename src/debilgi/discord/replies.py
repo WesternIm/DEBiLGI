@@ -1073,24 +1073,98 @@ class SafeMentionReplyService:
         not understood. The trace keeps one decision per event: the steps of a first pass that
         is repeated are not written.
         """
-        from debilgi.config import thought_content_enabled
+        from debilgi.config import thinking_enabled, thought_content_enabled
 
-        if not thought_content_enabled():
+        thinking = thinking_enabled()
+        if not thought_content_enabled() and not thinking:
             return await self._canonical_pass(event, utterance, remember=remember)
         held = self._held_steps[event.event_id] = []
         try:
-            result = await self._canonical_pass(event, utterance, remember=remember,
-                                                may_repair=True)
+            result = await self._canonical_pass(
+                event, utterance, remember=remember,
+                may_repair=thought_content_enabled(), may_think=thinking)
         except BaseException:
             self._held_steps.pop(event.event_id, None)
             await self._flush_steps(held)
             raise
         self._held_steps.pop(event.event_id, None)
+        if isinstance(result, _InnerFailure) and thinking:
+            result = await self._think(event, utterance, result, remember=remember)
+            if isinstance(result, str):
+                return result
         if isinstance(result, _InnerFailure):
+            if not thought_content_enabled():
+                # Thinking found nothing either: the first pass is run again to be written.
+                return await self._canonical_pass(event, utterance, remember=remember)
             return await self._canonical_pass(event, utterance, remember=remember,
                                               repair=result.reason)
         await self._flush_steps(held)
         return result
+
+    async def _think(self, event: Event, utterance, failure: _InnerFailure, *,
+                     remember: bool = True):
+        """Thinking (flag): inner moves over meanings before the agent falls silent.
+
+        At most three thoughts, each through the same evidence path as the first pass:
+        «переформулировать» restores what an elliptic counter-question left out, from words
+        already said, and reads the turn again; «обобщить» lets a rule learned on another turn
+        kind answer, through the existing bridge at lower confidence, if it shares content with
+        the turn; «самопроверка» reads every draft a thought found back and drops an echo or a
+        question returned for a question. Moves never add facts. The chain, with what each move
+        found, is written to the trace. Returns the reply or the original failure.
+        """
+        from debilgi.language.dialogue_learning import draft_issues, restate_reciprocal
+
+        context = utterance.context
+        said = getattr(context, "turn_prompt", "") or context.prompt
+        chain: list[dict] = [{"move": "first_pass", "outcome": failure.reason}]
+        reading = utterance
+        restated = restate_reciprocal(said, tuple(context.consultation_messages))
+        moves = []
+        if restated and restated.casefold() != said.casefold():
+            reading = replace(utterance, context=replace(
+                context, prompt=restated, turn_prompt=restated,
+                focus_reason="thinking_restatement"))
+            moves.append(("restate", reading, False))
+        from debilgi.config import thinking_generalize_enabled
+
+        if thinking_generalize_enabled():
+            moves.append(("generalize", reading, True))
+        for move, attempt_reading, generalize in moves:
+            held = self._held_steps[event.event_id] = []
+            try:
+                attempt = await self._canonical_pass(event, attempt_reading, remember=remember,
+                                                     may_think=True, generalize=generalize)
+            except BaseException:
+                self._held_steps.pop(event.event_id, None)
+                await self._flush_steps(held)
+                raise
+            self._held_steps.pop(event.event_id, None)
+            link: dict[str, object] = {"move": move}
+            if move == "restate":
+                link.update({"from": said, "to": restated})
+            chain.append(link)
+            if not (isinstance(attempt, str) and attempt):
+                link["outcome"] = (attempt.reason if isinstance(attempt, _InnerFailure)
+                                   else "nothing")
+                continue
+            issues = draft_issues(attempt, attempt_reading.context.prompt)
+            chain.append({"move": "self_check", "draft": attempt,
+                          "outcome": "rejected" if issues else "accepted",
+                          "issues": list(issues)})
+            link["outcome"] = "draft"
+            if issues:
+                continue
+            await self._trace_step(
+                event.event_id, stage="reasoning", component="thinking",
+                status="resolved", summary="inner moves over meanings before answering",
+                details={"chain": chain})
+            await self._flush_steps(held)
+            return attempt
+        await self._trace_step(
+            event.event_id, stage="reasoning", component="thinking", status="unresolved",
+            summary="inner moves over meanings before answering", details={"chain": chain})
+        return failure
 
     async def _repair_possible(self, event, context, failure, irritation, boredom, allowed) -> bool:
         learning = self._semantic_assimilation.dialogue_learning
@@ -1103,7 +1177,7 @@ class SafeMentionReplyService:
 
     async def _canonical_pass(
         self, event: Event, utterance, *, remember: bool = True, repair: str | None = None,
-        may_repair: bool = False,
+        may_repair: bool = False, may_think: bool = False, generalize: bool = False,
     ) -> str:
         """One pass of the evidence path (see ``_generate_canonical_reply``)."""
         started = perf_counter()
@@ -1308,6 +1382,7 @@ class SafeMentionReplyService:
                     hostile=hostile,
                     question_admissible=(not (recent_reactions and recent_reactions[0][2])
                                          if late_inhibition_enabled() else None),
+                    generalize=generalize,
                 )
             recent_surfaces = await learning.recent_reactions(
                 event, minutes=60, include_repairs=True)
@@ -2147,6 +2222,9 @@ class SafeMentionReplyService:
                     and await self._repair_possible(event, context, failure, irritation,
                                                     boredom, partner_repair_allowed)):
                 # An inner failure is not a decision to be silent: ask what was not understood.
+                return _InnerFailure(failure)
+            if may_think and failure in {"no_observed_social_form", "unrealizable_selected_plan"}:
+                # Thinking (flag): before silence, the turn is read again in other ways.
                 return _InnerFailure(failure)
             self._interlocutor_withhold_reasons[event.event_id] = failure
         decision = replace(decision, latency_ms=(perf_counter() - started) * 1000.0)

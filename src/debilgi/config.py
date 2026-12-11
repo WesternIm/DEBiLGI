@@ -65,6 +65,23 @@ def late_inhibition_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thinking_enabled() -> bool:
+    """``DEBILGI_THINKING=1``: when the first pass finds nothing to say, the agent thinks before
+    falling silent. A bounded chain of inner moves over meanings (restating an elliptic turn
+    first) runs further passes; the chain is written to the trace. Off by default. Read per
+    call."""
+    return os.environ.get("DEBILGI_THINKING", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thinking_generalize_enabled() -> bool:
+    """``DEBILGI_THINKING_GENERALIZE=1`` (with ``DEBILGI_THINKING``): the second inner move,
+    a rule learned on another turn kind answering this one at lower confidence. Off by
+    default: in the 40-dialogue check it found three replies, one of them fitting."""
+    return os.environ.get("DEBILGI_THINKING_GENERALIZE", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def attention_enabled() -> bool:
     """``DEBILGI_ATTENTION=1`` (stage Н7): an elliptic «какой?» is bound to a noun of the last
     turns by soft attention (agreement of the interrogative, recency, similarity of the word
