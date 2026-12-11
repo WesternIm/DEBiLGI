@@ -249,10 +249,24 @@ def assess_predicate_valency(
     complement_roles: frozenset[str] = frozenset(),
     implicit_subject: bool = False,
     imperative: bool = False,
+    object_case: str | None = None,
 ) -> ValencyAssessment:
-    """Check whether an isolated proposition supplies its core arguments."""
+    """Check whether an isolated proposition supplies its core arguments.
+
+    ``object_case`` is the case of the direct object. With ``DEBILGI_THOUGHT_LANGUAGE`` an
+    instrumental object («работаю учителем», «увлекаюсь музыкой») is an oblique the verb takes
+    in the instrumental, not the accusative object a profile or a reflexive verb rules out, so it
+    is no anomaly; it still fills a profile's object slot when the profile has one.
+    """
 
     normalized = lemma.casefold()
+    from debilgi.config import thought_content_enabled, thought_language_enabled
+
+    if object_case == "instrumental" and thought_language_enabled() and "direct_object" in (
+            present_roles):
+        profile = predicate_valency(normalized)
+        if profile is None or "direct_object" not in {slot.role for slot in profile.slots}:
+            present_roles = present_roles - {"direct_object"}
     profile = predicate_valency(normalized)
     available = set(present_roles)
     available.update(complement_roles)
@@ -283,10 +297,9 @@ def assess_predicate_valency(
         for slot in profile.slots
         if slot.required_in_isolated_fact and slot.role not in available
     )
-    from debilgi.config import thought_content_enabled
-
     # (4.41, flag only) the infinitive of «любить спать» likewise stands for the object
-    infinitive_object = (thought_content_enabled() and "action_complement" in available
+    infinitive_object = ((thought_content_enabled() or thought_language_enabled())
+                         and "action_complement" in available
                          and "direct_object" in missing and "action_complement" in present_roles)
     if (normalized == "хотеть" or infinitive_object) and (
             "action_complement" in available and "direct_object" in missing):

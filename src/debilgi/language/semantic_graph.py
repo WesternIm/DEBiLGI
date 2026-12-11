@@ -182,7 +182,6 @@ _ASKED_ADVERB_ROLE = {
     "где": "location", "куда": "location", "откуда": "location",
     "как": "manner", "когда": "manner", "почему": "cause", "зачем": "cause",
 }
-_ASKED_TOPIC_PREPOSITIONS = frozenset({"о", "об", "обо", "про"})
 
 
 def read_thought(
@@ -208,7 +207,7 @@ def read_thought(
     )
     thought = parse_proposition(
         structure, perspective=perspective, allow_question=True, tree=True,
-        possessive_deixis=True, action_object=True,
+        possessive_deixis=True, action_object=True, evaluation=True, language=True,
     )
     if thought is None or len(structure.clauses) != 1:
         return thought
@@ -243,10 +242,12 @@ def read_thought(
         role, case = _ASKED_ADVERB_ROLE[token.lemma], None
     elif token.lemma not in {"что", "кто"}:
         return None
-    elif preposition in _ASKED_TOPIC_PREPOSITIONS:
-        role = "topic"
     elif preposition is not None:
-        role = "location" if case == "prepositional" else "direct_object"
+        # the role the statement reading gives a noun after this preposition («на врача»,
+        # «с другом»), so the question and its answer meet on one role
+        from debilgi.language.structured_utterance import _complement_role
+
+        role = "location" if _complement_role(preposition).startswith("location") else "topic"
     elif case == "dative":
         role = "indirect_object"
     elif case in {None, "nominative"} and "subject" not in roles:
@@ -265,6 +266,77 @@ def read_thought(
     )
 
 
+_COMMA_PARTS = re.compile(r"\s*[,;]\s*|\s+[-—–]\s+")
+
+
+def _clause_texts(structure: StructuredUtterance) -> tuple[str, ...]:
+    """The words of each clause as written, its own closing «?» or «!» kept.
+
+    Tokens carry no offsets, so each is found again in the text after the one before it; the
+    writing (capitals of a name, «ё») stays as the person wrote it.
+    """
+    text, low, cursor, spans = structure.text, structure.text.lower(), 0, []
+    for token in structure.tokens:
+        found = low.find(token.surface.lower(), cursor) if token.surface else -1
+        if found < 0:
+            return ()
+        spans.append((found, found + len(token.surface)))
+        cursor = found + len(token.surface)
+    pieces = []
+    for clause in structure.clauses:
+        end = clause.token_end
+        while end < len(structure.tokens) and not structure.tokens[end].surface[:1].isalnum() \
+                and structure.tokens[end].surface[:1] in "?!.…":
+            end += 1
+        if clause.token_start >= len(spans) or end <= clause.token_start:
+            continue
+        piece = text[spans[clause.token_start][0]:spans[end - 1][1]].strip(" ,;:-—")
+        if piece:
+            pieces.append(piece)
+    return tuple(pieces)
+
+
+def read_thoughts(
+    text: str | StructuredUtterance, *, perspective: str = "user"
+) -> tuple[ClauseThought, ...]:
+    """A turn read into the thoughts it carries, one per clause (``DEBILGI_THOUGHT_LANGUAGE``).
+
+    People put several things in one line: «Привет! Как дела?», «Я студент, а ты чем
+    занимаешься?». ``read_thought`` takes a line only when it is one clause, so such a line gave
+    nothing. Here a line that is one thought stays one; otherwise each clause the parser found is
+    read on its own words, and a clause that says nothing a thought can hold (a greeting, «а
+    ты?») gives nothing. Off: ``()``.
+    """
+    from debilgi.config import thought_language_enabled
+
+    if not thought_language_enabled():
+        return ()
+    structure = (
+        text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
+    )
+    whole = read_thought(structure, perspective=perspective)
+    if whole is not None and len(structure.clauses) <= 1:
+        return (whole,)
+    pieces = _clause_texts(structure) if len(structure.clauses) > 1 else (structure.text,)
+    thoughts: list[ClauseThought] = []
+    for piece in pieces:
+        thought = read_thought(piece, perspective=perspective) if len(pieces) > 1 else None
+        found: tuple[ClauseThought, ...] = (thought,) if thought is not None else ()
+        # A clause the parser did not split («Я Катя, как тебя зовут?», «я юрист, работаю в
+        # школе») is tried part by part between its commas; a part without its own subject takes
+        # the person from its verb, as a lone clause does.
+        chunks = [c for c in _COMMA_PARTS.split(piece) if c.strip(" ,;:-—–")]
+        if not found and len(chunks) > 1:
+            found = tuple(t for t in (read_thought(c, perspective=perspective) for c in chunks)
+                          if t is not None)
+        for part in found:
+            if part not in thoughts:
+                thoughts.append(part)
+    if not thoughts and whole is not None:
+        thoughts.append(whole)
+    return tuple(thoughts)
+
+
 @lru_cache(maxsize=2048)
 def parse_proposition(
     text: str | StructuredUtterance,
@@ -279,6 +351,7 @@ def parse_proposition(
     evaluation: bool = False,
     definition: bool = False,
     action_object: bool = False,
+    language: bool = False,
 ) -> ClauseThought | None:
     """Parse a complete simple proposition, including zero copula and modality.
 
@@ -296,6 +369,9 @@ def parse_proposition(
     ``evaluation`` / ``definition`` (stage 4.37, opt-in, only with ``DEBILGI_THOUGHT_CONTENT``)
     first try ``evaluative_reading``: the short adjective («прав»), the evaluative adjective of a
     predicate noun, the comparison («лучше собак») and the definition «X — это Y».
+    ``language`` (``read_thought`` only, ``DEBILGI_THOUGHT_LANGUAGE``): those opt-ins of the
+    thought-content stages apply without ``DEBILGI_THOUGHT_CONTENT``, and a zero-copula clause
+    may predicate a noun («я студент», «ты интересный человек»).
     """
     structure = (
         text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
@@ -322,7 +398,7 @@ def parse_proposition(
         return None
     from debilgi.config import thought_content_enabled
 
-    if (evaluation or definition) and thought_content_enabled():
+    if (evaluation or definition) and (thought_content_enabled() or language):
         from debilgi.language.evaluative_reading import read_evaluative
 
         read = read_evaluative(
@@ -334,7 +410,7 @@ def parse_proposition(
             return read
     # a verb the structure reads as a pragmatic marker («значит», «смотри») is not the predicate
     # (4.35, flag only): «ты значит честный?» is the question «ты честный?»
-    marker_free = thought_content_enabled()
+    marker_free = thought_content_enabled() or language
     finite = [t for t in tokens if t.part_of_speech == "verb" and "VERB" in t.grammemes
               and not (marker_free and t.semantic_role == "pragmatic_marker")]
     if len(finite) > 1:
@@ -359,14 +435,31 @@ def parse_proposition(
             and dict(t.grammatical_features).get("case") == "nominative"
             and t.lemma not in {"это", "что", "кто"}
         ]
+    demoted: tuple[int, ...] = ()
+    if (language and len(subjects) == 1 and subjects[0].part_of_speech == "noun"
+            and person_source is not None and not c.direct_object_indices
+            and dict(person_source.grammatical_features).get("person") in {"first", "second"}
+            and any(r.lemma == subjects[0].lemma and r.features().get("case") == "accusative"
+                    for r in DEFAULT_MORPHOLOGY.parse_word(subjects[0].surface))):
+        # «Любишь театр?»: a verb of the first or second person does not agree with a noun, so
+        # the noun is its accusative object and the person of the verb is the subject
+        demoted, subjects = (subjects[0].index,), []
     if len(subjects) > 1:
         return None
     used = set()
     if subjects:
         subject_token = subjects[0]
-        subject = ConceptArgument(
-            _lexeme(subject_token, perspective, possessive_deixis), grammatical_case="nominative"
-        )
+        subject_lexeme = _lexeme(subject_token, perspective, possessive_deixis)
+        if language and dict(subject_lexeme.features).get("case") not in {None, "nominative"}:
+            # «Как дела?»: the subject is the nominative reading of its word («дела» plural), not
+            # the first one the dictionary lists (genitive singular)
+            nominative = next((r for r in DEFAULT_MORPHOLOGY.parse_word(subject_token.surface)
+                               if r.lemma == subject_lexeme.lemma
+                               and r.features().get("case") == "nominative"), None)
+            if nominative is not None:
+                subject_lexeme = replace(subject_lexeme,
+                                         features=tuple(sorted(nominative.features().items())))
+        subject = ConceptArgument(subject_lexeme, grammatical_case="nominative")
         used.add(subject_token.index)
         if (
             person_source
@@ -384,7 +477,14 @@ def parse_proposition(
         if not personal:
             return None
         personal = _toward_speaker(personal, perspective)
-        subject = ConceptArgument(ConceptLexeme(personal, personal, "pronoun"))
+        # (language) the person a verb carries is the same nominative subject a pronoun gives:
+        # «Чем занимаетесь?» and «Чем вы занимаетесь?» are one thought
+        person_features = (("case", "nominative"),
+                           ("number", "plural" if personal in {"мы", "вы"} else "singular"),
+                           ("person", "first" if personal in {"я", "мы"} else "second"))
+        subject = ConceptArgument(
+            ConceptLexeme(personal, personal, "pronoun", person_features if language else ()),
+            grammatical_case="nominative" if language else None)
     else:
         return None
     dependencies = [SemanticDependency("subject", subject)]
@@ -492,11 +592,15 @@ def parse_proposition(
                 head="action_complement" if action_index is not None else None,
             )
     for indices, role in (
-        (c.direct_object_indices, "direct_object"),
+        (c.direct_object_indices or demoted, "direct_object"),
         (c.indirect_object_indices, "indirect_object"),
     ):
         if not argument(indices, role):
             return None
+    if demoted:
+        at = next(i for i, d in enumerate(dependencies) if d.role == "direct_object")
+        dependencies[at] = replace(dependencies[at], argument=replace(
+            dependencies[at].argument, grammatical_case="accusative"))
     for complement in c.complements:
         prep = tokens[complement.preposition_index]
         if not argument(
@@ -506,6 +610,29 @@ def parse_proposition(
         ):
             return None
         used.add(prep.index)
+    nominal = [i for i in c.predicate_complement_indices
+               if i not in used and tokens[i].part_of_speech == "noun"]
+    # «я студент»: the predicate noun with its adjectives is what the subject is
+    if language and predicate_class == "copular" and nominal and not argument(
+            tuple(c.predicate_complement_indices), "predicate_complement"):
+        return None
+    if language and subjects:
+        # «Как твои дела?»: a word that only modifies the subject (an «amod» arc to it and no
+        # copular arc of its own) belongs to the subject, not to what is said about it
+        head_index = subjects[0].index
+        copular = {a.dependent_index for a in structure.dependencies
+                   if a.relation == "copular_complement"}
+        attached = [t for t in tokens if t.index not in used and t.index not in copular
+                    and t.part_of_speech == "adjective" and any(
+                        a.head_index == head_index and a.dependent_index == t.index
+                        and a.relation == "amod" for a in structure.dependencies)]
+        if attached:
+            at = next(i for i, d in enumerate(dependencies) if d.role == "subject")
+            subject_argument = dependencies[at].argument
+            dependencies[at] = replace(dependencies[at], argument=replace(
+                subject_argument, modifiers=(*subject_argument.modifiers, *(
+                    _lexeme(t, perspective, possessive_deixis) for t in attached))))
+            used.update(t.index for t in attached)
     properties = [
         t for t in tokens if t.index not in used and t.part_of_speech in {"adjective", "participle"}
     ]
@@ -528,7 +655,10 @@ def parse_proposition(
             )
         )
         used.add(prop.index)
-    if predicate_class == "copular" and not properties:
+    asked_manner = (language and allow_question and c.question_target_index is not None
+                    and tokens[c.question_target_index].lemma == "как")
+    if predicate_class == "copular" and not properties and "predicate_complement" not in positions \
+            and not asked_manner:  # (language) «Как дела?» asks how the subject is
         return None
     for token in tokens:
         if token.index in used or not token.surface[:1].isalnum():

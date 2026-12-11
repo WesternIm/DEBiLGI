@@ -532,6 +532,12 @@ def _thought_content() -> bool:
     return thought_content_enabled()
 
 
+def _thought_language() -> bool:
+    from debilgi.config import thought_language_enabled
+
+    return thought_language_enabled()
+
+
 def _realize_thought_deterministic(
     thought: ClauseThought,
     patterns: tuple[DependencyPattern, ...] = (),
@@ -568,7 +574,7 @@ def _realize_thought_deterministic(
     predicate_roles = set(role_values)
     if (
         (thought.predicate.lemma in {"мочь", "уметь", "хотеть"}
-         or thought.predicate_class == "modal" and _thought_content())
+         or thought.predicate_class == "modal" and (_thought_content() or _thought_language()))
         and "action_complement" in predicate_roles
     ):
         # Arguments of the embedded action aren't arguments of the modal.
@@ -584,6 +590,8 @@ def _realize_thought_deterministic(
             for role_name in role_values
             if role_name in {"predicate_complement", "action_complement", "location", "topic"}
         ),
+        object_case=(role_values["direct_object"].grammatical_case
+                     if "direct_object" in role_values else None),
     )
     if valency.missing_roles or valency.unexpected_roles:
         return ()
