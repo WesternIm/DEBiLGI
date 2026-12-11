@@ -128,3 +128,70 @@ def test_an_instrumental_object_is_no_anomaly_only_with_the_flag(monkeypatch):
     assert off.unexpected_roles == ("direct_object",)
     assert on.unexpected_roles == ()
     assert accusative.unexpected_roles == ("direct_object",)
+
+
+# Я3: ellipsis on records, new thoughts made from parts, thinking moves on records
+
+
+@pytest.mark.parametrize(("text", "heard", "said"), [
+    ("Я студент, а ты?", "", ["Ты студент.", "Я студент?"]),
+    ("Учителем, а ты?", "Кем ты работаешь?", ["Ты работаешь учителем.", "Кем я работаю?"]),
+])
+def test_an_elliptic_part_is_read_against_what_was_heard(language, text, heard, said):
+    from debilgi.language.semantic_graph import read_thoughts as read
+
+    known = read(heard, perspective="agent") if heard else ()
+    assert [_said(t) for t in read(text, heard=known)] == said
+
+
+def test_a_noun_subject_must_agree_with_the_verb(language):
+    assert [_said(t) for t in read_thoughts("Меня зовут Влад")] != ["Влад зовёт тебя."]
+    assert len(read_thoughts("у тебя есть друзья?")) == 1
+
+
+def test_turning_swaps_who_is_who(language):
+    from debilgi.language.semantic_graph import turned_thought
+
+    thought, = read_thoughts("Я люблю твой город", perspective="agent")
+    assert _said(turned_thought(thought)) == "Ты любишь мой город."
+
+
+def test_new_thoughts_are_made_from_parts_and_ranked_by_experience(language):
+    from debilgi.language.semantic_graph import (
+        asked_roles,
+        derive_thoughts,
+        learn_operations,
+        ranked_thoughts,
+    )
+
+    asked = asked_roles(read_thoughts("Где ты живёшь?"))
+    question, = read_thoughts("Где ты живёшь?")
+    made = dict(derive_thoughts(question, asked))
+    assert {"return", "answer"} <= set(made)
+    assert all("derived:" + op in t.evidence for op, t in made.items())
+    assert all(t.confidence < question.confidence for t in made.values())
+    statement, = read_thoughts("Я живу в Москве", perspective="agent")
+    learned = learn_operations([((question,), (statement,))], asked)
+    first_op, _, _ = ranked_thoughts(question, asked, learned)[0]
+    assert first_op == "answer"
+
+
+def test_thinking_restates_on_records_only_with_the_flag(monkeypatch):
+    from debilgi.language.dialogue_learning import restate_on_records
+
+    turns = ("agent: Кем ты работаешь?",)
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+    assert restate_on_records("Учителем, а ты?", turns) == "Кем ты работаешь?"
+    assert restate_on_records("Я студент, а ты?", ()) == "Ты студент?"
+    assert restate_on_records("Привет", ()) is None
+
+
+@pytest.mark.parametrize(("draft", "turn", "issues"), [
+    ("Ты студент.", "я студент", ("echo",)),
+    ("Я тоже студент.", "я студент", ()),
+    ("А ты?", "ты кто?", ("question_for_question",)),
+])
+def test_the_self_check_compares_thoughts_not_words(language, draft, turn, issues):
+    from debilgi.language.dialogue_learning import thought_issues
+
+    assert thought_issues(draft, turn) == issues

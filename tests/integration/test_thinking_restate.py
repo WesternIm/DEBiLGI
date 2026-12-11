@@ -89,6 +89,7 @@ async def test_the_restated_reading_answers_when_the_first_fails(monkeypatch):
     monkeypatch.setenv("DEBILGI_THINKING", "1")
     monkeypatch.delenv("DEBILGI_THINKING_GENERALIZE", raising=False)
     monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
     service = _Service({"ты любишь читать?": "ну да, конечно"})
     reply = await service._generate(EVENT, utterance("а ты?", ("user: я люблю читать",)))
     assert reply == "ну да, конечно"
@@ -103,6 +104,7 @@ async def test_an_unresolved_chain_falls_back_to_the_first_reading(monkeypatch):
     monkeypatch.setenv("DEBILGI_THINKING", "1")
     monkeypatch.delenv("DEBILGI_THINKING_GENERALIZE", raising=False)
     monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
     service = _Service({})
     reply = await service._generate(EVENT, utterance("а ты?", ("user: я люблю читать",)))
     assert reply == ""
@@ -114,6 +116,7 @@ async def test_an_unresolved_chain_falls_back_to_the_first_reading(monkeypatch):
 async def test_without_the_flag_there_is_one_pass(monkeypatch):
     monkeypatch.delenv("DEBILGI_THINKING", raising=False)
     monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
     service = _Service({"ты любишь читать?": "ну да, конечно"})
     reply = await service._generate(EVENT, utterance("а ты?", ("user: я люблю читать",)))
     assert reply == ""
@@ -125,6 +128,7 @@ async def test_a_draft_that_answers_a_question_with_a_question_is_dropped(monkey
     monkeypatch.setenv("DEBILGI_THINKING", "1")
     monkeypatch.setenv("DEBILGI_THINKING_GENERALIZE", "1")
     monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
     service = _Service({("ты учишься в институте?", False): "в каком институте?",
                         ("ты учишься в институте?", True): "Я не знаю, учусь ли я в институте."})
     reply = await service._generate(EVENT, utterance("я учусь в институте, а ты?", ()))
@@ -133,6 +137,19 @@ async def test_a_draft_that_answers_a_question_with_a_question_is_dropped(monkey
     checks = [m for m in thinking["details"]["chain"] if m["move"] == "self_check"]
     assert checks[0]["issues"] == ["question_for_question"]
     assert checks[1]["outcome"] == "accepted"
+
+
+async def test_with_thought_language_the_moves_go_on_records(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THINKING", "1")
+    monkeypatch.delenv("DEBILGI_THINKING_GENERALIZE", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+    service = _Service({"Ты любишь читать?": "ну да, конечно"})
+    reply = await service._generate(EVENT, utterance("а ты?", ("user: я люблю читать",)))
+    assert reply == "ну да, конечно"
+    (thinking,) = [s for s in service.steps if s["component"] == "thinking"]
+    restate = thinking["details"]["chain"][1]
+    assert (restate["to"], restate["on"]) == ("Ты любишь читать?", "records")
 
 
 def test_the_self_check_reads_the_draft_back():

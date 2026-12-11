@@ -297,7 +297,8 @@ def _clause_texts(structure: StructuredUtterance) -> tuple[str, ...]:
 
 
 def read_thoughts(
-    text: str | StructuredUtterance, *, perspective: str = "user"
+    text: str | StructuredUtterance, *, perspective: str = "user",
+    heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
 ) -> tuple[ClauseThought, ...]:
     """A turn read into the thoughts it carries, one per clause (``DEBILGI_THOUGHT_LANGUAGE``).
 
@@ -306,6 +307,12 @@ def read_thoughts(
     nothing. Here a line that is one thought stays one; otherwise each clause the parser found is
     read on its own words, and a clause that says nothing a thought can hold (a greeting, «а
     ты?») gives nothing. Off: ``()``.
+
+    ``heard`` (Я3) are the thoughts of the other speaker's last turn, in the same view. With them
+    an elliptic clause is read on records, not restated as text: «а ты?» is the speaker's own
+    last thought turned to the hearer, or the hearer's question put back when that thought
+    answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
+    the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
     from debilgi.config import thought_language_enabled
 
@@ -315,26 +322,271 @@ def read_thoughts(
         text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
     )
     whole = read_thought(structure, perspective=perspective)
-    if whole is not None and len(structure.clauses) <= 1:
+    if whole is not None and len(structure.clauses) <= 1 and not _returns(structure.text):
         return (whole,)
     pieces = _clause_texts(structure) if len(structure.clauses) > 1 else (structure.text,)
     thoughts: list[ClauseThought] = []
+
+    def add(found: ClauseThought | None) -> None:
+        if found is not None and found not in thoughts:
+            thoughts.append(found)
+
     for piece in pieces:
         thought = read_thought(piece, perspective=perspective) if len(pieces) > 1 else None
-        found: tuple[ClauseThought, ...] = (thought,) if thought is not None else ()
+        if thought is not None:
+            add(thought)
+            continue
         # A clause the parser did not split («Я Катя, как тебя зовут?», «я юрист, работаю в
         # школе») is tried part by part between its commas; a part without its own subject takes
-        # the person from its verb, as a lone clause does.
-        chunks = [c for c in _COMMA_PARTS.split(piece) if c.strip(" ,;:-—–")]
-        if not found and len(chunks) > 1:
-            found = tuple(t for t in (read_thought(c, perspective=perspective) for c in chunks)
-                          if t is not None)
-        for part in found:
-            if part not in thoughts:
-                thoughts.append(part)
+        # the person from its verb, as a lone clause does. A part that is elliptic («а ты?»,
+        # «Учителем») is read on the thoughts before it and the hearer's (Я3).
+        chunks = [c for c in _COMMA_PARTS.split(piece) if c.strip(" ,;:-—–")] or [piece]
+        for chunk in chunks:
+            part = read_thought(chunk, perspective=perspective) if len(chunks) > 1 else None
+            add(part if part is not None else _elliptic(chunk, (*before, *thoughts), heard,
+                                                       perspective))
     if not thoughts and whole is not None:
         thoughts.append(whole)
     return tuple(thoughts)
+
+
+_ADDRESSEE_WORDS = frozenset({"ты", "вы", "тебя", "вас", "тебе", "вам", "сам", "сама", "сами"})
+
+
+def _returns(text: str) -> bool:
+    """The line ends in a return («…, а у тебя?»): its own part and the return are two
+    thoughts, not one question."""
+    from debilgi.language.dialogue_learning import _RECIPROCAL_WORDS
+
+    chunks = [c for c in _COMMA_PARTS.split(text) if c.strip(" ,;:-—–?!.")]
+    words = set(re.findall(r"[^\W\d_]+", chunks[-1].casefold())) if len(chunks) > 1 else set()
+    return bool(words) and words <= _RECIPROCAL_WORDS and bool(_ADDRESSEE_WORDS & words)
+
+
+def _about(thought: ClauseThought, people: set[str]) -> bool:
+    """The thought is about one of ``people``: one of them fills a role («я студент», «у меня
+    есть кот»)."""
+    return any(d.argument.head.lemma in people for d in thought.dependencies)
+
+
+def _subject_lemma(thought: ClauseThought) -> str | None:
+    return next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"),
+                None)
+
+
+def _elliptic(
+    piece: str, own: tuple[ClauseThought, ...], heard: tuple[ClauseThought, ...],
+    perspective: str,
+) -> ClauseThought | None:
+    """An elliptic clause read on records (Я3), or ``None``.
+
+    The speaker is «ты» in the agent's view of a person's words and «я» in its view of its own.
+    «а ты?» / «а у тебя?» (only words of a return, one of them the addressee) is the speaker's
+    own last statement turned to the hearer, as a yes/no question; when that statement answered
+    the hearer's question with the same verb, or there is none, it is that question put back.
+    A clause of one noun phrase answers the hearer's question about the speaker: it takes the
+    asked role, if its case (and preposition) is the one asked. Nothing is filled from
+    anywhere but these thoughts.
+    """
+    from debilgi.language.dialogue_learning import _RECIPROCAL_WORDS
+
+    speaker = {"ты", "вы"} if perspective == "user" else {"я", "мы"}
+    words = re.findall(r"[^\W\d_]+", piece.casefold())
+    if not words or not heard and not own:
+        return None
+    asked = next((t for t in reversed(heard) if t.clause_kind == "question"
+                  and _subject_lemma(t) in speaker), None)
+    if set(words) <= _RECIPROCAL_WORDS and _ADDRESSEE_WORDS & set(words):
+        mine = [t for t in own if t.clause_kind != "question" and _about(t, speaker)]
+        if mine and (asked is None or asked.predicate.lemma != mine[-1].predicate.lemma):
+            return replace(turned_thought(mine[-1]), clause_kind="question", focus_role=None,
+                           evidence=(*mine[-1].evidence, "ellipsis:return_own"))
+        if asked is not None:
+            return replace(turned_thought(asked),
+                           evidence=(*asked.evidence, "ellipsis:return_question"))
+        return None
+    if asked is None or asked.focus_role is None:
+        return None
+    target = next(d.argument for d in asked.dependencies if d.role == asked.focus_role)
+    structure = analyze_structured_utterance(piece)
+    content = [t for t in structure.tokens if t.surface[:1].isalnum()
+               and t.part_of_speech not in {"conjunction", "particle", "interjection"}]
+    prepositions = [t for t in content if t.part_of_speech == "preposition"]
+    nouns = [t for t in content if t.part_of_speech == "noun"]
+    if len(nouns) != 1 or len(prepositions) > 1 or any(
+            t.part_of_speech not in {"noun", "adjective", "preposition"} for t in content):
+        return None
+    noun = nouns[0]
+    preposition = prepositions[0].lemma if prepositions else None
+    if preposition is not None and preposition != target.preposition and not (
+            target.preposition is None and target.grammatical_case is None):
+        return None  # «где?» takes any place; «на кого?» only «на …»
+    case = target.grammatical_case
+    reading = next((r for r in DEFAULT_MORPHOLOGY.parse_word(noun.surface)
+                    if r.lemma == noun.lemma
+                    and (case is None or r.features().get("case") == case)), None)
+    if reading is None or (case is None and preposition is None):
+        return None
+    head = replace(_lexeme(noun, perspective, True),
+                   features=tuple(sorted(reading.features().items())))
+    answer = ConceptArgument(head, tuple(
+        _lexeme(t, perspective, True) for t in content if t.part_of_speech == "adjective"),
+        preposition=preposition, grammatical_case=reading.features().get("case"))
+    return replace(
+        asked, clause_kind="statement", focus_role=None,
+        dependencies=tuple(replace(d, argument=answer) if d.role == asked.focus_role else d
+                           for d in asked.dependencies),
+        evidence=(*asked.evidence, "ellipsis:answer"))
+
+
+def turned_thought(thought: ClauseThought) -> ClauseThought:
+    """The same thought from the other side of the conversation (Я3): «я» ↔ «ты», «мой» ↔
+    «твой». What one speaker holds about the other is what the other holds about itself; a
+    plural possessive stays, as in reading («наш» may or may not include the hearer)."""
+
+    def turn(lexeme: ConceptLexeme) -> ConceptLexeme:
+        counterpart = deictic_counterpart(lexeme.lemma, possessives=True,
+                                          inclusive_possessives=False)
+        if not counterpart:
+            return lexeme
+        features = dict(lexeme.features)
+        cell = person_cell(counterpart)
+        if cell and cell[2] == "personal":
+            features["person"] = cell[0]
+        return replace(lexeme, lemma=counterpart, surface=counterpart,
+                       features=tuple(features.items()))
+
+    def argument(item: ConceptArgument) -> ConceptArgument:
+        return replace(item, head=turn(item.head),
+                       modifiers=tuple(turn(m) for m in item.modifiers),
+                       postmodifiers=tuple(turn(m) for m in item.postmodifiers))
+
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=argument(d.argument)) for d in thought.dependencies))
+
+
+def asked_roles(thoughts) -> dict[tuple[str, str], tuple[ConceptArgument, int]]:
+    """What people have been heard asking (Я3): for a predicate and a role, the asked word they
+    put there («Кем ты работаешь?» → работать, direct_object: «кем») and how often. Only
+    questions read with what they ask (``focus_role``) count; the most frequent asked word of a
+    predicate and role wins. Nothing here is a fact: it is how a role of a verb is asked."""
+    seen: dict[tuple[str, str], dict[tuple, list]] = {}
+    for thought in thoughts:
+        if thought.clause_kind != "question" or thought.focus_role is None:
+            continue
+        asked = next((d.argument for d in thought.dependencies
+                      if d.role == thought.focus_role), None)
+        if asked is None:
+            continue
+        forms = seen.setdefault((thought.predicate.lemma, thought.focus_role), {})
+        key = (asked.head.lemma, asked.preposition, asked.grammatical_case)
+        entry = forms.setdefault(key, [asked, 0])
+        entry[1] += 1
+    return {
+        place: tuple(max(forms.values(), key=lambda entry: entry[1]))  # type: ignore[misc]
+        for place, forms in seen.items()
+    }
+
+
+_DERIVED_CONFIDENCE = 0.6
+
+
+def derive_thoughts(
+    thought: ClauseThought,
+    asked: dict[tuple[str, str], tuple[ConceptArgument, int]] | None = None,
+) -> tuple[tuple[str, ClauseThought], ...]:
+    """New thoughts made from the parts of a heard one (Я3), never picked from a store.
+
+    The heard thought is in the agent's view («ты» is the person). Three operations, each a
+    change of parts, each marked in ``evidence`` with where it came from and held at a lower
+    confidence, because a made thought is a question or a guess, never a fact:
+
+    - ``ask_gap``: the same predicate, asked about a role it does not fill yet, with the asked
+      word people use for that role of that verb (``asked``, from experience): «я работаю» →
+      «Кем ты работаешь?». No experience of a role, no question about it.
+    - ``return``: a question put to the agent, put back to the person («а ты?»).
+    - ``self``: what the person said of themselves, wondered of the agent («люблю ли я …?»): a
+      question to the agent's own experience, which only experience may answer.
+    - ``answer``: a question put to the agent, as the frame of its answer: the same thought as a
+      statement, its asked place still open until experience fills it.
+    """
+    made: list[tuple[str, ClauseThought]] = []
+    evidence = (*thought.evidence, f"derived_from:{proposition_key(thought)!r}")
+
+    def derived(operation: str, new: ClauseThought) -> None:
+        new = replace(new, confidence=round(thought.confidence * _DERIVED_CONFIDENCE, 3),
+                      evidence=(*evidence, f"derived:{operation}"))
+        if all(proposition_key(new) != proposition_key(old) or new.focus_role != old.focus_role
+               for _, old in made):
+            made.append((operation, new))
+
+    roles = {d.role for d in thought.dependencies}
+    subject = next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"),
+                   None)
+    if asked and thought.clause_kind != "question":
+        for (predicate, role), (word, _) in sorted(asked.items()):
+            if predicate != thought.predicate.lemma or role in roles - {"manner", "cause"}:
+                continue
+            derived("ask_gap", replace(
+                thought, clause_kind="question", focus_role=role,
+                dependencies=(*thought.dependencies, SemanticDependency(role, word))))
+    if thought.clause_kind == "question" and subject in {"я", "мы"}:
+        derived("return", replace(turned_thought(thought), focus_role=thought.focus_role))
+        # the frame of the agent's own answer; what fills it (the asked word, yes or no) is
+        # the agent's experience to give, so the frame keeps the asked word as its open place
+        derived("answer", replace(thought, clause_kind="statement"))
+    if thought.clause_kind != "question" and subject in {"ты", "вы"}:
+        derived("self", replace(turned_thought(thought), clause_kind="question",
+                                focus_role=None))
+    return tuple(made)
+
+
+def thought_frame(thought: ClauseThought) -> tuple:
+    """Who, which verb, which polarity and which roles, without what fills them (Я3): what a
+    made thought shares with a reply whose places were filled by the replier's experience."""
+    return (thought.predicate.lemma, _subject_lemma(thought), thought.negated,
+            tuple(sorted({d.role for d in thought.dependencies})))
+
+
+def operation_context(thought: ClauseThought) -> tuple[str, str]:
+    """Where an operation is used: what the heard thought is (asks or tells) and whom it is
+    about in the agent's view (the person, the agent, someone else)."""
+    subject = _subject_lemma(thought)
+    about = "person" if subject in {"ты", "вы"} else "agent" if subject in {"я", "мы"} else "other"
+    return thought.clause_kind, about
+
+
+def learn_operations(exchanges, asked=None) -> dict[tuple[str, tuple[str, str]], tuple[int, int]]:
+    """How often each operation, used where it was used, made what a person then said (Я3).
+
+    ``exchanges`` are (heard thoughts, reply thoughts) pairs, both in the replier's view. For an
+    operation and its context the count is (made, met at frame level). It is experience: which
+    way of making a thought from a heard one people take, and where. Nothing else is learned."""
+    counts: dict[tuple[str, tuple[str, str]], list[int]] = {}
+    for heard, reply in exchanges:
+        frames = {thought_frame(t) for t in reply}
+        for thought in heard:
+            context = operation_context(thought)
+            for operation, made in derive_thoughts(thought, asked):
+                entry = counts.setdefault((operation, context), [0, 0])
+                entry[0] += 1
+                entry[1] += thought_frame(made) in frames
+    return {place: (made, met) for place, (made, met) in counts.items()}
+
+
+def ranked_thoughts(
+    thought: ClauseThought,
+    asked: dict[tuple[str, str], tuple[ConceptArgument, int]] | None,
+    operations: dict[tuple[str, tuple[str, str]], tuple[int, int]],
+) -> tuple[tuple[str, ClauseThought, float], ...]:
+    """The made thoughts of a heard one, the way people most often took first (Я3). The weight
+    of an operation in its context is (met + 1) / (made + 2): no experience is one half."""
+    context = operation_context(thought)
+    weighted = []
+    for operation, made in derive_thoughts(thought, asked):
+        tried, met = operations.get((operation, context), (0, 0))
+        weighted.append((operation, made, (met + 1) / (tried + 2)))
+    return tuple(sorted(weighted, key=lambda item: -item[2]))
 
 
 @lru_cache(maxsize=2048)
@@ -444,6 +696,16 @@ def parse_proposition(
         # «Любишь театр?»: a verb of the first or second person does not agree with a noun, so
         # the noun is its accusative object and the person of the verb is the subject
         demoted, subjects = (subjects[0].index,), []
+    if (language and len(subjects) == 1 and person_source is not None
+            and subjects[0].part_of_speech == "noun" and person_source.lemma != "быть"
+            and dict(person_source.grammatical_features).get("number")
+            and dict(subjects[0].grammatical_features).get("number")
+            and dict(person_source.grammatical_features)["number"]
+            != dict(subjects[0].grammatical_features)["number"]):
+        # «Меня зовут Влад»: a verb that does not agree in number with the noun does not have
+        # it for its subject; no thought is better than «Влад зовёт тебя». The «есть» of having
+        # does not change with number («у тебя есть друзья?»)
+        return None
     if len(subjects) > 1:
         return None
     used = set()

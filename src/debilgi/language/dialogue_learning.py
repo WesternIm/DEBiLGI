@@ -454,6 +454,60 @@ def restate_reciprocal(text: str, turns: tuple[str, ...]) -> str | None:
     return None
 
 
+def restate_on_records(text: str, turns: tuple[str, ...]) -> str | None:
+    """Thinking, «переформулировать» on records (``DEBILGI_THOUGHT_LANGUAGE``, Я3).
+
+    The elliptic part of the person's turn is read as a thought, not cut and pasted as text:
+    «а ты?» is the person's own last thought turned to the agent, or the agent's own last
+    question put back when the person's thought answered it; a bare «Учителем» fills the role the
+    agent's question asked. The thought is said in the person's words («ты …?») only because the
+    evidence path still starts from a turn's words. ``None`` when nothing is elliptic.
+    """
+    from debilgi.language.productive_nlg import realize_thought
+    from debilgi.language.semantic_graph import read_thoughts, turned_thought
+
+    heard: tuple = ()
+    before: tuple = ()
+    for turn in reversed(turns[-3:]):
+        speaker, separator, said = turn.partition(": ")
+        if separator and speaker == "agent" and not heard:
+            heard = read_thoughts(said, perspective="agent")
+        elif separator and speaker == "user" and not before:
+            before = read_thoughts(said, perspective="user")
+    elliptic = [t for t in read_thoughts(text, perspective="user", heard=heard, before=before)
+                if any(e.startswith("ellipsis:return") for e in t.evidence)]
+    if not elliptic:
+        return None
+    words = realize_thought(turned_thought(elliptic[-1]), limit=1)
+    return words[0].text if words else None
+
+
+def thought_issues(draft: str, turn: str) -> tuple[str, ...]:
+    """Thinking, «самопроверка» on records (``DEBILGI_THOUGHT_LANGUAGE``, Я3).
+
+    The draft and the turn are read into thoughts, both in the agent's view. An echo is a draft
+    whose every thought is one the person just said (the agent hands the turn back); a question
+    put to the agent must not get only questions in return. A draft that cannot be read is
+    checked by words (``draft_issues``): it is no worse than before.
+    """
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
+    said = read_thoughts(draft, perspective="agent")
+    heard = read_thoughts(turn, perspective="user")
+    if not said or not heard:
+        return draft_issues(draft, turn)
+    issues = []
+    if {proposition_key(t) for t in said} <= {proposition_key(t) for t in heard}:
+        issues.append("echo")
+    asked = any(t.clause_kind == "question" and any(
+        d.role == "subject" and d.argument.head.lemma in {"я", "мы"} for d in t.dependencies)
+        for t in heard)
+    if asked and all(t.clause_kind == "question" for t in said) and not any(
+            t.lemma in {"да", "нет"} for t in exchange_analysis(draft)[0].tokens):
+        issues.append("question_for_question")
+    return tuple(issues)
+
+
 def attend_antecedent(text: str, turns: tuple[str, ...], embeddings=None) -> dict | None:
     """Stage Н7: soft attention of an elliptic «какой?» over the nouns of the last turns.
 

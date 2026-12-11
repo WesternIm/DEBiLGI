@@ -1117,13 +1117,23 @@ class SafeMentionReplyService:
         question returned for a question. Moves never add facts. The chain, with what each move
         found, is written to the trace. Returns the reply or the original failure.
         """
-        from debilgi.language.dialogue_learning import draft_issues, restate_reciprocal
+        from debilgi.config import thought_language_enabled
+        from debilgi.language.dialogue_learning import (
+            draft_issues,
+            restate_on_records,
+            restate_reciprocal,
+            thought_issues,
+        )
 
+        # (Я3, flag) the moves read and check thoughts, not strings
+        on_records = thought_language_enabled()
+        restate = restate_on_records if on_records else restate_reciprocal
+        check = thought_issues if on_records else draft_issues
         context = utterance.context
         said = getattr(context, "turn_prompt", "") or context.prompt
         chain: list[dict] = [{"move": "first_pass", "outcome": failure.reason}]
         reading = utterance
-        restated = restate_reciprocal(said, tuple(context.consultation_messages))
+        restated = restate(said, tuple(context.consultation_messages))
         moves = []
         if restated and restated.casefold() != said.casefold():
             reading = replace(utterance, context=replace(
@@ -1146,13 +1156,14 @@ class SafeMentionReplyService:
             self._held_steps.pop(event.event_id, None)
             link: dict[str, object] = {"move": move}
             if move == "restate":
-                link.update({"from": said, "to": restated})
+                link.update({"from": said, "to": restated,
+                             "on": "records" if on_records else "words"})
             chain.append(link)
             if not (isinstance(attempt, str) and attempt):
                 link["outcome"] = (attempt.reason if isinstance(attempt, _InnerFailure)
                                    else "nothing")
                 continue
-            issues = draft_issues(attempt, attempt_reading.context.prompt)
+            issues = check(attempt, attempt_reading.context.prompt)
             chain.append({"move": "self_check", "draft": attempt,
                           "outcome": "rejected" if issues else "accepted",
                           "issues": list(issues)})
