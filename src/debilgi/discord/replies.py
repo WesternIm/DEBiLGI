@@ -1078,6 +1078,10 @@ class SafeMentionReplyService:
         thinking = thinking_enabled()
         if not thought_content_enabled() and not thinking:
             return await self._canonical_pass(event, utterance, remember=remember)
+        if thinking and thought_content_enabled():
+            view = await self._reconsider_view(event, utterance, remember=remember)
+            if view:
+                return view
         held = self._held_steps[event.event_id] = []
         try:
             result = await self._canonical_pass(
@@ -1165,6 +1169,65 @@ class SafeMentionReplyService:
             event.event_id, stage="reasoning", component="thinking", status="unresolved",
             summary="inner moves over meanings before answering", details={"chain": chain})
         return failure
+
+    async def _reconsider_view(self, event: Event, utterance, *, remember: bool = True) -> str:
+        """Thinking (flag), move «предположить»: the agent said it does not know its own view of
+        X; the person's next words say what X is. Read the open question again with those words
+        as a ground: the agent's own experience of them may give a view of X («думаю, …»), told
+        and kept as a view, never as a fact. No ground, no view: "" and the turn goes on as
+        usual. The chain is written to the trace only when the move was tried."""
+        if self._semantic_assimilation is None or self._meaning_intents is None:
+            return ""
+        from debilgi.language.dialogue_learning import exchange_analysis
+
+        learning = self._semantic_assimilation.dialogue_learning
+        context = utterance.context
+        said = getattr(context, "turn_prompt", "") or context.prompt
+        structure = exchange_analysis(said)[0]
+        if "?" in said or any(c.clause_kind == "question" for c in structure.clauses):
+            return ""  # a question of the person's own is answered as such
+        open_view = await learning.open_own_view(event, await learning.prior_response_for(event))
+        if open_view is None:
+            return ""
+        question, topic = open_view
+        from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+        described = tuple(dict.fromkeys(
+            t.lemma for t in structure.tokens
+            if t.part_of_speech in {"noun", "adjective", "verb"} and t.lemma not in {"быть", topic}
+            and t.semantic_role not in {"pragmatic_marker", "time", "duration"}
+            # «этот», «такой» point at X; they say nothing of what it is
+            and not any("Apro" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(t.surface))))
+        refers = any(t.lemma == topic or any(
+            {"Anph", "Apro"} & r.grammemes or {"NPRO", "3per"} <= r.grammemes
+            for r in DEFAULT_MORPHOLOGY.parse_word(t.surface)) for t in structure.tokens)
+        if not described or not refers:
+            return ""  # the words must be about X: name it or point back at it («это …»)
+        reading = replace(utterance, context=replace(
+            context, prompt=question, turn_prompt=question, focus_reason="thinking_reconsider",
+            thinking_topics=described))
+        held = self._held_steps[event.event_id] = []
+        try:
+            attempt = await self._canonical_pass(event, reading, remember=remember)
+        except BaseException:
+            self._held_steps.pop(event.event_id, None)
+            await self._flush_steps(held)
+            raise
+        self._held_steps.pop(event.event_id, None)
+        # Only a view counts: the limit, said again, would be no thought at all.
+        viewed = any(step["component"] == "response_arbitrator" and step["status"] == "selected"
+                     and ((step.get("details") or {}).get("diagnostic") or {}).get("operation")
+                     == "opinion" for step in held)
+        found = attempt if viewed and isinstance(attempt, str) and attempt else ""
+        chain = [{"move": "reconsider", "question": question, "topic": topic,
+                  "described": list(described), "outcome": "view" if found else "no_ground"}]
+        await self._trace_step(
+            event.event_id, stage="reasoning", component="thinking",
+            status="resolved" if found else "unresolved",
+            summary="inner moves over meanings before answering", details={"chain": chain})
+        if found:
+            await self._flush_steps(held)
+        return found
 
     async def _repair_possible(self, event, context, failure, irritation, boredom, allowed) -> bool:
         learning = self._semantic_assimilation.dialogue_learning
@@ -1279,7 +1342,13 @@ class SafeMentionReplyService:
                     event, context
                 )
             )
-            if play_followup:
+            if context.focus_reason == "thinking_reconsider":
+                # Thinking: the open question about its own view, read again with what the
+                # person has said of the thing. Only a view of its own is said here; with no
+                # ground the move finds nothing (the limit was already said).
+                planning = replace(planning, proposals=(
+                    await self._opinion_plans(event, context, planning) or planning.proposals))
+            elif play_followup:
                 planning = replace(planning, proposals=play_followup)
             elif variable is not None:
                 planning = replace(planning, proposals=(variable,))

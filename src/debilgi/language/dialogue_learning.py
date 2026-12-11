@@ -346,6 +346,12 @@ def _to_addressee(sentence: str) -> str | None:
     """
     pieces = []
     for piece in re.findall(r"[^\W\d_]+|[^\w\s]+|\d+|\s+", sentence):
+        if piece[:1].isalpha() and any(
+                {"Name", "Surn", "Patr", "Geox", "Orgn"} & r.grammemes
+                for r in DEFAULT_MORPHOLOGY.parse_word(piece)[:1]):
+            # «меня зовут Катя», «я из Оренбурга»: the own value of the person. The return
+            # question asks for the addressee's own value, which no polar restatement says.
+            return None
         reading = DEFAULT_MORPHOLOGY.best(piece) if piece[:1].isalpha() else None
         if reading is not None and reading.lemma in _ADDRESSEE_OF:
             features = {k: v for k, v in (("case", reading.case), ("number", reading.number),
@@ -2297,6 +2303,32 @@ class DialogueStructureLearning:
             return (*recent, *await self._older_deed_plans(event, context, goal, recent))
         return await self._recent_action_plans(event, context, goal)
 
+    async def open_own_view(self, event, prior) -> tuple[str, str] | None:
+        """(question, topic) when the agent's last turn to this person said it does not know
+        its own view of a thing («ты любишь X?» → «не знаю, люблю ли я X»), else None.
+
+        Thinking reads the person's next words against that question: what they say X is may
+        give the agent a ground for a view it did not have. The question is the person's own
+        turn, read back from the record; nothing is assumed about X."""
+        from debilgi.language.semantic_graph import parse_proposition
+
+        plan = (prior or {}).get("plan") or {}
+        if plan.get("knowledge_limit") is None and (
+                (plan.get("claim") or {}).get("clause_kind") != "question"):
+            return None  # neither «не знаю» nor a question back: the agent said something
+        row = await self._database.fetchone(
+            "SELECT content FROM language_discourse_turns WHERE source_id = ?",
+            (prior.get("prompt_event_id"),))
+        if not row or not row["content"]:
+            return None
+        question = row["content"]
+        asked = parse_proposition(exchange_analysis(question)[0], allow_question=True,
+                                  perspective="user", evaluation=True, action_object=True)
+        reading = _opinion_reading(asked) if asked is not None else None
+        if reading is None or reading[0] not in _PREFERENCE_PREDICATES:
+            return None
+        return question, reading[1]
+
     async def opinion_plans(self, event, context, planning, *, sympathy, irritation=None) -> tuple:
         """A view of the agent's own, next to the honest limit (stage 4.45, flag only).
 
@@ -2347,6 +2379,15 @@ class DialogueStructureLearning:
         held = await repository.recall(event.guild_id, key)
         topics = frozenset({topic})
         current = await sympathy(event, topics)
+        derived: tuple[str, ...] = ()
+        if held is None and not current.value and context.thinking_topics:
+            # Thinking (flag): no experience of X itself, but the person has just said what X
+            # is. The agent's own experience of those features is a weaker ground (half the
+            # weight) for a view of X, told as a view and kept as a stance it may turn.
+            described = await sympathy(event, frozenset(context.thinking_topics) - {topic})
+            if described.value:
+                current = replace(described, value=described.value / 2.0)
+                derived = tuple(sorted(set(context.thinking_topics) - {topic}))
         if held is None and not current.value:
             return ()  # no ground of its own: nothing to say but the limit
         fresh = current
@@ -2362,7 +2403,8 @@ class DialogueStructureLearning:
         ground = {"s": round(current.value, 4), **{
             k: v for k, v in current.as_data().items() if k != "value"},
             "held": held is not None, "revised": revised,
-            **({"held_score": round(held.score, 4)} if held is not None else {})}
+            **({"held_score": round(held.score, 4)} if held is not None else {}),
+            **({"derived_from": list(derived)} if derived else {})}
         plan = MessagePlan(reader_goal(structure), thought, speech_act="opinion", hypothesis=(
             ("kind", "opinion"), ("operator", marker[0]), ("operator_source", marker[1]),
             ("topic", topic), ("quality", quality), ("stance", stance), ("score", f"{score:.4f}"),
@@ -2440,6 +2482,7 @@ class DialogueStructureLearning:
         if (result is None or result.status != "Unknown" or form is None or not form.addressed
                 or (irritation is not None and irritation.hostile)):
             return ()
+        from debilgi.config import thinking_enabled
         from debilgi.language.canonical_claims import self_query
         from debilgi.language.communication import MessagePlan, reader_goal
         from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
@@ -2451,18 +2494,30 @@ class DialogueStructureLearning:
             parse_proposition,
         )
 
-        if self_query(result.query):
-            return ()  # the topic is the agent itself
         structure = context.structure
-        if any(t.lemma in _DEIXIS for t in structure.tokens):
-            return ()  # the agent or the asker's own matters, not a topic of the world
-        asked = parse_proposition(structure, allow_question=True, perspective="user",
-                                  evaluation=True, definition=True)
-        if asked is None or asked.predicate.lemma != "быть":
-            return ()
-        subject = next((d.argument.head for d in asked.dependencies if d.role == "subject"), None)
+        liked = None
+        if thinking_enabled():
+            # Thinking (flag): «ты любишь X?» with no ground for a view of X. What the agent does
+            # not know is X itself, not its own liking: asking what X is may give the ground.
+            view = parse_proposition(structure, allow_question=True, perspective="user",
+                                     evaluation=True, action_object=True)
+            reading = _opinion_reading(view) if view is not None else None
+            if reading is not None and reading[0] in _PREFERENCE_PREDICATES:
+                liked, asked = reading[1], view
+        if liked is None:
+            if self_query(result.query):
+                return ()  # the topic is the agent itself
+            if any(t.lemma in _DEIXIS for t in structure.tokens):
+                return ()  # the agent or the asker's own matters, not a topic of the world
+            asked = parse_proposition(structure, allow_question=True, perspective="user",
+                                      evaluation=True, definition=True)
+            if asked is None or asked.predicate.lemma != "быть":
+                return ()
+            subject = next((d.argument.head for d in asked.dependencies
+                            if d.role == "subject"), None)
+            liked = subject.lemma if subject is not None else None
         token = next((t for t in structure.tokens
-                      if subject is not None and t.lemma == subject.lemma
+                      if liked is not None and t.lemma == liked
                       and t.part_of_speech == "noun"), None)
         if token is None or not token.lemma:
             return ()

@@ -90,6 +90,9 @@ class ReplyContext:
     response_decision: ResponseDecision | None = None
     turn_form: TurnForm | None = None
     prior_bot_turn: dict | None = None
+    # Thinking (flag): what the person has just said about a thing the agent could not judge,
+    # read as further ground for its own view of that thing (never as a fact about itself).
+    thinking_topics: tuple[str, ...] = ()
 
     @property
     def structure(self) -> StructuredUtterance:
