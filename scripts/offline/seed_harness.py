@@ -229,6 +229,21 @@ class OfflineChat:
         return sent
 
 
+    async def react(self, emoji: str) -> bool:
+        """The person puts ``emoji`` on the bot's last message (False when there is none)."""
+        from debilgi.events.normalizer import normalize_reaction
+
+        if self.previous is None:
+            return False
+        self.clock += timedelta(seconds=5)
+        event = normalize_reaction(
+            added=True, guild_id=GUILD, channel_id=CHANNEL, message_id=self.previous.id,
+            actor_id=USER + self.person, target_id=BOT_ID, emoji=emoji, observed_at=self.clock)
+        await self.bot.pipeline.publish(event)
+        await self.bot.pipeline.join()
+        return True
+
+
 async def chat(path: Path, *, in_place: bool, person: int) -> None:
     target = path
     if not in_place:
@@ -237,7 +252,7 @@ async def chat(path: Path, *, in_place: bool, person: int) -> None:
               closing(sqlite3.connect(target)) as copy):
             source.backup(copy)
     print(f"DEBiLGI offline, database {target}. /wait N - N minutes pass, /who N - another "
-          "person, /quit - exit.", flush=True)
+          "person, /like и /dislike - реакция на последний ответ, /quit - exit.", flush=True)
     async with OfflineChat(target, person=person) as session:
         loop = asyncio.get_running_loop()
         while True:
@@ -249,6 +264,9 @@ async def chat(path: Path, *, in_place: bool, person: int) -> None:
                 break
             if line.startswith("/wait"):
                 session.clock += timedelta(minutes=float(line.split()[1]))
+                continue
+            if line in {"/like", "/dislike"}:
+                await session.react("👍" if line == "/like" else "👎")
                 continue
             if line.startswith("/who"):
                 session.person, session.previous = int(line.split()[1]), None

@@ -55,3 +55,31 @@ async def test_seed_and_one_offline_turn(tmp_path, monkeypatch):
     with closing(sqlite3.connect(database)) as raw:
         traces = raw.execute("SELECT COUNT(*) FROM language_response_traces").fetchone()[0]
     assert traces == 1
+
+
+async def test_a_reaction_reaches_the_bots_last_message(tmp_path):
+    harness = _harness()
+    database = tmp_path / "react.sqlite3"
+    async with harness.OfflineChat(database) as session:
+        assert not await session.react("👍")  # nothing sent yet
+        session.previous = type("Receipt", (), {"id": 2_900_000_000_000_000_001})()
+        assert await session.react("👍")
+    with closing(sqlite3.connect(database)) as raw:
+        kinds = [r[0] for r in raw.execute(
+            "SELECT event_type FROM events WHERE event_type LIKE 'REACTION%'")]
+    assert kinds == ["REACTION_ADDED"]
+
+
+def test_the_learning_runs_proxy_person_judges_replies():
+    spec = importlib.util.spec_from_file_location(
+        "offline_learning_run", HARNESS.with_name("learning_run.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.judge(None, "привет", "", []) == "silent"
+    assert module.judge("О чём ты спрашиваешь?", "так какую?", "", []) == "bad"
+    assert module.judge("ого)", "я пью чай", "", ["ого"]) == "bad"
+    assert module.judge("люблю чай", "я пью чай", "", []) == "good"
+    assert module.judge("ого)", "я пью чай", "", []) == "neutral"
+    assert module.lines([{"speaker": 1, "text": "привет"}, {"speaker": 0, "text": "здравствуй"},
+                         {"speaker": 1, "text": "как дела"}], 8) == [
+        ("привет", "здравствуй"), ("как дела", "")]
