@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -465,6 +466,13 @@ def turned_thought(thought: ClauseThought) -> ClauseThought:
         replace(d, argument=argument(d.argument)) for d in thought.dependencies))
 
 
+def _asked_verb(thought: ClauseThought) -> str:
+    """The verb a place is asked of: «быть» of «я студент» is not «быть» of «у меня есть кот»
+    («Что у тебя есть?» asks the second, never «Что ты студент?»)."""
+    lemma = thought.predicate.lemma
+    return f"{lemma}:copular" if thought.predicate_class == "copular" else lemma
+
+
 def asked_roles(thoughts) -> dict[tuple[str, str], tuple[ConceptArgument, int]]:
     """What people have been heard asking (Я3): for a predicate and a role, the asked word they
     put there («Кем ты работаешь?» → работать, direct_object: «кем») and how often. Only
@@ -478,7 +486,7 @@ def asked_roles(thoughts) -> dict[tuple[str, str], tuple[ConceptArgument, int]]:
                       if d.role == thought.focus_role), None)
         if asked is None:
             continue
-        forms = seen.setdefault((thought.predicate.lemma, thought.focus_role), {})
+        forms = seen.setdefault((_asked_verb(thought), thought.focus_role), {})
         key = (asked.head.lemma, asked.preposition, asked.grammatical_case)
         entry = forms.setdefault(key, [asked, 0])
         entry[1] += 1
@@ -525,7 +533,7 @@ def derive_thoughts(
                    None)
     if asked and thought.clause_kind != "question":
         for (predicate, role), (word, _) in sorted(asked.items()):
-            if predicate != thought.predicate.lemma or role in roles - {"manner", "cause"}:
+            if predicate != _asked_verb(thought) or role in roles - {"manner", "cause"}:
                 continue
             derived("ask_gap", replace(
                 thought, clause_kind="question", focus_role=role,
@@ -587,6 +595,158 @@ def ranked_thoughts(
         tried, met = operations.get((operation, context), (0, 0))
         weighted.append((operation, made, (met + 1) / (tried + 2)))
     return tuple(sorted(weighted, key=lambda item: -item[2]))
+
+
+_ME = frozenset({"я", "мы"})
+_YOU = frozenset({"ты", "вы"})
+
+
+def opening_questions(thoughts) -> tuple[tuple[ClauseThought, int], ...]:
+    """What people ask one another to begin with (Я4), most asked first: each question read
+    from experience about the hearer, cut to its asker, its verb and the place it asks, in the
+    asker's view («Кем ты работаешь?»), with what is not a thing of its own («Чем ты любишь
+    заниматься?» keeps «заниматься»). A question kept whole would carry another person's words
+    (their nouns); cut to these parts it is a way of asking, made again each time it is used."""
+    seen: dict[tuple[str, str], list] = {}
+    for thought in thoughts:
+        if (thought.clause_kind != "question" or thought.focus_role is None
+                or _subject_lemma(thought) not in _ME):
+            continue
+        kept = tuple(d for d in thought.dependencies if d.role in {"subject", thought.focus_role}
+                     or d.argument.head.part_of_speech not in {"noun", "proper_noun"})
+        made = replace(turned_thought(replace(thought, dependencies=kept)),
+                       evidence=("opening",), confidence=_DERIVED_CONFIDENCE)
+        entry = seen.setdefault((thought.predicate.lemma, thought.focus_role), [made, 0])
+        entry[1] += 1
+    return tuple((made, count) for made, count in sorted(seen.values(), key=lambda e: -e[1]))
+
+
+def answer_frame(thought: ClauseThought) -> tuple:
+    """The shape of an answer without its words: verb, kind of predicate, roles."""
+    return (thought.predicate.lemma, thought.predicate_class,
+            tuple(sorted({d.role for d in thought.dependencies})))
+
+
+def answer_frames(exchanges) -> dict[tuple[str, str], Counter]:
+    """How people answer a question of what about themselves (Я4), from experience: for the
+    asked verb and place, the shapes of the statements about themselves they answered with
+    («Кем ты работаешь?» is answered by «я учитель» as often as by «я работаю учителем»).
+    ``exchanges`` are (heard, reply) pairs in the replier's view."""
+    frames: dict[tuple[str, str], Counter] = {}
+    for heard, reply in exchanges:
+        answers = [t for t in reply if t.clause_kind != "question" and _about(t, _ME)]
+        for question in heard:
+            if (question.clause_kind == "question" and question.focus_role is not None
+                    and _about(question, _ME)):
+                place = frames.setdefault((question.predicate.lemma, question.focus_role),
+                                          Counter())
+                place.update(answer_frame(t) for t in answers)
+    return frames
+
+
+_ANSWER_SHAPE_SEEN = 2
+# a shape is an answer when at least this share of the answers to that place had it: a reply
+# also says other things («я учитель, люблю гулять»), and those are not answers
+_ANSWER_SHARE = 0.1
+
+
+def own_answer(
+    question: ClauseThought, own: tuple[ClauseThought, ...], frames: dict | None = None,
+) -> ClauseThought | None:
+    """The replier's own thought that answers a question about it (Я4), both in its view.
+
+    A question of what («Кем ты работаешь?») is answered by an own statement with the same
+    verb that fills the asked place, or else by one whose shape people answered that question
+    with more than once and in a tenth of the answers at least (``frames``, from experience:
+    «я менеджер»); a yes/no question by the
+    own statement that is the same thought. Nothing else answers: what the replier does not
+    hold stays open."""
+    if not _about(question, _ME):
+        return None
+    facts = [f for f in own if f.clause_kind != "question" and _about(f, _ME)]
+    for fact in facts:
+        if fact.predicate.lemma != question.predicate.lemma:
+            continue
+        if question.focus_role is None:
+            if proposition_key(fact) == proposition_key(question):
+                return fact
+        elif any(d.role == question.focus_role for d in fact.dependencies):
+            return fact
+    if question.focus_role is None or not frames:
+        return None
+    shapes = frames.get((question.predicate.lemma, question.focus_role), Counter())
+    least = max(_ANSWER_SHAPE_SEEN, _ANSWER_SHARE * sum(shapes.values()))
+
+    def weight(fact: ClauseThought) -> int:
+        # a fact that says more than the shape («я менеджер в крупной компании») still has it
+        verb, kind, roles = answer_frame(fact)
+        return max((count for (v, k, r), count in shapes.items()
+                    if (v, k) == (verb, kind) and set(r) <= set(roles) and count >= least),
+                   default=0)
+
+    seen = [(weight(f), f) for f in facts if weight(f)]
+    return max(seen, key=lambda item: item[0])[1] if seen else None
+
+
+def respond_on_records(
+    heard: tuple[ClauseThought, ...], own: tuple[ClauseThought, ...], *,
+    asked: dict | None = None, operations: dict | None = None,
+    openings: tuple[tuple[ClauseThought, int], ...] = (), frames: dict | None = None,
+    said: tuple[ClauseThought, ...] = (),
+) -> tuple[tuple[str, ClauseThought], ...]:
+    """A reply made on records, with no text on the way (``DEBILGI_THOUGHT_LANGUAGE``, Я4).
+
+    ``heard`` are the other's thoughts in the replier's view, ``own`` what the replier holds
+    about itself, ``said`` what it has said in this conversation. A question about the replier
+    gets its own thought (``answer``) or stays open (``unknown``: the question itself, marked,
+    never an invented answer). What the other told of itself gets the replier's own thought on
+    the same verb, if it has one (``share``). Then one question, made from the heard thoughts
+    by the operation experience weighs highest (``return``, ``ask_gap``), or, with none, a new
+    place to ask (``opening``). Nothing said before is said again."""
+    from debilgi.config import thought_language_enabled
+
+    if not thought_language_enabled():
+        return ()
+    reply: list[tuple[str, ClauseThought]] = []
+    done = {(proposition_key(t), t.clause_kind, t.focus_role) for t in said}
+
+    def say(kind: str, thought: ClauseThought) -> None:
+        key = (proposition_key(thought), thought.clause_kind, thought.focus_role)
+        # an answer to a question asked now may be said again («я же говорил»); nothing else is
+        if key not in done or kind == "answer" and all(t != thought for _, t in reply):
+            done.add(key)
+            reply.append((kind, thought))
+
+    for thought in heard:
+        if thought.clause_kind == "question" and _about(thought, _ME):
+            fact = own_answer(thought, own, frames)
+            if fact is not None:
+                say("answer", fact)
+            else:
+                say("unknown", replace(thought, evidence=(*thought.evidence, "unknown:own")))
+        elif thought.clause_kind != "question" and _about(thought, _YOU):
+            mine = next((f for f in own if f.clause_kind != "question"
+                         and f.predicate.lemma == thought.predicate.lemma), None)
+            if mine is not None:
+                say("share", mine)
+    asking = len(reply)
+    for thought in heard:
+        for operation, made, _ in ranked_thoughts(thought, asked, operations or {}):
+            # a question put back is a way of asking, not the asker's things: «Почему ты любишь
+            # кошек?» asked of my cats is no question to put to the other
+            things = any(d.role not in {"subject", made.focus_role}
+                         and d.argument.head.part_of_speech in {"noun", "proper_noun"}
+                         for d in made.dependencies)
+            if (operation == "ask_gap" or operation == "return" and not things) and (
+                    len(reply) == asking):
+                say(operation, made)
+    if len(reply) == asking:
+        for made, _ in openings:
+            say("opening", made)
+            if len(reply) > asking:
+                break
+    return tuple(reply)
+
 
 
 @lru_cache(maxsize=2048)

@@ -195,3 +195,68 @@ def test_the_self_check_compares_thoughts_not_words(language, draft, turn, issue
     from debilgi.language.dialogue_learning import thought_issues
 
     assert thought_issues(draft, turn) == issues
+
+
+# Я4: a reply made on records, with no text on the way
+
+
+def _agent(text):
+    return read_thoughts(text, perspective="agent")
+
+
+def test_a_question_about_the_replier_is_answered_from_its_own_thoughts(language):
+    from debilgi.language.semantic_graph import respond_on_records
+
+    own = _agent("Я работаю учителем") + _agent("Я люблю кошек")
+    heard = read_thoughts("Кем ты работаешь?")
+    (kind, thought), *_ = respond_on_records(heard, own)
+    assert (kind, _said(thought)) == ("answer", "Я работаю учителем.")
+
+
+def test_what_the_replier_does_not_hold_stays_open(language):
+    from debilgi.language.semantic_graph import respond_on_records
+
+    heard = read_thoughts("Где ты живёшь?")
+    (kind, thought), *_ = respond_on_records(heard, _agent("Я люблю кошек"))
+    assert kind == "unknown" and "unknown:own" in thought.evidence
+    assert thought.clause_kind == "question"
+
+
+def test_an_answer_shape_comes_from_experience(language):
+    from debilgi.language.semantic_graph import answer_frames, own_answer
+
+    question, = read_thoughts("Кем ты работаешь?")
+    own = _agent("Я менеджер в крупной компании")
+    assert own_answer(question, own) is None
+    pairs = [(read_thoughts("Кем ты работаешь?"), _agent(said))
+             for said in ("Я учитель", "Я врач", "Я работаю учителем")]
+    assert _said(own_answer(question, own, answer_frames(pairs))) == (
+        "Я менеджер в крупной компании.")
+
+
+def test_a_reply_shares_its_own_on_the_same_verb_and_asks_back(language):
+    from debilgi.language.semantic_graph import opening_questions, respond_on_records
+
+    openings = opening_questions(read_thoughts("Чем ты любишь заниматься?"))
+    assert [_said(t) for t, _ in openings] == ["Чем ты любишь заниматься?"]
+    moves = respond_on_records(read_thoughts("Я люблю театр"), _agent("Я люблю кошек"),
+                               openings=openings)
+    assert [(kind, _said(t)) for kind, t in moves] == [
+        ("share", "Я люблю кошек."), ("opening", "Чем ты любишь заниматься?")]
+    again = respond_on_records(read_thoughts("Я люблю театр"), _agent("Я люблю кошек"),
+                               openings=openings, said=tuple(t for _, t in moves))
+    assert again == ()
+
+
+def test_a_question_about_my_own_things_is_not_put_back(language):
+    from debilgi.language.semantic_graph import respond_on_records
+
+    moves = respond_on_records(read_thoughts("Почему ты любишь кошек?"), ())
+    assert [kind for kind, _ in moves] == ["unknown"]
+
+
+def test_no_reply_on_records_without_the_flag(monkeypatch):
+    from debilgi.language.semantic_graph import respond_on_records
+
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
+    assert respond_on_records((), ()) == ()
