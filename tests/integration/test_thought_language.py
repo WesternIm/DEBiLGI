@@ -302,3 +302,89 @@ def test_no_alignment_without_the_flag(monkeypatch):
 
     monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
     assert align_graphs(Counter(), Counter(), {"a": "b"}) == {}
+
+
+# Я6: the circle with people
+
+
+@pytest.mark.parametrize(("text", "said"), [
+    ("Что такое квас?", "Что такое квас?"),
+    ("Кто такая Маша?", "Кто такая Маша?"),
+    ("Что такое сосиски?", "Что такое сосиски?"),
+    ("А ты кто?", "Кто ты?"),
+])
+def test_a_question_what_something_is_is_read(language, text, said):
+    from debilgi.language.semantic_graph import turned_thought
+
+    (thought,) = read_thoughts(text)
+    assert thought.clause_kind == "question"
+    assert thought.focus_role == "predicate_complement"
+    assert realize_thought(turned_thought(thought))[0].text == said
+
+
+@pytest.mark.parametrize("text", [
+    "Вот в чём дело", "У кого утро, а у кого уж обед.", "Кто ты по профессии?",
+    "Чем увлекаешься?", "Отдыхаю, а ты что?",
+])
+def test_only_a_bare_what_is_question_takes_that_reading(language, text):
+    assert not any("nominal_inquiry" in t.evidence for t in read_thoughts(text))
+
+
+def test_the_definition_marker_is_not_an_attribute(language):
+    (thought,) = read_thoughts("Квас — это напиток.")
+    complement = next(d.argument for d in thought.dependencies
+                      if d.role == "predicate_complement")
+    assert complement.head.lemma == "напиток" and complement.modifiers == ()
+
+
+def _known():
+    from debilgi.language.semantic_graph import graph_nodes, thought_graph
+
+    return graph_nodes(thought_graph(
+        (*read_thoughts("Я пью чай."), *read_thoughts("Я люблю напиток."))))
+
+
+def test_one_unknown_word_is_asked_about_rarely(language):
+    from debilgi.language.semantic_graph import clarifying_question
+
+    nodes = _known()
+    heard = read_thoughts("Я пью квас.")
+    question = clarifying_question(heard, nodes)
+    assert realize_thought(question)[0].text == "Что такое квас?"
+    assert clarifying_question(heard, nodes, last_was_ask=True) is None
+    assert clarifying_question(heard, nodes, asked=frozenset({"квас"})) is None
+    assert clarifying_question(heard, nodes, asks=1, turns=4, people_share=0.2) is None
+    assert clarifying_question(read_thoughts("Я пью чай."), nodes) is None
+    assert clarifying_question(read_thoughts("Я пью квас и морс."), nodes) is None
+
+
+def test_a_name_is_not_a_gap(language):
+    from debilgi.language.semantic_graph import clarifying_question
+
+    assert clarifying_question(read_thoughts("Иванова её фамилия"), _known()) is None
+
+
+def test_the_answer_places_the_word_as_one_voice(language):
+    from debilgi.language.semantic_graph import Hearsay, answer_edges
+
+    nodes = _known()
+    edges = answer_edges("квас", (*read_thoughts("Квас — это напиток."),
+                                  *read_thoughts("Квас этот холодный.")))
+    assert ("квас", "is", "напиток") in edges
+    assert ("квас", "modifier", "этот") not in edges
+    hearsay = Hearsay()
+    hearsay.hear("one", edges)
+    assert hearsay.placed("квас", nodes)
+    assert hearsay.confirmed() == frozenset()
+    hearsay.hear("one", edges)
+    assert hearsay.confirmed() == frozenset()
+    hearsay.hear("two", edges)
+    assert ("квас", "is", "напиток") in hearsay.confirmed()
+
+
+def test_no_question_back_without_the_flag(monkeypatch):
+    from debilgi.language.semantic_graph import ConceptLexeme, clarifying_question
+
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
+    assert clarifying_question((), frozenset()) is None
+    assert ConceptLexeme

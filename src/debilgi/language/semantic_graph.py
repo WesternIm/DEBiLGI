@@ -188,6 +188,117 @@ _ASKED_ADVERB_ROLE = {
 }
 
 
+def _agrees(modifier: ConceptLexeme, head: ConceptLexeme) -> bool:
+    """A word that hangs on a noun as its attribute agrees with it in number and gender."""
+    mine, its = dict(modifier.features), dict(head.features)
+    if mine.get("number") and its.get("number") and mine["number"] != its["number"]:
+        return False
+    return not (
+        mine.get("number", "singular") == "singular" and mine.get("gender")
+        and its.get("gender") and mine["gender"] != its["gender"]
+    )
+
+
+def _agreeing(thought: ClauseThought) -> ClauseThought:
+    """A copular complement keeps only the attributes that agree with it.
+
+    In «Квас — это напиток» the neuter «это» does not agree with «напиток»: it marks the
+    definition, it is not «этот напиток».
+    """
+    if thought.predicate_class != "copular":
+        return thought
+    dependencies = []
+    for dep in thought.dependencies:
+        argument = dep.argument
+        if dep.role == "predicate_complement" and argument.head.part_of_speech == "noun":
+            kept = tuple(m for m in argument.modifiers if _agrees(m, argument.head))
+            if kept != argument.modifiers:
+                dep = replace(dep, argument=replace(argument, modifiers=kept))
+        dependencies.append(dep)
+    return replace(thought, dependencies=tuple(dependencies))
+
+
+def _agreeing_with(attribute: ConceptLexeme, noun: ConceptLexeme) -> ConceptLexeme:
+    """The attribute inflected to the noun's gender and number («что такой квас» → «такой»)."""
+    features = dict(noun.features)
+    number = features.get("number", "singular")
+    wanted = {"case": "nominative", "number": number}
+    if number == "singular" and features.get("gender"):
+        wanted["gender"] = features["gender"]
+    surface = DEFAULT_MORPHOLOGY.inflect(attribute.lemma, **wanted) or attribute.surface
+    return replace(attribute, surface=surface)
+
+
+def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> ClauseThought | None:
+    """«Что такое квас?», «Кто ты?»: a clause with no verb that asks what or who something is.
+
+    The analyzer marks it (``construction="nominal_inquiry"``, implicit «быть»): its subject is
+    the thing asked about and the asked word stands as the predicate complement. The thought is
+    a copular question with the focus on that complement, the shape of the answer «Квас — это
+    напиток».
+    """
+    clause = structure.clauses[0]
+    index = clause.question_target_index
+    if (clause.construction != "nominal_inquiry" or clause.implicit_predicate != "быть"
+            or index is None or index not in clause.predicate_complement_indices
+            or len(clause.subject_indices) != 1):
+        return None
+    asked = structure.tokens[index]
+    subject = structure.tokens[clause.subject_indices[0]]
+    words = [t for t in structure.tokens if t.surface[:1].isalnum()]
+    # a question by writing, its asked word at an edge of the clause («что такое квас», «ты
+    # кто»): «у кого утро, а у кого обед» or «вот в чём дело» ask nothing
+    if "?" not in structure.text or not words or asked.index not in {
+            words[0].index, words[-1].index}:
+        return None
+    if asked.lemma not in {"что", "кто"} or subject.part_of_speech not in {"noun", "pronoun"}:
+        return None
+    if subject.lemma in {"что", "кто", "это"}:
+        return None
+    if dict(asked.grammatical_features).get("case") not in {None, "nominative"} or dict(
+            subject.grammatical_features).get("case") not in {None, "nominative"}:
+        return None  # «чем увлекаешься», «ты кем»: another case asks for another role
+    after = structure.tokens[index + 1] if index + 1 < len(structure.tokens) else None
+    held = {asked.index, subject.index} | ({after.index} if after is not None and (
+        after.part_of_speech == "adjective") else set())
+    # every other word only opens or links the line («а», «привет»): «кто ты по профессии» or
+    # «что за работа» carry more than this reading keeps
+    if any(t.index not in held and t.part_of_speech not in {"conjunction", "particle",
+                                                             "interjection"}
+           for t in words):
+        return None
+    # «такое» in «что такое» hangs on the asked word and is kept, so the question is said back
+    # as it was asked
+    attributes = (_lexeme(after, perspective),) if after is not None and (
+        after.part_of_speech == "adjective" and after.index != subject.index) else ()
+    if asked.lemma == "что" and not attributes:
+        return None  # «а ты что?» asks back what the other does, not what a thing is
+    # «такое» agrees with the neuter «что» («что такое сосиски»); with «кто» it agrees with the
+    # one asked about («кто такая Маша»)
+    governor = ConceptLexeme("что", "что", "pronoun", (("gender", "neuter"),
+                                                      ("number", "singular"))) if (
+        asked.lemma == "что") else _lexeme(subject, perspective, True)
+    attributes = tuple(_agreeing_with(a, governor) for a in attributes)
+    tense = clause.semantic_time.tense or "present"
+    return ClauseThought(
+        ConceptLexeme("быть", "быть", "verb", (("tense", tense),)),
+        (
+            SemanticDependency("subject", ConceptArgument(
+                _lexeme(subject, perspective, True), grammatical_case="nominative")),
+            SemanticDependency("predicate_complement", ConceptArgument(
+                ConceptLexeme(asked.lemma, asked.lemma, "pronoun",
+                              (("case", "nominative"),)),
+                postmodifiers=attributes, grammatical_case="nominative")),
+        ),
+        clause_kind="question",
+        focus_role="predicate_complement",
+        confidence=clause.confidence,
+        evidence=("nominal_inquiry",),
+        predicate_class="copular",
+        semantic_time=clause.semantic_time,
+    )
+
+
 def read_thought(
     text: str | StructuredUtterance, *, perspective: str = "user"
 ) -> ClauseThought | None:
@@ -213,8 +324,11 @@ def read_thought(
         structure, perspective=perspective, allow_question=True, tree=True,
         possessive_deixis=True, action_object=True, evaluation=True, language=True,
     )
+    if thought is None and len(structure.clauses) == 1:
+        return _nominal_inquiry(structure, perspective)
     if thought is None or len(structure.clauses) != 1:
         return thought
+    thought = _agreeing(thought)
     clause = structure.clauses[0]
     index = clause.question_target_index
     words = [t for t in structure.tokens if t.surface[:1].isalnum()]
@@ -859,6 +973,162 @@ def align_graphs(
             break
     return matched
 
+
+def graph_nodes(edges: Counter) -> frozenset[str]:
+    """Every node that stands at either end of an edge of a graph of meaning."""
+    return frozenset(node for head, _role, dependent in edges for node in (head, dependent))
+
+
+def _readings_all(lemma: str, grammemes: set[str]) -> bool:
+    """Every dictionary reading of the word carries one of these grammemes."""
+    readings = DEFAULT_MORPHOLOGY.parse_word(lemma)
+    return bool(readings) and all(set(r.grammemes) & grammemes for r in readings)
+
+
+def unplaced_words(thoughts, nodes) -> tuple[ConceptLexeme, ...]:
+    """The nouns of heard thoughts that the agent's own graph has no place for (Я6).
+
+    A noun heads an argument or hangs on one as a modifier; a word with no edge at all in the
+    agent's graph is one it has never met in any role: what was said about it cannot be
+    understood, only repeated. Pronouns and the asked words are not nouns of the world, a
+    person's name is not a gap in it, and a word the dictionary does not know is most often a
+    slip of the keys («осковном»), a gap in the writing rather than in the world.
+    """
+    found: dict[str, ConceptLexeme] = {}
+    for thought in thoughts:
+        for dependency in thought.dependencies:
+            for word in (dependency.argument.head, *dependency.argument.modifiers):
+                if word.part_of_speech == "noun" and word.lemma not in nodes and not (
+                        word.entity_kind or _readings_all(word.lemma, {"Name", "Surn", "Patr"})
+                ) and any(r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(word.lemma)):
+                    found.setdefault(word.lemma, word)
+    return tuple(found.values())
+
+
+def what_is(word: ConceptLexeme) -> ClauseThought:
+    """The question «what is it» about one noun, as a thought: copular, the noun the subject,
+    the asked «что» (or «кто» for a living being) the predicate complement with the focus on it,
+    «такой» hanging on it, agreeing as the grammar wants. The same shape ``read_thought`` gives
+    a person's «Что такое квас?»."""
+    features = dict(word.features)
+    animate = features.get("animacy") == "animate"
+    asked = "кто" if animate else "что"
+    governor = word if animate else ConceptLexeme(
+        "что", "что", "pronoun", (("gender", "neuter"), ("number", "singular")))
+    attribute = _agreeing_with(ConceptLexeme("такой", "такой", "adjective"), governor)
+    subject = replace(word, features=tuple(
+        (k, v) for k, v in word.features if k != "case") + (("case", "nominative"),))
+    return ClauseThought(
+        ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)),
+        (
+            SemanticDependency("subject", ConceptArgument(subject, grammatical_case="nominative")),
+            SemanticDependency("predicate_complement", ConceptArgument(
+                ConceptLexeme(asked, asked, "pronoun", (("case", "nominative"),)),
+                postmodifiers=(attribute,), grammatical_case="nominative")),
+        ),
+        clause_kind="question",
+        focus_role="predicate_complement",
+        evidence=("clarify:what_is",),
+        predicate_class="copular",
+    )
+
+
+def clarifying_question(
+    heard, nodes, *, asked=frozenset(), last_was_ask=False, asks=0, turns=0,
+    people_share=0.0,
+) -> ClauseThought | None:
+    """A rare question back about one word the agent cannot place (Я6), or ``None``.
+
+    Asked only when the heard turn has exactly one such word (none: nothing to ask; more: one
+    question cannot rescue the turn, and a string of questions is an interrogation), never about
+    a word asked before, never two turns in a row, and, after the first one, only while the
+    agent's share of such questions among the turns stays at or under the share of questions
+    people themselves ask back (``people_share``, measured on their turns, as
+    ``repair_rate_ok`` does): the agent does not question more than they do. Off: ``None``.
+    """
+    from debilgi.config import thought_language_enabled
+
+    if not thought_language_enabled() or last_was_ask:
+        return None
+    unknown = [w for w in unplaced_words(heard, nodes) if w.lemma not in asked]
+    if len(unknown) != 1 or len(unplaced_words(heard, nodes)) != 1:
+        return None
+    if asks and (asks + 1) / max(turns, 1) > people_share:
+        return None
+    return what_is(unknown[0])
+
+
+def answer_edges(word: str, thoughts) -> Counter:
+    """What an answer says about ``word``, as edges of a graph of meaning.
+
+    «Квас — это напиток» places the subject under its complement (an «is» edge, and the
+    complement's attributes stay on the complement); any other thought places the word in the
+    role it takes under the verb, and its attributes on it. Edges that do not touch the word
+    are left out: the answer is about it.
+    """
+    edges: Counter = Counter()
+    for thought in thoughts:
+        if thought.clause_kind == "question":
+            continue
+        subject = next((d.argument for d in thought.dependencies if d.role == "subject"), None)
+        complement = next(
+            (d.argument for d in thought.dependencies if d.role == "predicate_complement"),
+            None,
+        )
+        if thought.predicate_class == "copular" and subject is not None and (
+                complement is not None and subject.head.lemma == word):
+            head = complement.head
+            if _pronominal(head.lemma):
+                continue
+            # a noun is what the word is; an adjective is how it is
+            if head.part_of_speech == "noun":
+                edges[word, "is", head.lemma] += 1
+            elif head.part_of_speech in {"adjective", "participle"}:
+                edges[word, "modifier", head.lemma] += 1
+            continue
+        for dependency in thought.dependencies:
+            argument = dependency.argument
+            if argument.head.lemma == word:
+                edges[thought.predicate.lemma, dependency.role, word] += 1
+                for modifier in argument.modifiers:
+                    if not _pronominal(modifier.lemma):
+                        edges[word, "modifier", modifier.lemma] += 1
+    return edges
+
+
+def _pronominal(lemma: str) -> bool:
+    """«этот», «мой», «весь»: an attribute that points, it says nothing of what a thing is."""
+    return _readings_all(lemma, {"Apro", "NPRO"})
+
+
+@dataclass
+class Hearsay:
+    """Edges people told the agent in answers (Я6): hypotheses, each with the people who said it.
+
+    One author is one voice; an edge is confirmed only when two different people said it.
+    Nothing here is written anywhere: the caller decides what to keep.
+    """
+
+    voices: dict = None
+
+    def __post_init__(self):
+        if self.voices is None:
+            self.voices = {}
+
+    def hear(self, author: str, edges: Counter) -> None:
+        for edge in edges:
+            self.voices.setdefault(edge, set()).add(author)
+
+    def edges(self) -> Counter:
+        return Counter({edge: len(people) for edge, people in self.voices.items()})
+
+    def confirmed(self) -> frozenset:
+        return frozenset(edge for edge, people in self.voices.items() if len(people) >= 2)
+
+    def placed(self, word: str, nodes) -> bool:
+        """The word now stands next to a node the agent already had."""
+        return any(word in (head, dependent) and ({head, dependent} - {word}) & set(nodes)
+                   for head, _role, dependent in self.voices)
 
 
 @lru_cache(maxsize=2048)
