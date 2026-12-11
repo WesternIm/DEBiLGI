@@ -178,6 +178,93 @@ def variable_subject() -> ConceptArgument:
     )
 
 
+_ASKED_ADVERB_ROLE = {
+    "где": "location", "куда": "location", "откуда": "location",
+    "как": "manner", "когда": "manner", "почему": "cause", "зачем": "cause",
+}
+_ASKED_TOPIC_PREPOSITIONS = frozenset({"о", "об", "обо", "про"})
+
+
+def read_thought(
+    text: str | StructuredUtterance, *, perspective: str = "user"
+) -> ClauseThought | None:
+    """One turn read into one thought, its question kept (``DEBILGI_THOUGHT_LANGUAGE``).
+
+    ``parse_proposition(allow_question=True)`` reads what a question is about and drops that it
+    asks: «Чем увлекаешься?» and «Я увлекаюсь.» give one thought. Here a question stays a
+    question: a yes/no question is ``clause_kind="question"``; a question with an asked word puts
+    that word into the role its answer fills (the role a noun in that case and with that
+    preposition takes in a statement), with ``focus_role`` on it, as the agent's own questions
+    are built (``assertion_memory``). A question whose asked word has no argument role
+    («сколько», «чей») is not read: a thought that loses what is asked is a wrong thought. Off:
+    ``None``.
+    """
+    from debilgi.config import thought_language_enabled
+
+    if not thought_language_enabled():
+        return None
+    structure = (
+        text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
+    )
+    thought = parse_proposition(
+        structure, perspective=perspective, allow_question=True, tree=True,
+        possessive_deixis=True, action_object=True,
+    )
+    if thought is None or len(structure.clauses) != 1:
+        return thought
+    clause = structure.clauses[0]
+    index = clause.question_target_index
+    words = [t for t in structure.tokens if t.surface[:1].isalnum()]
+    lead = next((t for t in words if t.part_of_speech not in {"conjunction", "particle",
+                                                               "interjection"}), None)
+    # Writing marks a question by «?»; without it only an asked word that opens the clause
+    # and is not «как» + noun (a likeness: «как раз», «как солнышко») asks.
+    asks = "?" in structure.text or (
+        clause.clause_kind == "question" and index is not None and lead is not None
+        and lead.index == index and not (
+            structure.tokens[index].lemma == "как" and index + 1 < len(structure.tokens)
+            and structure.tokens[index + 1].part_of_speech == "noun"))
+    if not asks:
+        return thought
+    if index is None:
+        return replace(thought, clause_kind="question", focus_role=None)
+    token = structure.tokens[index]
+    present = next(
+        (d.role for d in thought.dependencies if d.argument.head.lemma == token.lemma), None
+    )
+    if present is not None:  # «какая у тебя машина?»: the asked word already has its role
+        return replace(thought, clause_kind="question", focus_role=present)
+    before = structure.tokens[index - 1] if index else None
+    preposition = before.lemma if before is not None and before.part_of_speech == (
+        "preposition") else None
+    case = dict(token.grammatical_features).get("case")
+    roles = {d.role for d in thought.dependencies}
+    if token.lemma in _ASKED_ADVERB_ROLE:
+        role, case = _ASKED_ADVERB_ROLE[token.lemma], None
+    elif token.lemma not in {"что", "кто"}:
+        return None
+    elif preposition in _ASKED_TOPIC_PREPOSITIONS:
+        role = "topic"
+    elif preposition is not None:
+        role = "location" if case == "prepositional" else "direct_object"
+    elif case == "dative":
+        role = "indirect_object"
+    elif case in {None, "nominative"} and "subject" not in roles:
+        role, case = "subject", "nominative"
+    else:
+        role, case = "direct_object", case or "accusative"
+    if role in roles and role not in {"manner", "cause"}:
+        return None
+    asked = SemanticDependency(role, ConceptArgument(
+        ConceptLexeme(token.lemma, token.lemma, "adverb" if case is None else "pronoun"),
+        preposition=preposition, grammatical_case=case,
+    ))
+    return replace(
+        thought, clause_kind="question", focus_role=role,
+        dependencies=(*thought.dependencies, asked),
+    )
+
+
 @lru_cache(maxsize=2048)
 def parse_proposition(
     text: str | StructuredUtterance,

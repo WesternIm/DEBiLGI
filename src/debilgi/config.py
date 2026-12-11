@@ -74,6 +74,15 @@ def thinking_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_language_enabled() -> bool:
+    """``DEBILGI_THOUGHT_LANGUAGE=1``: a turn is read into one thought (``ClauseThought``, the
+    record the agent plans in before any wording) with its question kept: a question stays a
+    question and the asked role holds the interrogative. The record is what two agents, or two
+    passes of thinking, hand each other instead of text. Off by default. Read per call."""
+    return os.environ.get("DEBILGI_THOUGHT_LANGUAGE", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thinking_generalize_enabled() -> bool:
     """``DEBILGI_THINKING_GENERALIZE=1`` (with ``DEBILGI_THINKING``): the second inner move,
     a rule learned on another turn kind answering this one at lower confidence. Off by
