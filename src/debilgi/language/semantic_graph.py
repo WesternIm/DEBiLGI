@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
+
+import numpy as np
 
 from debilgi.language.dialogue_obligations import thought_from_data
 from debilgi.language.morphology import (
@@ -746,6 +749,115 @@ def respond_on_records(
             if len(reply) > asking:
                 break
     return tuple(reply)
+
+
+
+def thought_graph(thoughts) -> Counter:
+    """An agent's own graph of meaning (Я5): how often a node stands in a role of another, from
+    its thoughts. Edges are (verb, role, argument head) and (head, «modifier», modifier). The
+    nodes are the agent's own; their names are its own business."""
+    edges: Counter = Counter()
+    for thought in thoughts:
+        verb = thought.predicate.lemma
+        for dependency in thought.dependencies:
+            head = dependency.argument.head.lemma
+            edges[verb, dependency.role, head] += 1
+            for modifier in dependency.argument.modifiers:
+                edges[head, "modifier", modifier.lemma] += 1
+    return edges
+
+
+def _typed_neighbors(edges: Counter) -> dict:
+    """node → {(role, direction, neighbor): count}."""
+    around: dict = {}
+    for (head, role, dependent), count in edges.items():
+        around.setdefault(head, Counter())[role, "out", dependent] += count
+        around.setdefault(dependent, Counter())[role, "in", head] += count
+    return around
+
+
+_ALIGN_LEAST = 0.5
+_ALIGN_MARGIN = 0.1
+_ALIGN_ROUNDS = 4
+# one or two shared places are chance («работать» whom: «электрик», «воспитатель»); a wrong
+# match is worse than none (none can be asked about, a wrong one is misunderstood), so a match
+# needs this many
+_ALIGN_SHARED = 3
+
+
+def align_graphs(
+    theirs: Counter, mine: Counter, anchors: dict, *,
+    their_profiles: dict | None = None, my_profiles: dict | None = None,
+) -> dict:
+    """Which of another agent's nodes are which of mine, with no shared register of ids (Я5).
+
+    ``theirs`` and ``mine`` are the two graphs (``thought_graph``), each in its own node ids.
+    ``anchors`` are nodes already known to be the same: the few the other named by their
+    initial form. Every other node of theirs is matched to one of mine by what stands around it:
+    the roles it fills with nodes already matched (the edges, weighted), and, where both agents
+    have word vectors (Н6), its profile of cosines to the anchors in each agent's own space
+    (``*_profiles``: node → vector over the anchors, in the same anchor order). A match needs
+    three places in common at least; it is taken when it is the best both ways, clears a floor
+    and beats the next by a margin; matched nodes then help match the rest, for a few rounds.
+    Returns {their node: (my node, score)}: anchors at 1.0. A node of theirs left out is one I
+    cannot place: a hole in my graph, or in theirs."""
+    from debilgi.config import thought_language_enabled
+
+    if not thought_language_enabled():
+        return {}
+    matched = {node: (other, 1.0) for node, other in anchors.items()}
+    their_around, my_around = _typed_neighbors(theirs), _typed_neighbors(mine)
+    by_context: dict = {}
+    for node, around in my_around.items():
+        for (role, direction, neighbor) in around:
+            by_context.setdefault((role, direction, neighbor), set()).add(node)
+    taken = {other for other, _ in matched.values()}
+    for _ in range(_ALIGN_ROUNDS):
+        mapped = {node: other for node, (other, _) in matched.items()}
+        best: dict = {}
+        for node, around in their_around.items():
+            if node in matched:
+                continue
+            context: Counter = Counter()
+            for (role, direction, neighbor), count in around.items():
+                if neighbor in mapped:
+                    context[role, direction, mapped[neighbor]] += count
+            if not context:
+                continue
+            candidates = set().union(*(by_context.get(key, ()) for key in context)) - taken
+            scored = []
+            for other in candidates:
+                mine_around = my_around[other]
+                common = [k for k in context if k in mine_around]
+                if len(common) < _ALIGN_SHARED:
+                    continue
+                shared = sum(math.log1p(min(context[k], mine_around[k])) for k in common)
+                union = sum(math.log1p(c) for c in context.values()) + sum(
+                    math.log1p(c) for k, c in mine_around.items()
+                    if k[2] in taken and k not in context)
+                score = shared / union if union else 0.0
+                if their_profiles and my_profiles and node in their_profiles and (
+                        other in my_profiles):
+                    left, right = their_profiles[node], my_profiles[other]
+                    norm = float(np.linalg.norm(left) * np.linalg.norm(right))
+                    score = (score + (float(left @ right) / norm if norm else 0.0)) / 2
+                scored.append((score, other))
+            scored.sort(reverse=True)
+            if scored and scored[0][0] >= _ALIGN_LEAST and (
+                    len(scored) == 1 or scored[0][0] - scored[1][0] >= _ALIGN_MARGIN):
+                best[node] = scored[0]
+        claims: dict = {}
+        for node, (score, other) in best.items():
+            if other not in claims or claims[other][0] < score:
+                claims[other] = (score, node)
+        added = 0
+        for other, (score, node) in claims.items():
+            matched[node] = (other, round(score, 3))
+            taken.add(other)
+            added += 1
+        if not added:
+            break
+    return matched
 
 
 

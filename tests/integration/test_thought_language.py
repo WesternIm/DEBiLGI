@@ -260,3 +260,45 @@ def test_no_reply_on_records_without_the_flag(monkeypatch):
 
     monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
     assert respond_on_records((), ()) == ()
+
+
+# Я5: graphs lined up with no shared register of ids
+
+
+def test_a_graph_is_the_agents_own_edges(language):
+    from debilgi.language.semantic_graph import thought_graph
+
+    graph = thought_graph(read_thoughts("Я люблю чёрных кошек"))
+    assert graph[("любить", "direct_object", "кошка")] == 1
+    assert graph[("кошка", "modifier", "чёрный")] == 1
+
+
+def test_nodes_are_lined_up_by_what_stands_around_them(language):
+    from collections import Counter
+
+    from debilgi.language.semantic_graph import align_graphs
+
+    def graph(name):
+        edges = Counter()
+        for verb in ("любить", "кормить", "гладить"):
+            edges[verb, "direct_object", name] += 2
+            edges[verb, "subject", "я"] += 1
+        edges["любить", "direct_object", "чай"] += 1
+        return edges
+
+    theirs = Counter({(f"a.{h}", r, f"a.{d}"): c for (h, r, d), c in graph("кошка").items()})
+    mine = Counter({(f"b.{h}", r, f"b.{d}"): c for (h, r, d), c in graph("кошка").items()})
+    anchors = {f"a.{w}": f"b.{w}" for w in ("любить", "кормить", "гладить", "я")}
+    matched = align_graphs(theirs, mine, anchors)
+    assert matched["a.кошка"][0] == "b.кошка"
+    # «чай» stands in one place only: it could be anything that is loved, so it stays a hole
+    assert "a.чай" not in matched
+
+
+def test_no_alignment_without_the_flag(monkeypatch):
+    from collections import Counter
+
+    from debilgi.language.semantic_graph import align_graphs
+
+    monkeypatch.delenv("DEBILGI_THOUGHT_LANGUAGE", raising=False)
+    assert align_graphs(Counter(), Counter(), {"a": "b"}) == {}
