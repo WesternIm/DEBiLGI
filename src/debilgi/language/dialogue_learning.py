@@ -245,6 +245,21 @@ def _same_verb(left: str, right: str) -> bool:
     return verb_family(left, right)
 
 
+def inhibiting_forms(specialized, question_admissible: bool | None):
+    """The computed reactions that suppress their generic rivals for a self report.
+
+    Late inhibition (``DEBILGI_LATE_INHIBITION``): only a reaction that can be said this turn
+    suppresses its rivals, as winner-take-all runs over admissible units only. A recovery-only
+    mark (kept in reserve for a repair), or a question the agent may not ask right after its own
+    question, leaves the field to the other reactions. ``None`` (flag off) keeps the old rule:
+    any computed form suppresses.
+    """
+    if question_admissible is None:
+        return tuple(specialized)
+    return tuple(f for f in specialized if f.component == "core" and not f.recovery_only
+                 and (question_admissible or f.clause_kind != "question"))
+
+
 def ellipsis_variable(text: str) -> dict | None:
     """Closed interrogative grammar supplies a variable, never its value."""
     structure = analyze_structured_utterance(text)
@@ -4437,7 +4452,9 @@ class DialogueStructureLearning:
         return frozenset(normalized_response(r["content"]) for r in rows)
 
     async def forms_for(self, event: Event, prompt: str, *, accepting_report: bool = False,
-                        hostile: bool = False) -> tuple[ObservedDialogueForm, ...]:
+                        hostile: bool = False,
+                        question_admissible: bool | None = None,
+                        ) -> tuple[ObservedDialogueForm, ...]:
         await self._load_analysis_cache()
         _, act, features = exchange_analysis(prompt)
         reaction = ("acknowledgment" if accepting_report else
@@ -4485,10 +4502,13 @@ class DialogueStructureLearning:
             specialized += evaluation_tone_forms(prompt, rows, reaction=reaction, recovery=True)
         if reaction == "evaluation":
             specialized += heard_question_forms(event, prompt, rows)
+        inhibiting = inhibiting_forms(specialized, question_admissible)
+        late = question_admissible is not None  # the late-inhibition flag is on
+        derived = False
         if valence is None and reaction in {"self_report", "emotion"}:
             predicates = {structure.tokens[c.predicate_index].lemma for c in structure.clauses
                           if c.predicate_index is not None}
-            evidence = []
+            evidence, vetoes = [], []
             for row in rows:
                 source_structure = exchange_analysis(row["prompt"])[0]
                 for clause in source_structure.clauses:
@@ -4509,13 +4529,19 @@ class DialogueStructureLearning:
                         value = lexical_valence(row["answer"])
                         if value is not None and clause.negated:
                             value = -value
+                            derived = True
                     # An enthusiastic reply alone cannot establish the valence
                     # of an unfamiliar state. A raw negative appraisal vetoes
                     # a numerical majority of enthusiastic pairs.
                     if value is not None and (value < 0 or not condition):
                         evidence.append(value)
+                        if value < 0 and not (late and derived):
+                            vetoes.append(value)
+                    derived = False
             if evidence:
-                negative = [v for v in evidence if v < 0]
+                # With late inhibition a negative read off a negated source (a cheer after
+                # «я не люблю дождь») is only a vote: the veto needs a raw negative appraisal.
+                negative = vetoes
                 valence = min(negative) if negative else sum(evidence) / len(evidence)
                 if any(c.negated for c in structure.clauses):
                     valence = -valence
@@ -4617,7 +4643,7 @@ class DialogueStructureLearning:
                     )
                     if meaning == "express_limit":
                         continue  # factual Unknown belongs to the scoped claim reader
-                    if specialized and reaction in {"self_report", "emotion"} and meaning in {
+                    if inhibiting and reaction in {"self_report", "emotion"} and meaning in {
                         "reciprocal_question", "check_condition", "appraise", "empathize",
                     }:
                         continue

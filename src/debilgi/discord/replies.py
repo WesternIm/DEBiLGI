@@ -1299,12 +1299,16 @@ class SafeMentionReplyService:
                 and decide_response_mode(context, planning, partner_hypotheses).act
                 == "express_limit"
             )
+            from debilgi.config import late_inhibition_enabled
+
+            recent_reactions = await learning.recent_reactions(event)
             if not scoped_unknown:
                 observed_forms = await learning.forms_for(
                     event, context.prompt, accepting_report=accepting_report,
                     hostile=hostile,
+                    question_admissible=(not (recent_reactions and recent_reactions[0][2])
+                                         if late_inhibition_enabled() else None),
                 )
-            recent_reactions = await learning.recent_reactions(event)
             recent_surfaces = await learning.recent_reactions(
                 event, minutes=60, include_repairs=True)
         hypothesis_allowed = (

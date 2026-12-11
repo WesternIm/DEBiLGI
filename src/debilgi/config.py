@@ -56,6 +56,15 @@ def sleep_replay_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def late_inhibition_enabled() -> bool:
+    """``DEBILGI_LATE_INHIBITION=1``: a reaction that cannot be said this turn (a question right
+    after the agent's own question) no longer suppresses the other reactions it competes with.
+    Inhibition comes after the gate, as in winner-take-all over admissible units only. Off by
+    default. Read per call."""
+    return os.environ.get("DEBILGI_LATE_INHIBITION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def attention_enabled() -> bool:
     """``DEBILGI_ATTENTION=1`` (stage Н7): an elliptic «какой?» is bound to a noun of the last
     turns by soft attention (agreement of the interrogative, recency, similarity of the word
