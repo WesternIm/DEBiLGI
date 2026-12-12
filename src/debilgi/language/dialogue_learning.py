@@ -36,6 +36,9 @@ from debilgi.storage.database import Database
 
 # Deixis of the agent and of the asker's own matters: never a topic to be curious about (4.38).
 _DEIXIS = frozenset({"я", "мы", "ты", "вы", "мой", "наш", "твой", "ваш", "свой"})
+# (Я6) turn forms that tell something about the world or the speaker, not ask, call or repair
+_STATEMENT_FORMS = frozenset({"self_report", "fragment", "positive_evaluation",
+                              "negative_evaluation", "emotion"})
 
 
 def _letter_cases(text: str) -> tuple[str, str, str]:
@@ -2525,8 +2528,12 @@ class DialogueStructureLearning:
         agent or the asker's own, the turn is an attack, the topic was asked about before and
         answered. An answer is not taken here (stage 4.39).
         """
-        from debilgi.config import thought_content_enabled
+        from debilgi.config import thought_content_enabled, thought_language_enabled
 
+        form = context.turn_form
+        if thought_language_enabled() and getattr(form, "kind", None) in _STATEMENT_FORMS:
+            return await self._unplaced_word_plans(
+                event, context, planning, irritation=irritation, boredom=boredom)
         if (not thought_content_enabled() or not planning.proposals or event.actor_id is None
                 or event.channel_id is None
                 or any(p.plan.knowledge_limit is None for p in planning.proposals)):
@@ -2538,13 +2545,7 @@ class DialogueStructureLearning:
             return ()
         from debilgi.config import thinking_enabled
         from debilgi.language.canonical_claims import self_query
-        from debilgi.language.communication import MessagePlan, reader_goal
-        from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
         from debilgi.language.semantic_graph import (
-            ClauseThought,
-            ConceptArgument,
-            ConceptLexeme,
-            SemanticDependency,
             parse_proposition,
         )
 
@@ -2573,14 +2574,55 @@ class DialogueStructureLearning:
         token = next((t for t in structure.tokens
                       if liked is not None and t.lemma == liked
                       and t.part_of_speech == "noun"), None)
-        if token is None or not token.lemma:
+        return await self._curiosity_question(
+            event, context, planning, token, asked, irritation=irritation, boredom=boredom)
+
+    async def _unplaced_word_plans(self, event, context, planning, *, irritation=None,
+                                   boredom=None) -> tuple:
+        """Я6 (``DEBILGI_THOUGHT_LANGUAGE``): a rare «что такое X?» after a statement.
+
+        The person said something with exactly one noun nobody here speaks of (no other person,
+        no claim) next to at least one that people do speak of: the agent understands the rest
+        and cannot place that one. It asks what that is, with the question
+        and the strength of curiosity (4.38). Rare by construction: only an addressed,
+        non-hostile statement with one such word (none: nothing to ask; more: one question cannot
+        rescue the turn), never right after its own curiosity question to this person, and, after
+        the first, no more often than people of this server ask back (``repair_rate_ok`` over the
+        curiosity questions). Names and words the dictionary does not know are not asked about
+        (``unplaced_words``). The answer is received by 4.44 as what the person said.
+        """
+        form = context.turn_form
+        if (boredom is None or event.actor_id is None or event.channel_id is None
+                or form is None or not form.addressed
+                or (irritation is not None and irritation.hostile)):
             return ()
-        if not token.morphology_known and DEFAULT_MORPHOLOGY.has_known_neighbour(token.surface):
-            return ()  # a typo of a known word, not an unknown topic
-        topic = token.lemma
-        if await self._reported_by(event, (topic,)):
-            return ()  # (4.44) this person has told the agent what it is: asked and answered
-        # U: the people (not the asker, not bots) and the claims that already speak of the topic.
+        last = next((row for row in boredom.rows if row.person), None)
+        if last is not None and last.operation == "curiosity":
+            return ()  # never two questions of its own in a row
+        if not await self.repair_rate_ok(event, boredom, operations={"curiosity"}):
+            return ()
+        from debilgi.language.semantic_graph import read_thoughts, unplaced_words
+
+        structure = context.structure
+        thoughts = read_thoughts(structure, perspective="user")
+        nouns = unplaced_words(thoughts, frozenset())
+        unplaced = [word for word in nouns if await self._spoken_of(event, word.lemma) == 0]
+        if len(unplaced) != 1 or len(nouns) < 2:
+            # the rest of the turn must stand on what people here speak of: with nothing placed
+            # (a new server, a turn of one noun) the gap is the agent's whole inexperience, not
+            # one word, and a question would only start an interrogation
+            return ()
+        topic = unplaced[0].lemma
+        asked = next(t for t in thoughts if any(
+            topic in (d.argument.head.lemma, *(m.lemma for m in d.argument.modifiers))
+            for d in t.dependencies))
+        token = next((t for t in structure.tokens
+                      if t.lemma == topic and t.part_of_speech == "noun"), None)
+        return await self._curiosity_question(
+            event, context, planning, token, asked, irritation=irritation, boredom=boredom)
+
+    async def _spoken_of(self, event, topic: str) -> int:
+        """The people (not the asker, not bots) and the claims that already speak of the topic."""
         stem = topic[:max(3, len(topic) - 2)]
         rows = await self._database.fetchall(
             "SELECT d.actor_id,d.content FROM language_discourse_turns d "
@@ -2598,7 +2640,30 @@ class DialogueStructureLearning:
             "SELECT COUNT(DISTINCT source_event_id) n FROM meaning_claims WHERE guild_id=? "
             "AND source_kind!='agent_observed' AND source_time<? AND subject_ref LIKE ?",
             (event.guild_id, event.utc_timestamp.isoformat(), f"%{topic}%"))
-        unknown = 1.0 / (1.0 + len(speakers) + (claims["n"] if claims else 0))
+        return len(speakers) + (claims["n"] if claims else 0)
+
+    async def _curiosity_question(self, event, context, planning, token, asked, *,
+                                  irritation=None, boredom=None) -> tuple:
+        """The question «что такое X?» about the topic token and its strength (4.38)."""
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
+        from debilgi.language.semantic_graph import (
+            ClauseThought,
+            ConceptArgument,
+            ConceptLexeme,
+            SemanticDependency,
+        )
+
+        structure = context.structure
+        if token is None or not token.lemma:
+            return ()
+        if not token.morphology_known and DEFAULT_MORPHOLOGY.has_known_neighbour(token.surface):
+            return ()  # a typo of a known word, not an unknown topic
+        topic = token.lemma
+        if await self._reported_by(event, (topic,)):
+            return ()  # (4.44) this person has told the agent what it is: asked and answered
+        # U: the people (not the asker, not bots) and the claims that already speak of the topic.
+        unknown = 1.0 / (1.0 + await self._spoken_of(event, topic))
         # Already asked this person about this topic and got an answer: the next turn of theirs
         # after the question, within the feedback window, that is not the question again.
         asked_before = await self._database.fetchall(
@@ -2659,8 +2724,9 @@ class DialogueStructureLearning:
                 predicate_class="copular", evidence=(event.event_id,))
         # Asked to define the topic by the person: the not-knowing stays and the question is asked
         # back (what the asker knows of it); otherwise the question stands alone.
-        definition = goal.kind == "answer_slot" and goal.question_word in {"кто", "что"}
-        limit = planning.proposals[0].plan
+        definition = goal.kind == "answer_slot" and goal.question_word in {"кто", "что"} and (
+            bool(planning.proposals))
+        limit = planning.proposals[0].plan if definition else None
         if definition:
             back = ClauseThought(
                 ConceptLexeme("знать", "знать", "verb", (("tense", "present"),)),
@@ -3770,10 +3836,12 @@ class DialogueStructureLearning:
             predicate_class="copular", evidence=(event.event_id,))
         return question, found.query, word
 
-    async def repair_rate_ok(self, event, boredom) -> bool:
+    async def repair_rate_ok(self, event, boredom, *,
+                             operations=frozenset({"repair", "ask_unbound_variable"})) -> bool:
         """The first repair is free; a further one must not lift the share of repairs among the
         delivered turns to this person (decayed journal) above the share of questions people ask
-        back on this server: the agent does not question more than they do."""
+        back on this server: the agent does not question more than they do. ``operations`` are
+        the agent's moves counted as such questions (Я6 counts its curiosity on statements)."""
         from debilgi.experience.meaning_intents import decay_weight
 
         spent = total = 0.0
@@ -3782,7 +3850,7 @@ class DialogueStructureLearning:
                 continue
             weight = decay_weight(row.age, boredom.half_life)
             total += weight
-            spent += weight * (row.operation in {"repair", "ask_unbound_variable"})
+            spent += weight * (row.operation in operations)
         return spent == 0.0 or spent + 1.0 <= (total + 1.0) * await self.human_question_share(
             event.guild_id)
 

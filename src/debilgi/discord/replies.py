@@ -1578,7 +1578,14 @@ class SafeMentionReplyService:
             if limit is not None and self._semantic_assimilation is not None:
                 limit = await learning.remember_position(event, context, limit)  # (4.44)
             proposals = (limit,) if limit else ()
-            if limit and curious:
+            # (Я6, flag only) after a statement the agent has nothing to say to, its rare «что
+            # такое X?» about the one word it cannot place is offered even with no limit
+            from debilgi.config import thought_language_enabled
+            from debilgi.language.dialogue_learning import _STATEMENT_FORMS
+
+            asks_on_statement = thought_language_enabled() and getattr(
+                context.turn_form, "kind", None) in _STATEMENT_FORMS
+            if curious and (limit or asks_on_statement):
                 proposals = (*proposals, *curious)
         composer = ResponseComposer(context.structure)
         source_answers = (
