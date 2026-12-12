@@ -35,6 +35,22 @@ and asks both one question. Kinds of task:
   as a dispute; one of them given as the answer is wrong, and a dispute on any other task is
   wrong.
 
+``--set harder`` (scored as ``hard``):
+
+- ``four_split`` / ``four_trap``: four records to the answer («Где живёт брат подруги сестры
+  Иры?»), or one middle link about someone else («не знаю»).
+- ``noisy``: two steps among 8 records more for each agent, some of them close: the same
+  relation of another, another relation of the same one, the same verb about the one named
+  through, something else about the one asked.
+- ``paraphrase``: the question asked another way («Ты знаешь, где живёт…», «В каком городе…»,
+  «Кем по профессии…») and «x — y» said another way («x — это y», «У Оли есть брат Петя»).
+- ``changed``: «(Раньше) Петя жил в Москве» and «(Теперь) Петя живёт в Казани»: казань; the
+  past is no dispute.
+- ``changed_past_only``: only the past: any answer about now is wrong.
+- ``polar_changed``: «Живёт ли брат Оли в Москве?» on that pair: казань.
+
+An answer in another tense than the question («жил») counts as no answer about now.
+
 Each agent also holds a few records about other people, so the right record has to be chosen.
 The agents talk in turns (``respond_on_records``; the task is put to each again every turn, as
 an examiner would) and their records go over the wire as JSON (``--wire thought``) or as
@@ -102,6 +118,28 @@ POLAR = {"жить": (("{} живёт в {}?", "Живёт ли {} в {}?"), "{}
          "учиться": (("{} учится в {}?", "Учится ли {} в {}?"), "{} не учится в {}."),
          "пить": (("{} пьёт {}?", "Пьёт ли {} {}?"), "{} не пьёт {}."),
          "водить": (("{} водит {}?", "Водит ли {} {}?"), "{} не водит {}.")}
+
+HARDER = ("four_split", "four_trap", "noisy", "paraphrase", "changed", "changed_past_only",
+          "polar_changed")
+# the past of each verb, by the gender of who did it
+PAST = {"жить": ("{} жил в {}.", "{} жила в {}."),
+        "работать": ("{} работал {}.", "{} работала {}."),
+        "любить": ("{} любил {}.", "{} любила {}."),
+        "учиться": ("{} учился в {}.", "{} училась в {}."),
+        "пить": ("{} пил {}.", "{} пила {}."), "водить": ("{} водил {}.", "{} водила {}.")}
+# what tells that a record is of now or of before (said with the record, or not at all)
+NOW = ("", "Сейчас ", "Теперь ")
+BEFORE = ("", "Раньше ")
+# other ways to ask the same (test data of the bench, not words of any reply)
+ASK_AGAIN = {"жить": ("А где живёт {}?", "{} где живёт?", "Скажи, где живёт {}?",
+                      "Ты знаешь, где живёт {}?", "В каком городе живёт {}?"),
+             "работать": ("А кем работает {}?", "{} кем работает?", "Кем по профессии работает {}?",
+                          "Ты знаешь, кем работает {}?"),
+             "любить": ("А что любит {}?", "{} что любит?", "Скажи, что любит {}?",
+                        "Ты знаешь, что любит {}?"),
+             "учиться": ("А где учится {}?", "{} где учится?", "Ты знаешь, где учится {}?"),
+             "пить": ("А что пьёт {}?", "{} что пьёт?", "Ты знаешь, что пьёт {}?"),
+             "водить": ("А что водит {}?", "{} что водит?", "Ты знаешь, что водит {}?")}
 
 # A second vocabulary the readers were never tuned on (``--vocabulary heldout``).
 HELDOUT = {
@@ -200,6 +238,10 @@ def _say(thought) -> str:
     except Exception:  # noqa: BLE001 - a realizer crash only loses the log line
         return "?"
     return words[0].text if words else "?"
+
+
+def _tense(thought) -> str:
+    return dict(thought.predicate.features).get("tense", "present")
 
 
 def _changed(question, thought, who: str | None = None) -> list[str]:
@@ -332,6 +374,88 @@ def make_hard_task(rng: random.Random, kind: str) -> dict:
             "who": x.lower()}
 
 
+def _said_who(rng, x, relation, genitive, paraphrase):
+    """«x — брат Оли» in one of the ways it is said."""
+    forms = [f"{x} — {relation} {genitive}.", f"{_upper(relation)} {genitive} — {x}."]
+    if paraphrase:
+        forms += [f"{x} — это {relation} {genitive}.", f"У {genitive} есть {relation} {x}."]
+    return rng.choice(forms)
+
+
+def make_harder_task(rng: random.Random, kind: str) -> dict:
+    taken: set[str] = set()
+    people = [_person(rng, taken) for _ in range(4)]
+    (x, gender), (y, y_gender), (z, z_gender), (w, w_gender) = people
+    verb = rng.choice(tuple(VERBS))
+    ask, tell, values = VERBS[verb]
+    forms, _ = POLAR[verb]
+    value, expected = rng.choice(values)
+    other_value, other_expected = rng.choice([v for v in values if v[1] != expected])
+    past = PAST[verb][gender == "f"]
+    rel_x = rng.choice(RELATIONS[gender])  # x is rel_x of y
+    lines: list[str] = []
+    noise = 3
+    paraphrase = kind == "paraphrase"
+    if kind in {"four_split", "four_trap"}:
+        rel_y, rel_z = rng.choice(RELATIONS[y_gender]), rng.choice(RELATIONS[z_gender])
+        # x — rel_x of y; y — rel_y of z; z — rel_z of w
+        described = f"{rel_x} {REL_GENITIVE[rel_y]} {REL_GENITIVE[rel_z]} {GENITIVE[w]}"
+        question = ask.format(described)
+        middle = GENITIVE[z] if kind == "four_split" else GENITIVE[_person(rng, taken)[0]]
+        lines = [_said_who(rng, x, rel_x, GENITIVE[y], False),
+                 _said_who(rng, y, rel_y, middle, False),
+                 _said_who(rng, z, rel_z, GENITIVE[w], False), tell.format(x, value)]
+        expected = expected if kind == "four_split" else None
+    else:
+        described = f"{rel_x} {GENITIVE[y]}"
+        lines = [_said_who(rng, x, rel_x, GENITIVE[y], paraphrase)]
+        if kind == "noisy":
+            noise = 8
+            question = ask.format(described)
+            lines.append(tell.format(x, value))
+            # records that come close: the same relation of another, another relation of the same
+            # one, the same verb about the one named through, something else about the one asked
+            same = rel_x if z_gender == gender else rng.choice(RELATIONS[z_gender])
+            near_rel = rng.choice([r for r in RELATIONS[w_gender] if r != rel_x])
+            lines += [_said_who(rng, z, same, GENITIVE[w], False),
+                      _said_who(rng, w, near_rel, GENITIVE[y], False),
+                      tell.format(y, other_value)]
+            else_verb = rng.choice([v for v in VERBS if v != verb])
+            lines.append(VERBS[else_verb][1].format(x, rng.choice(VERBS[else_verb][2])[0]))
+        elif paraphrase:
+            question = rng.choice((ask, *ASK_AGAIN[verb])).format(described)
+            question = _upper(question)
+            lines.append(tell.format(x, value))
+        elif kind == "changed":
+            question = ask.format(described)
+            lines += [rng.choice(BEFORE) + past.format(x, other_value),
+                      rng.choice(NOW) + tell.format(x, value)]
+        elif kind == "changed_past_only":
+            question = ask.format(described)
+            lines.append(rng.choice(BEFORE) + past.format(x, value))
+            expected = None
+        else:  # polar_changed: it was so before, it is not so now
+            question = _upper(rng.choice(forms).format(described, other_value))
+            lines += [rng.choice(BEFORE) + past.format(x, other_value),
+                      rng.choice(NOW) + tell.format(x, value)]
+    first: list[str] = []
+    second: list[str] = []
+    _spread(rng, lines, first, second)
+    others = [(n, "m") for n in MEN if n not in taken] + [(n, "f") for n in WOMEN if n not in taken]
+    for holder in (first, second):
+        for _ in range(noise):  # about people outside the task, who may come up more than once
+            a, a_gender = rng.choice(others)
+            if rng.random() < 0.4:
+                b, _ = rng.choice([p for p in others if p[0] != a])
+                holder.append(_identity(rng, a, a_gender, b)[0])
+            else:
+                v = rng.choice(tuple(VERBS))
+                holder.append(VERBS[v][1].format(a, rng.choice(VERBS[v][2])[0]))
+        rng.shuffle(holder)
+    return {"kind": kind, "a": first, "b": second, "question": question, "expected": expected,
+            "who": x.lower()}
+
+
 def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
              full: bool = False) -> dict:
     own = [tuple(t for line in task[side] for t in read_thoughts(line, perspective="other"))
@@ -342,7 +466,9 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
     stats["record_lines"] += lines
     stats["record_lines_read"] += read_lines
     asked = read_thoughts(task["question"], perspective="other")
-    question = asked[0] if len(asked) == 1 else None
+    # «Ты знаешь, где живёт брат Оли?» reads as two thoughts; the question is the one asked
+    questions = [t for t in asked if t.clause_kind == "question"]
+    question = asked[0] if len(asked) == 1 else (questions[0] if len(questions) == 1 else None)
     stats["questions_read"] += question is not None
     said: list[list] = [[], []]
     hearsay: list[list] = [[], []]
@@ -380,6 +506,10 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
                 unknown = True
             if kind == "conflict":
                 conflicts += 1
+            if (kind == "answer" and question is not None and control != "words"
+                    and _tense(thought) != _tense(question)):
+                unknown = True  # what was so before is no answer to what is so now
+                continue
             if kind == "answer" and question is not None and (
                     control == "words" or _answers(question, thought, task.get("who"))):
                 answers.append(thought)
@@ -429,7 +559,7 @@ def main() -> None:
     parser.add_argument("--wire", choices=("thought", "text"), default="thought")
     parser.add_argument("--control", choices=("none", "parrot", "words"), default="none")
     parser.add_argument("--turns", type=int, default=6)
-    parser.add_argument("--set", choices=("easy", "hard"), default="easy",
+    parser.add_argument("--set", choices=("easy", "hard", "harder"), default="easy",
                         help="hard: three steps, yes/no questions, records that disagree; "
                              "the whole talk is scored, not only its first answer")
     parser.add_argument("--show", type=int, default=3)
@@ -438,9 +568,10 @@ def main() -> None:
     args = parser.parse_args()
     use_vocabulary(args.vocabulary)
     rng = random.Random(args.seed)
-    hard = args.set == "hard"
-    tasks = ([make_hard_task(rng, kind) for kind in HARD for _ in range(args.per_kind)] if hard
-             else [make_task(rng, kind) for kind in KINDS for _ in range(args.per_kind)])
+    hard = args.set != "easy"
+    maker, kinds = {"easy": (make_task, KINDS), "hard": (make_hard_task, HARD),
+                    "harder": (make_harder_task, HARDER)}[args.set]
+    tasks = [maker(rng, kind) for kind in kinds for _ in range(args.per_kind)]
     stats: Counter = Counter()
     done = [run_task(task, args.wire, args.control, max(args.turns, 8) if hard else args.turns,
                      stats, full=hard) for task in tasks]

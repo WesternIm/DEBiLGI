@@ -193,6 +193,49 @@ def test_a_name_with_its_own_cases_comes_first(inference):
     assert [m.lemma for m in subject.postmodifiers] == ["аня"]
 
 
+def test_four_records_make_one_answer(inference):
+    kind, answer = answer_on_records(
+        read("Где живёт брат подруги сестры Иры?"),
+        facts("Петя — брат Оли.", "Оля — подруга Лены.", "Лена — сестра Иры.",
+              "Петя живёт в Алматы."))
+    assert kind == "answer"
+    assert said(answer) == "Брат подруги сестры Иры живёт в Алматы."
+
+
+def test_one_had_with_a_name_is_who_he_is(inference):
+    assert said(read("У Оли есть брат Петя.")) == "Петя брат Оли."
+    assert read("У Оли есть кошка.").predicate_class == "lexical"
+
+
+def test_what_was_so_before_is_no_answer_now(inference):
+    question = read("Где живёт брат Оли?")
+    kind, _ = answer_on_records(question, facts("Петя — брат Оли.", "Раньше Петя жил в Москве."))
+    assert kind != "answer"
+    kind, answer = answer_on_records(question, facts(
+        "Петя — брат Оли.", "Петя жил в Москве.", "Теперь Петя живёт в Казани."))
+    assert (kind, said(answer)) == ("answer", "Брат Оли живёт в Казани.")
+
+
+def test_a_yes_no_question_is_set_right_by_what_is_so_now(inference):
+    kind, answer = answer_on_records(
+        read("Живёт ли брат Оли в Москве?"),
+        facts("Петя — брат Оли.", "Петя жил в Москве.", "Сейчас Петя живёт в Казани."))
+    assert (kind, said(answer)) == ("answer", "Брат Оли живёт в Казани.")
+
+
+def test_the_asked_word_may_modify_the_thing_asked(inference):
+    question = read("В каком городе живёт брат Оли?")
+    assert question.focus_role == "location"
+    kind, answer = answer_on_records(question, facts("Петя — брат Оли.", "Петя живёт в Омске."))
+    assert (kind, said(answer)) == ("answer", "Брат Оли живёт в Омске.")
+
+
+def test_the_object_left_without_a_place(inference):
+    roles = {d.role: d.argument.head.lemma
+             for d in read("Любит ли дочь Светы музыку?").dependencies}
+    assert (roles["subject"], roles["direct_object"]) == ("дочь", "музыка")
+
+
 def test_flag_off_keeps_the_old_reading(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
     monkeypatch.delenv("DEBILGI_THOUGHT_INFERENCE", raising=False)

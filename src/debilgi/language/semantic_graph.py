@@ -330,6 +330,8 @@ def read_thought(
     if thought is None or len(structure.clauses) != 1:
         return thought
     thought = _agreeing(thought)
+    if thought_inference_enabled() and "?" not in structure.text:
+        thought = _had_one(thought)
     clause = structure.clauses[0]
     index = clause.question_target_index
     words = [t for t in structure.tokens if t.surface[:1].isalnum()]
@@ -350,6 +352,11 @@ def read_thought(
     present = next(
         (d.role for d in thought.dependencies if d.argument.head.lemma == token.lemma), None
     )
+    if present is None and thought_inference_enabled():
+        # (inference) «В каком городе живёт Петя?»: the asked word modifies the thing asked
+        # for, so its role is the one asked
+        present = next((d.role for d in thought.dependencies
+                        if any(m.lemma == token.lemma for m in d.argument.modifiers)), None)
     if present is not None:  # «какая у тебя машина?»: the asked word already has its role
         return replace(thought, clause_kind="question", focus_role=present)
     before = structure.tokens[index - 1] if index else None
@@ -873,6 +880,29 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
         for d in question.dependencies))
 
 
+def _had_one(thought: ClauseThought) -> ClauseThought:
+    """(inference) «У Оли есть брат Петя»: the one had, named beside what he is to the one who
+    has him, is that one's own: the thought «Петя — брат Оли». Any other thought stays."""
+    if (thought.predicate.lemma != "быть" or thought.predicate_class != "lexical"
+            or thought.negated or thought.clause_kind != "statement"):
+        return thought
+    roles = {d.role: d.argument for d in thought.dependencies}
+    if set(roles) != {"subject", "direct_object", "topic"}:
+        return thought
+    what, who, owner = roles["subject"], roles["direct_object"], roles["topic"]
+    if (owner.preposition != "у" or what.postmodifiers or who.postmodifiers or what.modifiers
+            or not named(who.head.lemma) or named(what.head.lemma)
+            or not _one_named(replace(owner, preposition=None))):
+        return thought
+    return replace(
+        thought, predicate=ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)),
+        predicate_class="copular", dependencies=(
+            SemanticDependency("subject", replace(who, grammatical_case="nominative")),
+            SemanticDependency("predicate_complement", replace(
+                what, grammatical_case="nominative",
+                postmodifiers=_as_possessor(replace(owner, preposition=None))))))
+
+
 def _chain(argument: ConceptArgument) -> tuple[str, ...]:
     """The lemmas of a thing and of whose it is, in order («брат подруги Иры»: брат, подруга,
     ира)."""
@@ -923,8 +953,8 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
             != dict(question.predicate.features).get("tense", "present")):
         return None
     held = {d.role: d.argument for d in fact.dependencies}
-    if set(held) != {d.role for d in question.dependencies}:
-        return None
+    if not {d.role for d in question.dependencies} <= set(held):
+        return None  # what else the record holds (when: «теперь») does not matter here
     other = [d.role for d in question.dependencies
              if not _same_thing(d.argument, held[d.role])]
     if len(other) != 1 or other[0] == "subject":
@@ -936,8 +966,8 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
         if d.role == role else d for d in asked.dependencies))
 
 
-# records an answer may rest on: up to two that say who is who, and one that answers
-_INFERENCE_DEPTH = 3
+# records an answer may rest on: up to three that say who is who, and one that answers
+_INFERENCE_DEPTH = 4
 
 
 def moves_on_records(
@@ -949,7 +979,7 @@ def moves_on_records(
     A record answers the question as asked («Где живёт Петя?» ← «Петя живёт в Алматы»), or
     after records «x — y» put x in the place of y, as a whole or as whose it is («Где живёт брат
     подруги Иры?» ← «Оля — подруга Иры» + «Петя — брат Оли» + «Петя живёт в Алматы»), up to
-    three records in all. The answer is the question's own thought with its asked place filled,
+    four records in all. The answer is the question's own thought with its asked place filled,
     so it says what was asked about, and its ``evidence`` names the records it rests on. Moves:
 
     - ``answer``: the made answer; a yes/no question with no record either way is set right by
@@ -1526,10 +1556,12 @@ def parse_proposition(
     if len(subjects) > 1:
         return None
     objects = tuple(c.direct_object_indices)
-    if possessors and objects and all(i in held for i in objects):
-        # (inference) «Работает ли сестра Олега врачом?»: the object the structure saw was the
-        # possessor; the one noun left with no place takes the object's place
-        left = [t.index for t in tokens if t.part_of_speech == "noun" and t.index not in held
+    placed = held | {t.index for t in subjects}
+    if possessors and objects and all(i in placed for i in objects):
+        # (inference) «Работает ли сестра Олега врачом?», «Любит ли дочь Светы музыку?»: the
+        # object the structure saw was the possessor or became the subject; the one noun left
+        # with no place takes the object's place
+        left = [t.index for t in tokens if t.part_of_speech == "noun" and t.index not in placed
                 and t.semantic_role == "unassigned_content"]
         if len(left) == 1:
             objects = tuple(left)
