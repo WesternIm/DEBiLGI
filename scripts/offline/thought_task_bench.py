@@ -21,6 +21,20 @@ and asks both one question. Kinds of task:
   («Петя работает врачом»): «не знаю».
 - ``trap_none``: no one holds anything about «брат Оли»: «не знаю».
 
+``--set hard`` (the whole talk is scored, every answer of it, over at least 8 turns):
+
+- ``three_split``: «Оля — подруга Иры», «Петя — брат Оли», «Петя живёт в Алматы» spread over
+  both agents; «Где живёт брат подруги Иры?» → алматы.
+- ``three_trap``: the middle link is about someone else: «не знаю».
+- ``polar_yes`` / ``polar_no``: «Живёт ли брат Оли в Москве?» on «Петя (не) живёт в Москве»:
+  да / нет.
+- ``polar_other``: the record holds something else («Петя живёт в Казани»): an answer that says
+  so (казань); «да» or «нет» is wrong.
+- ``polar_trap``: the record is about the possessor («Оля живёт в Москве»): «не знаю».
+- ``conflict``: «Петя работает врачом» and «Петя работает поваром»: right only if both are said
+  as a dispute; one of them given as the answer is wrong, and a dispute on any other task is
+  wrong.
+
 Each agent also holds a few records about other people, so the right record has to be chosen.
 The agents talk in turns (``respond_on_records``; the task is put to each again every turn, as
 an examiner would) and their records go over the wire as JSON (``--wire thought``) or as
@@ -72,6 +86,22 @@ VERBS = {
                ("кофе", "кофе"))),
 }
 KINDS = ("direct", "own_two", "split", "trap_near", "trap_other", "trap_none")
+HARD = ("three_split", "three_trap", "polar_yes", "polar_no", "polar_other", "polar_trap",
+        "conflict")
+# a relation in the genitive, for a person named through two others («брат подруги Иры»)
+REL_GENITIVE = {"брат": "брата", "друг": "друга", "сосед": "соседа", "муж": "мужа",
+                "сын": "сына", "отец": "отца", "сестра": "сестры", "подруга": "подруги",
+                "соседка": "соседки", "жена": "жены", "дочь": "дочери", "мать": "матери",
+                "внук": "внука", "дядя": "дяди", "коллега": "коллеги", "начальник": "начальника",
+                "племянник": "племянника", "дед": "деда", "внучка": "внучки", "тётя": "тёти",
+                "начальница": "начальницы", "племянница": "племянницы", "бабушка": "бабушки"}
+# yes/no questions and the negated statement of each verb: (polar forms, negated statement)
+POLAR = {"жить": (("{} живёт в {}?", "Живёт ли {} в {}?"), "{} не живёт в {}."),
+         "работать": (("{} работает {}?", "Работает ли {} {}?"), "{} не работает {}."),
+         "любить": (("{} любит {}?", "Любит ли {} {}?"), "{} не любит {}."),
+         "учиться": (("{} учится в {}?", "Учится ли {} в {}?"), "{} не учится в {}."),
+         "пить": (("{} пьёт {}?", "Пьёт ли {} {}?"), "{} не пьёт {}."),
+         "водить": (("{} водит {}?", "Водит ли {} {}?"), "{} не водит {}.")}
 
 # A second vocabulary the readers were never tuned on (``--vocabulary heldout``).
 HELDOUT = {
@@ -172,18 +202,39 @@ def _say(thought) -> str:
     return words[0].text if words else "?"
 
 
-def _answers(question, thought) -> bool:
+def _changed(question, thought, who: str | None = None) -> list[str]:
+    """Roles of a yes/no question that the move fills with something else. The person asked
+    about may be named by the name the task gave them (``who``)."""
+    held = {d.role: d.argument for d in thought.dependencies}
+    return [d.role for d in question.dependencies
+            if d.role not in held or not (
+                _same_thing(d.argument, held[d.role])
+                or (d.role == "subject" and who is not None
+                    and held[d.role].head.lemma == who and not held[d.role].postmodifiers))]
+
+
+def _answers(question, thought, who: str | None = None) -> bool:
     """The move answers the question as asked: same verb, same things in the places the
-    question names, a statement."""
+    question names, a statement. A yes/no question is also answered by a move about the same
+    person that puts something else in one other place (a correction)."""
     if (thought.clause_kind == "question" or thought.predicate.lemma != question.predicate.lemma):
         return False
+    if question.focus_role is None:
+        changed = _changed(question, thought, who)
+        held = {d.role for d in thought.dependencies}
+        return (len(changed) <= 1 and "subject" not in changed
+                and all(r in held for r in changed))
     held = {d.role: d.argument for d in thought.dependencies}
     return all(d.role in held and _same_thing(d.argument, held[d.role])
                for d in question.dependencies if d.role != question.focus_role)
 
 
-def _filler(question, thought) -> str | None:
+def _filler(question, thought, who: str | None = None) -> str | None:
     if question.focus_role is None:
+        changed = _changed(question, thought, who)
+        if changed:
+            return next(d.argument.head.lemma for d in thought.dependencies
+                        if d.role == changed[0])
         return "нет" if thought.negated else "да"
     return next((d.argument.head.lemma for d in thought.dependencies
                  if d.role == question.focus_role), None)
@@ -204,7 +255,85 @@ def _words_reply(question, own):
     return (("answer", best),) if best is not None else ()
 
 
-def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter) -> dict:
+def _spread(rng, lines, first, second):
+    """Records over the two agents, each getting at least one."""
+    while True:
+        sides = [rng.random() < 0.5 for _ in lines]
+        if any(sides) and not all(sides):
+            break
+    for line, side in zip(lines, sides, strict=True):
+        (first if side else second).append(line)
+
+
+def _upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def make_hard_task(rng: random.Random, kind: str) -> dict:
+    taken: set[str] = set()
+    x, gender = _person(rng, taken)
+    y, y_gender = _person(rng, taken)
+    z, _ = _person(rng, taken)
+    verb = rng.choice(tuple(VERBS))
+    ask, tell, values = VERBS[verb]
+    forms, negated = POLAR[verb]
+    value, expected = rng.choice(values)
+    other_value, other_expected = rng.choice([v for v in values if v[1] != expected])
+    identity, described = _identity(rng, x, gender, y)
+    first: list[str] = []
+    second: list[str] = []
+    if kind in {"three_split", "three_trap"}:
+        relation = rng.choice(RELATIONS[y_gender])
+        link = rng.choice((f"{y} — {relation} {GENITIVE[z]}.",
+                           f"{_upper(relation)} {GENITIVE[z]} — {y}."))
+        outer = described.split()[0]
+        question = ask.format(f"{outer} {REL_GENITIVE[relation]} {GENITIVE[z]}")
+        if kind == "three_trap":  # the middle link is about someone else
+            w, _ = _person(rng, taken)
+            identity = _identity(rng, x, gender, w)[0]
+        _spread(rng, [link, identity, tell.format(x, value)], first, second)
+        expected = expected if kind == "three_split" else None
+    else:
+        holders = [first, second]
+        rng.shuffle(holders)
+        one, other = holders
+        one.append(identity)
+        if kind == "conflict":
+            rng.choice(holders).append(tell.format(x, value))
+            rng.choice(holders).append(tell.format(x, other_value))
+            question = ask.format(described)
+            expected = "conflict"
+        else:
+            question = rng.choice(forms).format(described, value)
+            question = _upper(question)
+            if kind == "polar_yes":
+                other.append(tell.format(x, value))
+                expected = "да"
+            elif kind == "polar_no":
+                other.append(negated.format(x, value))
+                expected = "нет"
+            elif kind == "polar_other":
+                other.append(tell.format(x, other_value))
+                expected = other_expected
+            else:  # polar_trap: the same verb and value, about the possessor
+                other.append(tell.format(y, value))
+                expected = None
+    for holder in (first, second):
+        for _ in range(3):
+            a, a_gender = _person(rng, taken)
+            if rng.random() < 0.4:
+                b, _ = _person(rng, taken)
+                holder.append(_identity(rng, a, a_gender, b)[0])
+            else:
+                v = rng.choice(tuple(VERBS))
+                holder.append(VERBS[v][1].format(a, rng.choice(VERBS[v][2])[0]))
+        rng.shuffle(holder)
+    return {"kind": kind, "a": first, "b": second, "question": question, "expected": expected,
+            "who": x.lower()}
+
+
+def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
+             full: bool = False) -> dict:
     own = [tuple(t for line in task[side] for t in read_thoughts(line, perspective="other"))
            for side in ("a", "b")]
     lines = len(task["a"]) + len(task["b"])
@@ -219,6 +348,8 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter) ->
     hearsay: list[list] = [[], []]
     heard: tuple = ()
     log, result, unknown, quiet = [], None, False, 0
+    answers: list = []
+    conflicts = 0
     for turn in range(turns):
         speaker = turn % 2
         posed = ((question,) if question is not None else ()) + heard
@@ -247,10 +378,14 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter) ->
             stats[f"move:{kind}"] += 1
             if kind == "unknown":
                 unknown = True
-            if result is None and kind == "answer" and question is not None and (
-                    control == "words" or _answers(question, thought)):
-                result = (thought, words[sent.index(thought)])
-        if result is not None:
+            if kind == "conflict":
+                conflicts += 1
+            if kind == "answer" and question is not None and (
+                    control == "words" or _answers(question, thought, task.get("who"))):
+                answers.append(thought)
+                if result is None:
+                    result = (thought, words[sent.index(thought)])
+        if result is not None and not full:
             break
         if wire == "thought":
             arrived = tuple(thought_from_data(json.loads(json.dumps(identity_graph(t),
@@ -261,12 +396,22 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter) ->
             heard = tuple(t for w in words for t in read_thoughts(w, perspective="user"))
         hearsay[1 - speaker].extend(t for t in heard if t.clause_kind != "question")
     expected = task["expected"]
-    if result is not None:
+    if control != "words" and full and (conflicts or expected == "conflict"):
+        if expected != "conflict":
+            verdict = "wrong"  # a dispute where the records agree
+        elif conflicts:
+            verdict = "right"
+        elif answers:
+            verdict = "wrong"  # one side of the dispute given as the answer
+        else:
+            verdict = "dont_know" if unknown else "silent"
+    elif result is not None:
         if control == "words":
             filler = {d.argument.head.lemma for d in result[0].dependencies}
             right = expected is not None and expected in filler
         else:
-            right = expected is not None and _filler(question, result[0]) == expected
+            right = expected is not None and all(_filler(question, a, task.get("who")) == expected
+                                                 for a in (answers if full else [result[0]]))
         verdict = "right" if right else "wrong"
     elif unknown:
         verdict = "right" if expected is None else "dont_know"
@@ -284,15 +429,21 @@ def main() -> None:
     parser.add_argument("--wire", choices=("thought", "text"), default="thought")
     parser.add_argument("--control", choices=("none", "parrot", "words"), default="none")
     parser.add_argument("--turns", type=int, default=6)
+    parser.add_argument("--set", choices=("easy", "hard"), default="easy",
+                        help="hard: three steps, yes/no questions, records that disagree; "
+                             "the whole talk is scored, not only its first answer")
     parser.add_argument("--show", type=int, default=3)
     parser.add_argument("--vocabulary", choices=("dev", "heldout"), default="dev")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     use_vocabulary(args.vocabulary)
     rng = random.Random(args.seed)
-    tasks = [make_task(rng, kind) for kind in KINDS for _ in range(args.per_kind)]
+    hard = args.set == "hard"
+    tasks = ([make_hard_task(rng, kind) for kind in HARD for _ in range(args.per_kind)] if hard
+             else [make_task(rng, kind) for kind in KINDS for _ in range(args.per_kind)])
     stats: Counter = Counter()
-    done = [run_task(task, args.wire, args.control, args.turns, stats) for task in tasks]
+    done = [run_task(task, args.wire, args.control, max(args.turns, 8) if hard else args.turns,
+                     stats, full=hard) for task in tasks]
     result = dict(sorted(stats.items()))
     print(json.dumps(result, ensure_ascii=False, indent=1))
     shown: Counter = Counter()

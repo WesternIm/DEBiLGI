@@ -304,8 +304,10 @@ def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = Fa
     word itself («Света живёт…» is not the genitive of «свет»; «Вера важна» stays «вера»). Of
     the name's readings the one in the case the word was read in comes first, else the
     nominative (the form a clause takes for a subject or a predicate noun); right after a noun
-    the genitive comes first («сестра Кати»)."""
-    if reading is not None and _NAME_GRAMMEMES & set(reading.grammemes):
+    the genitive comes first («сестра Кати»); a name with a form for each case comes before one
+    that never changes («Ани» of «Аня», not the name «Ани»)."""
+    if reading is not None and _NAME_GRAMMEMES & set(reading.grammemes) and (
+            "Fixd" not in reading.grammemes):
         return reading
     names = [a for a in alternatives if _NAME_GRAMMEMES & set(a.grammemes)]
     if not names:
@@ -315,7 +317,9 @@ def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = Fa
         return reading
     names.sort(key=lambda a: (not after_noun or a.features().get("case") != "genitive",
                               a.features().get("case") != case,
-                              a.features().get("case") != "nominative"))
+                              a.features().get("case") != "nominative",
+                              # a name that keeps one form in every case says the least
+                              "Fixd" in a.grammemes))
     if opening and names[0].features().get("case") != "nominative":
         return reading
     return names[0]
@@ -345,6 +349,18 @@ def _analyze_structure(
         if named is not readings[index]:
             readings[index] = named
             switched.add(index)
+    verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
+    if names and len(verbs) > 1:
+        # (inference) «Где живёт сын матери Наташи?»: of two verbs, a word right after a noun
+        # that is also that noun's genitive is the possessor, and the clause keeps one verb
+        for index in verbs:
+            before = readings[index - 1] if index else None
+            genitive = next((a for a in sentence.alternatives[index]
+                             if a.part_of_speech == "noun"
+                             and a.features().get("case") == "genitive"), None)
+            if before is not None and before.part_of_speech == "noun" and genitive is not None:
+                readings[index] = genitive
+                switched.add(index)
     if names and not any(r is not None and r.part_of_speech == "verb" for r in readings):
         # (inference) with no verb nothing governs an accusative: «Дочь Кати — Ира» opens with
         # the nominative «дочь»

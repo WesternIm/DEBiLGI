@@ -873,57 +873,165 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
         for d in question.dependencies))
 
 
+def _chain(argument: ConceptArgument) -> tuple[str, ...]:
+    """The lemmas of a thing and of whose it is, in order («брат подруги Иры»: брат, подруга,
+    ира)."""
+    return (argument.head.lemma, *(m.lemma for m in argument.postmodifiers))
+
+
+def _as_possessor(argument: ConceptArgument) -> tuple[ConceptLexeme, ...]:
+    """A thing as the possessor of another («Оля» in «брат Оли»): its words in the genitive."""
+    head = argument.head
+    surface = DEFAULT_MORPHOLOGY.inflect(head.lemma, case="genitive") or head.surface
+    features = {**dict(head.features), "case": "genitive"}
+    return (replace(head, surface=surface, features=tuple(features.items())),
+            *argument.postmodifiers)
+
+
+def _put_in(argument: ConceptArgument, old: ConceptArgument,
+            new: ConceptArgument) -> ConceptArgument:
+    """The argument with old put as new: the whole of it, or the possessor it ends in («брат
+    подруги Иры» with «подруга Иры» as «Оля»: «брат Оли»)."""
+    if _same_thing(argument, old):
+        return replace(new, preposition=argument.preposition,
+                       grammatical_case=argument.grammatical_case)
+    if old.modifiers or new.modifiers or old.preposition:
+        return argument
+    chain, held = _chain(old), argument.postmodifiers
+    for start in range(len(held)):
+        if tuple(m.lemma for m in held[start:]) == chain:
+            return replace(argument, postmodifiers=(*held[:start], *_as_possessor(new)))
+    return argument
+
+
 def _put(thought: ClauseThought, old: ConceptArgument, new: ConceptArgument) -> ClauseThought:
     """The thought with one thing put in another's place, in that place's case."""
     return replace(thought, dependencies=tuple(
-        replace(d, argument=replace(new, preposition=d.argument.preposition,
-                                    grammatical_case=d.argument.grammatical_case))
-        if d.role != thought.focus_role and _same_thing(d.argument, old) else d
-        for d in thought.dependencies))
+        replace(d, argument=_put_in(d.argument, old, new)) if d.role != thought.focus_role
+        else d for d in thought.dependencies))
+
+
+def _corrected_by(question: ClauseThought, fact: ClauseThought,
+                  asked: ClauseThought) -> ClauseThought | None:
+    """A yes/no question set right by a record about the same one that holds something else in
+    one place («Живёт ли Петя в Москве?» ← «Петя живёт в Казани»): the asked question
+    (``asked``) with that place as the record has it, or ``None``."""
+    if (question.focus_role is not None or fact.clause_kind == "question" or fact.negated
+            or fact.predicate.lemma != question.predicate.lemma
+            or fact.predicate_class != question.predicate_class
+            or dict(fact.predicate.features).get("tense", "present")
+            != dict(question.predicate.features).get("tense", "present")):
+        return None
+    held = {d.role: d.argument for d in fact.dependencies}
+    if set(held) != {d.role for d in question.dependencies}:
+        return None
+    other = [d.role for d in question.dependencies
+             if not _same_thing(d.argument, held[d.role])]
+    if len(other) != 1 or other[0] == "subject":
+        return None
+    role = other[0]
+    return replace(asked, clause_kind="statement", negated=False, dependencies=tuple(
+        replace(d, argument=replace(held[role], preposition=d.argument.preposition
+                                    or held[role].preposition))
+        if d.role == role else d for d in asked.dependencies))
+
+
+# records an answer may rest on: up to two that say who is who, and one that answers
+_INFERENCE_DEPTH = 3
+
+
+def moves_on_records(
+    question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
+) -> tuple[tuple[str, ClauseThought], ...]:
+    """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
+    picked.
+
+    A record answers the question as asked («Где живёт Петя?» ← «Петя живёт в Алматы»), or
+    after records «x — y» put x in the place of y, as a whole or as whose it is («Где живёт брат
+    подруги Иры?» ← «Оля — подруга Иры» + «Петя — брат Оли» + «Петя живёт в Алматы»), up to
+    three records in all. The answer is the question's own thought with its asked place filled,
+    so it says what was asked about, and its ``evidence`` names the records it rests on. Moves:
+
+    - ``answer``: the made answer; a yes/no question with no record either way is set right by
+      a record about the same one that holds something else in one place (``correction``);
+    - ``conflict``: the records answer it in two ways: each answer, none taken over the other;
+    - ``ask``: the last step needs a record the replier does not hold, so it is asked as a
+      question of its own («Где живёт Петя?»), for whoever holds it: the one that names its
+      things in the fewest words, and never one already put to the replier (``posed``: keys of
+      the questions heard), which would only go back to its asker;
+    - ``step``: each record «x — y» an answer or an ask rests on, so whoever hears it can take
+      the same steps on records of their own;
+    - ``unknown``: the question itself, marked: nothing here answers it, and nothing is guessed.
+    """
+    def made(answer: ClauseThought, used: tuple[ClauseThought, ...],
+             *marks: str) -> ClauseThought:
+        return replace(answer, evidence=(*question.evidence, *marks, *(
+            f"answer_on:{proposition_key(f)!r}" for f in used)),
+            confidence=round(min(f.confidence for f in used) * 0.9, 3))
+
+    def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
+        return [("step", f) for f in used if _identities((f,))]
+
+    answers: dict = {}
+    corrections: list = []
+    asks: list = []
+    frontier = [(question, ())]
+    seen = {proposition_key(question)}
+    for depth in range(_INFERENCE_DEPTH):
+        reached = []
+        for reduced, used in frontier:
+            for fact in facts:
+                if fact in used:
+                    continue
+                if _answered_by(reduced, fact) is not None:
+                    answer = made(_filled(question, fact), (*used, fact))
+                    answers.setdefault(proposition_key(answer), (answer, (*used, fact)))
+                elif not answers:
+                    corrected = _corrected_by(reduced, fact, question)
+                    if corrected is not None:
+                        corrections.append((made(corrected, (*used, fact), "correction"),
+                                            (*used, fact)))
+            if depth == _INFERENCE_DEPTH - 1:
+                continue
+            for identity in facts:
+                if identity in used:
+                    continue
+                for x, y in _identities((identity,)):
+                    put = _put(reduced, y, x)
+                    key = proposition_key(put)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    reached.append((put, (*used, identity)))
+                    if (key, "question", put.focus_role) in posed:
+                        continue
+                    asks.append((replace(put, evidence=(
+                        *question.evidence, f"reduced_from:{proposition_key(question)!r}",
+                        *(f"answer_on:{proposition_key(f)!r}" for f in (*used, identity)))),
+                        (*used, identity)))
+        frontier = reached
+    if len(answers) > 1:
+        moves = [("conflict", replace(a, evidence=(*a.evidence, "conflict")))
+                 for a, _ in answers.values()]
+        return (*moves, *dict.fromkeys(m for _, used in answers.values() for m in steps(used)))
+    if answers:
+        answer, used = next(iter(answers.values()))
+        return ("answer", answer), *steps(used)
+    if corrections:
+        answer, used = corrections[0]
+        return ("answer", answer), *steps(used)
+    if asks:
+        ask, used = min(asks, key=lambda item: (sum(
+            len(_chain(d.argument)) for d in item[0].dependencies), -len(item[1])))
+        return ("ask", ask), *steps(used)
+    return (("unknown", replace(question, evidence=(*question.evidence, "unknown:records"))),)
 
 
 def answer_on_records(
     question: ClauseThought, facts: tuple[ClauseThought, ...],
 ) -> tuple[str, ClauseThought]:
-    """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
-    picked.
-
-    One step: a record that answers the question as asked («Где живёт Петя?» ← «Петя живёт в
-    Алматы»). Two steps: a record «x — y» puts x in the place of y, and a record answers that
-    («Где живёт брат Оли?» ← «Петя — брат Оли» + «Петя живёт в Алматы» → «Брат Оли живёт в
-    Алматы»). The answer is the question's own thought with its asked place filled, so it says
-    what was asked about, and its ``evidence`` names the records it rests on. Kinds:
-
-    - ``answer``: the made answer;
-    - ``ask``: the second step needs a record the replier does not hold, so it is asked as a
-      question of its own («Где живёт Петя?»), for whoever holds it;
-    - ``unknown``: the question itself, marked: nothing here answers it, and nothing is guessed.
-    """
-    def made(answer: ClauseThought, used: tuple[ClauseThought, ...]) -> ClauseThought:
-        return replace(answer, evidence=(*question.evidence, *(
-            f"answer_on:{proposition_key(f)!r}" for f in used)),
-            confidence=round(min(f.confidence for f in used) * 0.9, 3))
-
-    for fact in facts:
-        answer = _answered_by(question, fact)
-        if answer is not None:
-            return "answer", made(answer, (fact,))
-    asks = []
-    for x, y, identity in ((x, y, f) for f in facts for x, y in _identities((f,))):
-        if not any(d.role != question.focus_role and _same_thing(d.argument, y)
-                   for d in question.dependencies):
-            continue
-        reduced = _put(question, y, x)
-        for fact in facts:
-            if fact is identity:
-                continue
-            if _answered_by(reduced, fact) is not None:
-                return "answer", made(_filled(question, fact), (identity, fact))
-        asks.append(replace(reduced, evidence=(*question.evidence,
-                                               f"reduced_from:{proposition_key(question)!r}")))
-    if asks:
-        return "ask", asks[0]
-    return "unknown", replace(question, evidence=(*question.evidence, "unknown:records"))
+    """The first move of ``moves_on_records``: (kind, thought)."""
+    return moves_on_records(question, facts)[0]
 
 
 def respond_on_records(
@@ -945,8 +1053,8 @@ def respond_on_records(
 
     With ``DEBILGI_THOUGHT_INFERENCE`` a question about someone else is answered on the
     replier's records and on what the other told in this conversation (``hearsay``), in up to
-    two steps (``answer_on_records``): ``answer``, ``ask`` (the step only the other's records can
-    make) or ``unknown``."""
+    three records (``moves_on_records``): ``answer``, ``conflict``, ``ask`` (the step only the
+    other's records can make), with the ``step`` records it rests on, or ``unknown``."""
     from debilgi.config import thought_inference_enabled, thought_language_enabled
 
     if not thought_language_enabled():
@@ -971,7 +1079,9 @@ def respond_on_records(
     for thought in heard:
         if (inferring and thought.clause_kind == "question" and not _about(thought, _ME)
                 and not _about(thought, _YOU)):
-            say(*answer_on_records(thought, (*own, *hearsay)))
+            for kind, move in moves_on_records(thought, (*own, *hearsay), posed=frozenset(posed)):
+                if kind != "step" or move in own:  # what they told needs no telling back
+                    say(kind, move)
         elif thought.clause_kind == "question" and _about(thought, _ME):
             fact = own_answer(thought, own, frames)
             if fact is not None:
@@ -1378,14 +1488,22 @@ def parse_proposition(
         # (inference) «Где живёт мать Кости?», «Что любит дочь Вани?»: with no subject, the one
         # object noun whose form is also a nominative agreeing with the verb is the subject
         number = dict(person_source.grammatical_features).get("number")
-        promoted = [
-            tokens[i] for i in c.direct_object_indices
-            if tokens[i].part_of_speech == "noun" and i not in held and any(
-                r.lemma == tokens[i].lemma and r.features().get("case") == "nominative"
-                and r.features().get("number") in {None, number}
-                for r in DEFAULT_MORPHOLOGY.parse_word(tokens[i].surface))]
-        if len(promoted) == 1:
-            subjects = promoted
+
+        def agreeing(indices):
+            return [tokens[i] for i in indices
+                    if tokens[i].part_of_speech == "noun" and i not in held and any(
+                        r.lemma == tokens[i].lemma and r.features().get("case") == "nominative"
+                        and r.features().get("number") in {None, number}
+                        for r in DEFAULT_MORPHOLOGY.parse_word(tokens[i].surface))]
+
+        # a noun the structure left with no place comes first: the object's place is taken
+        # («Дочь Димы любит футбол?»)
+        for promoted in (agreeing([t.index for t in tokens
+                                   if t.semantic_role == "unassigned_content"]),
+                         agreeing(c.direct_object_indices)):
+            if len(promoted) == 1:
+                subjects = promoted
+                break
     demoted: tuple[int, ...] = ()
     if (language and len(subjects) == 1 and subjects[0].part_of_speech == "noun"
             and person_source is not None and not c.direct_object_indices
@@ -1407,6 +1525,26 @@ def parse_proposition(
         return None
     if len(subjects) > 1:
         return None
+    objects = tuple(c.direct_object_indices)
+    if possessors and objects and all(i in held for i in objects):
+        # (inference) «Работает ли сестра Олега врачом?»: the object the structure saw was the
+        # possessor; the one noun left with no place takes the object's place
+        left = [t.index for t in tokens if t.part_of_speech == "noun" and t.index not in held
+                and t.semantic_role == "unassigned_content"]
+        if len(left) == 1:
+            objects = tuple(left)
+    if (possessors and len(subjects) == 1 and len(objects) == 1
+            and tokens[objects[0]].part_of_speech == "noun"
+            and objects[0] < subjects[0].index
+            and subjects[0].part_of_speech == "noun" and all(
+                {"nominative", "accusative"} <= {r.features().get("case")
+                                                 for r in DEFAULT_MORPHOLOGY.parse_word(
+                                                     tokens[i].surface)
+                                                 if r.lemma == tokens[i].lemma}
+                for i in (subjects[0].index, objects[0]))):
+        # (inference) «Любит ли дочь Вани чай?»: where both nouns read as either case, the one
+        # standing first is the subject (the order a Russian clause takes when form is silent)
+        subjects, objects, demoted = [tokens[objects[0]]], (), (subjects[0].index,)
     used = set()
     if subjects:
         subject_token = subjects[0]
@@ -1556,7 +1694,7 @@ def parse_proposition(
                 head="action_complement" if action_index is not None else None,
             )
     for indices, role in (
-        (c.direct_object_indices or demoted, "direct_object"),
+        (objects or demoted, "direct_object"),
         (c.indirect_object_indices, "indirect_object"),
     ):
         if not argument(indices, role):
@@ -1669,9 +1807,12 @@ def parse_proposition(
 
 
 def _genitive_reading(token):
+    """The word's reading as a genitive. A word with one form for every case («кофе») shows no
+    genitive by its form, so it has none here."""
     return next((r for r in DEFAULT_MORPHOLOGY.parse_word(token.surface)
                  if r.lemma == token.lemma and r.part_of_speech == "noun"
-                 and r.features().get("case") == "genitive"), None)
+                 and r.features().get("case") == "genitive" and "Fixd" not in r.grammemes),
+                None)
 
 
 def _possessors(tokens, clause) -> dict[int, tuple[int, ...]]:

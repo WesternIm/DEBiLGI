@@ -1,13 +1,15 @@
-"""Answers on records about someone else, in up to two steps (``DEBILGI_THOUGHT_INFERENCE``,
+"""Answers on records about someone else, on up to three records (``DEBILGI_THOUGHT_INFERENCE``,
 with ``DEBILGI_THOUGHT_LANGUAGE``): «брат Оли» is read as one person, a question is answered
-from the records that hold it, a step only the other speaker holds is asked of them, and
-nothing is guessed."""
+from the records that hold it, a step only the other speaker holds is asked of them with the
+records it rests on, records that disagree are said as a dispute, a yes/no question is set right
+by a record that holds something else, and nothing is guessed."""
 
 import pytest
 
 from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.semantic_graph import (
     answer_on_records,
+    moves_on_records,
     read_thoughts,
     respond_on_records,
 )
@@ -92,10 +94,11 @@ def test_two_agents_answer_by_asking_each_other(inference):
     holds_who = facts("Петя — брат Оли.")
     holds_where = facts("Петя живёт в Алматы.")
     first = respond_on_records((question,), holds_who)
-    assert [kind for kind, _ in first] == ["ask"]
+    assert [(kind, said(t)) for kind, t in first] == [("ask", "Где Петя живёт?"),
+                                                      ("step", "Петя брат Оли.")]
     second = respond_on_records((first[0][1],), holds_where)
     assert [kind for kind, _ in second] == ["answer"]
-    third = respond_on_records((question,), holds_who, said=(first[0][1],),
+    third = respond_on_records((question,), holds_who, said=tuple(t for _, t in first),
                                hearsay=(second[0][1],))
     assert [(kind, said(t)) for kind, t in third] == [("answer", "Брат Оли живёт в Алматы.")]
 
@@ -104,6 +107,90 @@ def test_a_question_is_not_put_back_to_its_asker(inference):
     question, asked = read("Где живёт брат Оли?"), read("Где живёт Петя?")
     moves = respond_on_records((asked, question), facts("Петя — брат Оли."))
     assert all(said(t) != "Где брат Оли живёт?" for kind, t in moves if kind == "ask")
+
+
+def test_three_records_make_one_answer(inference):
+    kind, answer = answer_on_records(
+        read("Где живёт брат подруги Иры?"),
+        facts("Петя — брат Оли.", "Оля — подруга Иры.", "Петя живёт в Алматы.",
+              "Брат Иры живёт в Омске."))
+    assert kind == "answer"
+    assert said(answer) == "Брат подруги Иры живёт в Алматы."
+    assert sum(e.startswith("answer_on:") for e in answer.evidence) == 3
+
+
+def test_a_possessor_is_put_in_its_place(inference):
+    kind, asked = answer_on_records(read("Где живёт брат подруги Иры?"),
+                                    facts("Оля — подруга Иры."))
+    assert kind == "ask"
+    assert said(asked) == "Где брат Оли живёт?"
+
+
+def test_a_missing_middle_step_is_not_guessed(inference):
+    kind, _ = answer_on_records(
+        read("Где живёт брат подруги Иры?"),
+        facts("Петя — брат Оли.", "Оля — подруга Кати.", "Петя живёт в Алматы."))
+    assert kind != "answer"
+
+
+def test_records_that_disagree_are_both_said(inference):
+    moves = moves_on_records(read("Кем работает дочь Наташи?"),
+                             facts("Дочь Наташи — Катя.", "Катя работает водителем.",
+                                   "Катя работает учителем."))
+    disputed = [said(t) for kind, t in moves if kind == "conflict"]
+    assert sorted(disputed) == ["Дочь Наташи работает водителем.",
+                                "Дочь Наташи работает учителем."]
+    assert [said(t) for kind, t in moves if kind == "step"] == ["Дочь Наташи Катя."]
+    assert not any(kind == "answer" for kind, _ in moves)
+
+
+def test_one_answer_by_two_ways_is_no_dispute(inference):
+    moves = moves_on_records(read("Где живёт брат Оли?"),
+                             facts("Петя — брат Оли.", "Петя живёт в Алматы.",
+                                   "Брат Оли живёт в Алматы."))
+    assert [kind for kind, _ in moves][0] == "answer"
+
+
+@pytest.mark.parametrize(("question", "line", "answer"), [
+    ("Живёт ли брат Оли в Москве?", "Петя живёт в Москве.", "Брат Оли живёт в Москве."),
+    ("Любит ли брат Оли футбол?", "Петя не любит футбол.", "Брат Оли не любит футбол."),
+    ("Работает ли брат Оли врачом?", "Петя работает поваром.", "Брат Оли работает поваром."),
+])
+def test_a_yes_no_question(inference, question, line, answer):
+    kind, made = answer_on_records(read(question), facts("Петя — брат Оли.", line))
+    assert kind == "answer"
+    assert said(made) == answer
+
+
+def test_a_yes_no_question_about_someone_else_is_not_answered(inference):
+    kind, _ = answer_on_records(read("Любит ли брат Оли футбол?"),
+                                facts("Петя — брат Оли.", "Оля любит футбол."))
+    assert kind != "answer"
+
+
+@pytest.mark.parametrize(("text", "subject", "obj"), [
+    ("Любит ли дочь Вани чай?", "дочь", "чай"),
+    ("Любит ли отец Лены кофе?", "отец", "кофе"),
+    ("Работает ли сестра Олега врачом?", "сестра", "врач"),
+    ("Дочь Димы любит футбол?", "дочь", "футбол"),
+])
+def test_a_yes_no_question_reads_who_and_what(inference, text, subject, obj):
+    thought = read(text)
+    roles = {d.role: d.argument.head.lemma for d in thought.dependencies}
+    assert (roles["subject"], roles["direct_object"]) == (subject, obj)
+    assert thought.focus_role is None
+
+
+def test_a_possessor_that_could_be_a_verb(inference):
+    subject = next(d.argument for d in read("Где живёт сын матери Наташи?").dependencies
+                   if d.role == "subject")
+    assert [m.lemma for m in subject.postmodifiers] == ["мать", "наташа"]
+
+
+def test_a_name_with_its_own_cases_comes_first(inference):
+    subject = next(d.argument for d in read("Дочь Ани — Наташа.").dependencies
+                   if d.role == "subject")
+    assert [m.lemma for m in subject.postmodifiers] == ["аня"]
 
 
 def test_flag_off_keeps_the_old_reading(monkeypatch):
