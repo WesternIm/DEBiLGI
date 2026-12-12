@@ -1,0 +1,118 @@
+"""Answers on records about someone else, in up to two steps (``DEBILGI_THOUGHT_INFERENCE``,
+with ``DEBILGI_THOUGHT_LANGUAGE``): «брат Оли» is read as one person, a question is answered
+from the records that hold it, a step only the other speaker holds is asked of them, and
+nothing is guessed."""
+
+import pytest
+
+from debilgi.language.productive_nlg import realize_thought
+from debilgi.language.semantic_graph import (
+    answer_on_records,
+    read_thoughts,
+    respond_on_records,
+)
+
+
+@pytest.fixture
+def inference(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_INFERENCE", "1")
+
+
+def read(text):
+    found = read_thoughts(text, perspective="other")
+    assert len(found) == 1, text
+    return found[0]
+
+
+def said(thought):
+    return realize_thought(thought, limit=1)[0].text
+
+
+def facts(*lines):
+    return tuple(read(line) for line in lines)
+
+
+def test_a_possessor_is_part_of_the_person(inference):
+    question = read("Где живёт брат Оли?")
+    subject = next(d.argument for d in question.dependencies if d.role == "subject")
+    assert subject.head.lemma == "брат"
+    assert [m.lemma for m in subject.postmodifiers] == ["оля"]
+    assert question.focus_role == "location"
+    assert {d.role for d in question.dependencies} == {"subject", "location"}
+
+
+@pytest.mark.parametrize("line", ["Петя — брат Кати.", "Брат Кости — Миша.", "Дочь Кати — Ира."])
+def test_an_identity_reads_with_a_capitalized_name(inference, line):
+    thought = read(line)
+    assert thought.predicate_class == "copular"
+    assert {d.role for d in thought.dependencies} == {"subject", "predicate_complement"}
+    assert sum(bool(d.argument.postmodifiers) for d in thought.dependencies) == 1
+
+
+def test_a_name_inside_a_sentence_is_not_a_common_word(inference):
+    assert said(read("Где живёт Света?")) == "Где Света живёт?"
+    assert said(read("Света живёт в Туле.")) == "Света живёт в Туле."
+
+
+def test_one_step(inference):
+    kind, answer = answer_on_records(read("Где живёт Петя?"),
+                                     facts("Оля любит чай.", "Петя живёт в Алматы."))
+    assert kind == "answer"
+    assert said(answer) == "Петя живёт в Алматы."
+
+
+def test_two_steps_make_a_new_thought(inference):
+    kind, answer = answer_on_records(
+        read("Где живёт брат Оли?"),
+        facts("Петя — брат Оли.", "Иван живёт в Москве.", "Петя живёт в Алматы."))
+    assert kind == "answer"
+    assert said(answer) == "Брат Оли живёт в Алматы."
+    assert sum(e.startswith("answer_on:") for e in answer.evidence) == 2
+
+
+def test_the_missing_step_is_asked(inference):
+    kind, asked = answer_on_records(read("Кем работает брат Оли?"), facts("Петя — брат Оли."))
+    assert kind == "ask"
+    assert said(asked) == "Кем Петя работает?"
+
+
+@pytest.mark.parametrize("lines", [
+    ("Оля живёт в Казани.",),  # the same verb, about someone else
+    ("Петя — врач.", "Врач живёт в Москве."),  # what Петя is says nothing of who «врач» is
+])
+def test_nothing_is_guessed(inference, lines):
+    kind, thought = answer_on_records(read("Где живёт брат Оли?"), facts(*lines))
+    assert kind == "unknown"
+    assert "unknown:records" in thought.evidence
+
+
+def test_two_agents_answer_by_asking_each_other(inference):
+    question = read("Где живёт брат Оли?")
+    holds_who = facts("Петя — брат Оли.")
+    holds_where = facts("Петя живёт в Алматы.")
+    first = respond_on_records((question,), holds_who)
+    assert [kind for kind, _ in first] == ["ask"]
+    second = respond_on_records((first[0][1],), holds_where)
+    assert [kind for kind, _ in second] == ["answer"]
+    third = respond_on_records((question,), holds_who, said=(first[0][1],),
+                               hearsay=(second[0][1],))
+    assert [(kind, said(t)) for kind, t in third] == [("answer", "Брат Оли живёт в Алматы.")]
+
+
+def test_a_question_is_not_put_back_to_its_asker(inference):
+    question, asked = read("Где живёт брат Оли?"), read("Где живёт Петя?")
+    moves = respond_on_records((asked, question), facts("Петя — брат Оли."))
+    assert all(said(t) != "Где брат Оли живёт?" for kind, t in moves if kind == "ask")
+
+
+def test_flag_off_keeps_the_old_reading(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+    monkeypatch.delenv("DEBILGI_THOUGHT_INFERENCE", raising=False)
+    question = read_thoughts("Где живёт брат Оли?", perspective="other")
+    assert all(not d.argument.postmodifiers for t in question for d in t.dependencies)
+    assert respond_on_records(question, facts_off("Петя живёт в Алматы.")) == ()
+
+
+def facts_off(*lines):
+    return tuple(t for line in lines for t in read_thoughts(line, perspective="other"))

@@ -313,7 +313,7 @@ def read_thought(
     («сколько», «чей») is not read: a thought that loses what is asked is a wrong thought. Off:
     ``None``.
     """
-    from debilgi.config import thought_language_enabled
+    from debilgi.config import thought_inference_enabled, thought_language_enabled
 
     if not thought_language_enabled():
         return None
@@ -323,6 +323,7 @@ def read_thought(
     thought = parse_proposition(
         structure, perspective=perspective, allow_question=True, tree=True,
         possessive_deixis=True, action_object=True, evaluation=True, language=True,
+        possessors=thought_inference_enabled(),
     )
     if thought is None and len(structure.clauses) == 1:
         return _nominal_inquiry(structure, perspective)
@@ -805,11 +806,132 @@ def own_answer(
     return max(seen, key=lambda item: item[0])[1] if seen else None
 
 
+def _one_named(argument: ConceptArgument) -> bool:
+    """An argument that names one person or thing: a name, or a noun with its possessor («брат
+    Оли»). «Петя — врач» says what Петя is, not who «врач» is: it is no identity."""
+    head = argument.head
+    return head.part_of_speech in {"noun", "proper_noun"} and (
+        bool(argument.postmodifiers) or bool(head.entity_kind) or named(head.lemma))
+
+
+def named(lemma: str) -> bool:
+    """The word, as its own lemma, is a name of a person or a place («Света», not «свет»)."""
+    return any(r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(
+        r.grammemes) for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
+
+
+def _same_thing(a: ConceptArgument, b: ConceptArgument) -> bool:
+    return (a.head.lemma, a.preposition, tuple(m.lemma for m in a.modifiers),
+            tuple(m.lemma for m in a.postmodifiers)) == (
+        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers),
+        tuple(m.lemma for m in b.postmodifiers))
+
+
+def _identities(facts) -> tuple[tuple[ConceptArgument, ConceptArgument], ...]:
+    """(x, y) for each «x — y» of the records where both name one thing, in both directions."""
+    found = []
+    for fact in facts:
+        if (fact.predicate_class != "copular" or fact.clause_kind == "question" or fact.negated
+                or fact.predicate.lemma != "быть"):
+            continue
+        roles = {d.role: d.argument for d in fact.dependencies}
+        if set(roles) != {"subject", "predicate_complement"}:
+            continue
+        x, y = roles["subject"], roles["predicate_complement"]
+        if _one_named(x) and _one_named(y):
+            found += [(x, y), (y, x)]
+    return tuple(found)
+
+
+def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought | None:
+    """The question made a statement by a record that answers it, or ``None``: same verb and
+    kind, every place the question names held by the same thing, and the asked place filled."""
+    if (fact.clause_kind == "question" or fact.predicate.lemma != question.predicate.lemma
+            or fact.predicate_class != question.predicate_class
+            or dict(fact.predicate.features).get("tense", "present")
+            != dict(question.predicate.features).get("tense", "present")):
+        return None
+    held = {d.role: d.argument for d in fact.dependencies}
+    for dep in question.dependencies:
+        if dep.role == question.focus_role:
+            continue
+        if dep.role not in held or not _same_thing(dep.argument, held[dep.role]):
+            return None
+    if question.focus_role is not None and (fact.negated or question.focus_role not in held):
+        return None
+    return _filled(question, fact)
+
+
+def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
+    """The question as a statement, its asked place taken from the record (yes or no: the
+    record's polarity)."""
+    if question.focus_role is None:
+        return replace(question, clause_kind="statement", negated=fact.negated)
+    filled = next(d.argument for d in fact.dependencies if d.role == question.focus_role)
+    return replace(question, clause_kind="statement", focus_role=None, dependencies=tuple(
+        replace(d, argument=filled) if d.role == question.focus_role else d
+        for d in question.dependencies))
+
+
+def _put(thought: ClauseThought, old: ConceptArgument, new: ConceptArgument) -> ClauseThought:
+    """The thought with one thing put in another's place, in that place's case."""
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=replace(new, preposition=d.argument.preposition,
+                                    grammatical_case=d.argument.grammatical_case))
+        if d.role != thought.focus_role and _same_thing(d.argument, old) else d
+        for d in thought.dependencies))
+
+
+def answer_on_records(
+    question: ClauseThought, facts: tuple[ClauseThought, ...],
+) -> tuple[str, ClauseThought]:
+    """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
+    picked.
+
+    One step: a record that answers the question as asked («Где живёт Петя?» ← «Петя живёт в
+    Алматы»). Two steps: a record «x — y» puts x in the place of y, and a record answers that
+    («Где живёт брат Оли?» ← «Петя — брат Оли» + «Петя живёт в Алматы» → «Брат Оли живёт в
+    Алматы»). The answer is the question's own thought with its asked place filled, so it says
+    what was asked about, and its ``evidence`` names the records it rests on. Kinds:
+
+    - ``answer``: the made answer;
+    - ``ask``: the second step needs a record the replier does not hold, so it is asked as a
+      question of its own («Где живёт Петя?»), for whoever holds it;
+    - ``unknown``: the question itself, marked: nothing here answers it, and nothing is guessed.
+    """
+    def made(answer: ClauseThought, used: tuple[ClauseThought, ...]) -> ClauseThought:
+        return replace(answer, evidence=(*question.evidence, *(
+            f"answer_on:{proposition_key(f)!r}" for f in used)),
+            confidence=round(min(f.confidence for f in used) * 0.9, 3))
+
+    for fact in facts:
+        answer = _answered_by(question, fact)
+        if answer is not None:
+            return "answer", made(answer, (fact,))
+    asks = []
+    for x, y, identity in ((x, y, f) for f in facts for x, y in _identities((f,))):
+        if not any(d.role != question.focus_role and _same_thing(d.argument, y)
+                   for d in question.dependencies):
+            continue
+        reduced = _put(question, y, x)
+        for fact in facts:
+            if fact is identity:
+                continue
+            if _answered_by(reduced, fact) is not None:
+                return "answer", made(_filled(question, fact), (identity, fact))
+        asks.append(replace(reduced, evidence=(*question.evidence,
+                                               f"reduced_from:{proposition_key(question)!r}")))
+    if asks:
+        return "ask", asks[0]
+    return "unknown", replace(question, evidence=(*question.evidence, "unknown:records"))
+
+
 def respond_on_records(
     heard: tuple[ClauseThought, ...], own: tuple[ClauseThought, ...], *,
     asked: dict | None = None, operations: dict | None = None,
     openings: tuple[tuple[ClauseThought, int], ...] = (), frames: dict | None = None,
     said: tuple[ClauseThought, ...] = (),
+    hearsay: tuple[ClauseThought, ...] = (),
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A reply made on records, with no text on the way (``DEBILGI_THOUGHT_LANGUAGE``, Я4).
 
@@ -819,23 +941,38 @@ def respond_on_records(
     never an invented answer). What the other told of itself gets the replier's own thought on
     the same verb, if it has one (``share``). Then one question, made from the heard thoughts
     by the operation experience weighs highest (``return``, ``ask_gap``), or, with none, a new
-    place to ask (``opening``). Nothing said before is said again."""
-    from debilgi.config import thought_language_enabled
+    place to ask (``opening``). Nothing said before is said again.
+
+    With ``DEBILGI_THOUGHT_INFERENCE`` a question about someone else is answered on the
+    replier's records and on what the other told in this conversation (``hearsay``), in up to
+    two steps (``answer_on_records``): ``answer``, ``ask`` (the step only the other's records can
+    make) or ``unknown``."""
+    from debilgi.config import thought_inference_enabled, thought_language_enabled
 
     if not thought_language_enabled():
         return ()
     reply: list[tuple[str, ClauseThought]] = []
     done = {(proposition_key(t), t.clause_kind, t.focus_role) for t in said}
 
+    inferring = thought_inference_enabled()
+    posed = {(proposition_key(t), t.clause_kind, t.focus_role) for t in heard
+             if t.clause_kind == "question"}
+
     def say(kind: str, thought: ClauseThought) -> None:
         key = (proposition_key(thought), thought.clause_kind, thought.focus_role)
+        if inferring and (kind == "ask" and key in posed or kind == "answer" and any(
+                (proposition_key(t), t.clause_kind, t.focus_role) == key for _, t in reply)):
+            return  # (inference) a question back to its asker, or one answer twice in a turn
         # an answer to a question asked now may be said again («я же говорил»); nothing else is
         if key not in done or kind == "answer" and all(t != thought for _, t in reply):
             done.add(key)
             reply.append((kind, thought))
 
     for thought in heard:
-        if thought.clause_kind == "question" and _about(thought, _ME):
+        if (inferring and thought.clause_kind == "question" and not _about(thought, _ME)
+                and not _about(thought, _YOU)):
+            say(*answer_on_records(thought, (*own, *hearsay)))
+        elif thought.clause_kind == "question" and _about(thought, _ME):
             fact = own_answer(thought, own, frames)
             if fact is not None:
                 say("answer", fact)
@@ -1146,6 +1283,7 @@ def parse_proposition(
     definition: bool = False,
     action_object: bool = False,
     language: bool = False,
+    possessors: bool = False,
 ) -> ClauseThought | None:
     """Parse a complete simple proposition, including zero copula and modality.
 
@@ -1166,6 +1304,9 @@ def parse_proposition(
     ``language`` (``read_thought`` only, ``DEBILGI_THOUGHT_LANGUAGE``): those opt-ins of the
     thought-content stages apply without ``DEBILGI_THOUGHT_CONTENT``, and a zero-copula clause
     may predicate a noun («я студент», «ты интересный человек»).
+    ``possessors`` (``read_thought`` only, ``DEBILGI_THOUGHT_INFERENCE``): a genitive noun right
+    after a noun is that noun's possessor, kept as its postmodifier («брат Оли», «мама Пети»),
+    not an object of the verb or a second predicate noun.
     """
     structure = (
         text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
@@ -1181,6 +1322,8 @@ def parse_proposition(
         return None
     c = structure.clauses[0]
     tokens = structure.tokens
+    owned = _possessors(tokens, c) if possessors else {}
+    held = {j for run in owned.values() for j in run}
     if (
         not tokens
         or (("?" in text or c.clause_kind == "question") and not allow_question)
@@ -1220,6 +1363,7 @@ def parse_proposition(
         tokens[i]
         for i in c.subject_indices
         if tokens[i].part_of_speech in {"noun", "pronoun"} and tokens[i].lemma not in {"кто", "что"}
+        and i not in held
     ]
     if not subjects:
         subjects = [
@@ -1227,8 +1371,21 @@ def parse_proposition(
             for t in tokens
             if t.part_of_speech in {"noun", "pronoun"}
             and dict(t.grammatical_features).get("case") == "nominative"
-            and t.lemma not in {"это", "что", "кто"}
+            and t.lemma not in {"это", "что", "кто"} and t.index not in held
         ]
+    if possessors and not subjects and person_source is not None and dict(
+            person_source.grammatical_features).get("person") == "third":
+        # (inference) «Где живёт мать Кости?», «Что любит дочь Вани?»: with no subject, the one
+        # object noun whose form is also a nominative agreeing with the verb is the subject
+        number = dict(person_source.grammatical_features).get("number")
+        promoted = [
+            tokens[i] for i in c.direct_object_indices
+            if tokens[i].part_of_speech == "noun" and i not in held and any(
+                r.lemma == tokens[i].lemma and r.features().get("case") == "nominative"
+                and r.features().get("number") in {None, number}
+                for r in DEFAULT_MORPHOLOGY.parse_word(tokens[i].surface))]
+        if len(promoted) == 1:
+            subjects = promoted
     demoted: tuple[int, ...] = ()
     if (language and len(subjects) == 1 and subjects[0].part_of_speech == "noun"
             and person_source is not None and not c.direct_object_indices
@@ -1263,8 +1420,10 @@ def parse_proposition(
             if nominative is not None:
                 subject_lexeme = replace(subject_lexeme,
                                          features=tuple(sorted(nominative.features().items())))
-        subject = ConceptArgument(subject_lexeme, grammatical_case="nominative")
-        used.add(subject_token.index)
+        subject = ConceptArgument(subject_lexeme, grammatical_case="nominative",
+                                  postmodifiers=_possessor_lexemes(tokens, owned,
+                                                                   subject_token.index))
+        used.update((subject_token.index, *owned.get(subject_token.index, ())))
         if (
             person_source
             and dict(person_source.grammatical_features).get("person") in {"first", "second"}
@@ -1337,7 +1496,7 @@ def parse_proposition(
     positions: dict[str, int] = {}
 
     def argument(indices: tuple[int, ...], role: str, preposition: str | None = None) -> bool:
-        indices = tuple(i for i in indices if i not in used)
+        indices = tuple(i for i in indices if i not in used and i not in held)
         if not indices:
             return True
         heads = [
@@ -1362,10 +1521,11 @@ def parse_proposition(
                     tuple(_lexeme(t, perspective, possessive_deixis) for t in modifiers),
                     preposition=preposition,
                     grammatical_case=dict(head.grammatical_features).get("case"),
+                    postmodifiers=_possessor_lexemes(tokens, owned, head.index),
                 ),
             )
         )
-        used.update((head.index, *(t.index for t in modifiers)))
+        used.update((head.index, *(t.index for t in modifiers), *owned.get(head.index, ())))
         positions[role] = head.index
         return True
 
@@ -1506,6 +1666,43 @@ def parse_proposition(
         parser_version=structure.parser_version,
         source_event_id=structure.source_event_id,
     )
+
+
+def _genitive_reading(token):
+    return next((r for r in DEFAULT_MORPHOLOGY.parse_word(token.surface)
+                 if r.lemma == token.lemma and r.part_of_speech == "noun"
+                 and r.features().get("case") == "genitive"), None)
+
+
+def _possessors(tokens, clause) -> dict[int, tuple[int, ...]]:
+    """Nouns that stand right after a noun in a form of the genitive (``possessors``): the
+    possessor of the noun before them («брат Оли», «сестра брата Оли»). A noun the clause takes
+    for its only subject stays its subject. Position and case decide, no word list."""
+    owned: dict[int, tuple[int, ...]] = {}
+    nouns = {t.index for t in tokens if t.part_of_speech == "noun"}
+    subject = set(clause.subject_indices)
+    for token in tokens:
+        if token.index not in nouns or token.index in {j for r in owned.values() for j in r}:
+            continue
+        after, run = token.index + 1, []
+        while (after in nouns and not (subject == {after} and token.index not in subject)
+               and _genitive_reading(tokens[after]) is not None):
+            run.append(after)
+            after += 1
+        if run:
+            owned[token.index] = tuple(run)
+    return owned
+
+
+def _possessor_lexemes(tokens, owned, index: int) -> tuple[ConceptLexeme, ...]:
+    made = []
+    for j in owned.get(index, ()):
+        token, reading = tokens[j], _genitive_reading(tokens[j])
+        features = {**dict(token.grammatical_features), **reading.features(), "case": "genitive"}
+        made.append(ConceptLexeme(token.lemma, token.corrected_form or token.surface, "noun",
+                                  tuple(features.items()), token.entity_kind,
+                                  token.participant.ref if token.participant else None))
+    return tuple(made)
 
 
 # Roles whose word, standing behind the infinitive of a modal, belongs to that infinitive.

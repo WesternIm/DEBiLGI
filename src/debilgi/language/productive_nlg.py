@@ -989,9 +989,16 @@ def _render_argument(
         requested["gender"] = head_features["gender"]
     inflection_base = argument.head.lemma
     name_reading = DEFAULT_MORPHOLOGY.best(inflection_base)
+    from debilgi.config import thought_inference_enabled
+
     proper_name = bool(name_reading and name_reading.is_known
                        and {"Name", "Surn"} & name_reading.grammemes
                        and not argument.head.surface.startswith("«"))
+    if thought_inference_enabled() and not argument.head.surface.startswith("«"):
+        # (inference) a name as its own lemma («Света», not «свет»), a place's name too
+        from debilgi.language.semantic_graph import named
+
+        proper_name = proper_name or named(inflection_base)
     if proper_name:
         inflection_base = inflection_base[:1].upper() + inflection_base[1:]
     if argument.head.part_of_speech == "participle":
@@ -1044,6 +1051,12 @@ def _render_argument(
         for item in argument.modifiers
     )
     postmodifiers = tuple(item.surface for item in argument.postmodifiers)
+    if thought_inference_enabled():  # «брат Оли»: a possessor's name keeps its capital
+        from debilgi.language.semantic_graph import named
+
+        postmodifiers = tuple(
+            surface[:1].upper() + surface[1:] if named(item.lemma) else surface
+            for item, surface in zip(argument.postmodifiers, postmodifiers, strict=True))
     phrase = " ".join((*modifiers, head, *postmodifiers)).strip()
     preposition = preposition_allomorph(argument.preposition, phrase)
     return f"{preposition} {phrase}" if preposition else phrase

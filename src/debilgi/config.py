@@ -83,6 +83,16 @@ def thought_language_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_inference_enabled() -> bool:
+    """``DEBILGI_THOUGHT_INFERENCE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a genitive noun right
+    after a noun is read as its possessor («брат Оли»), and a question about someone else is
+    answered on records in up to two steps: «Петя — брат Оли» and «Петя живёт в Алматы» answer
+    «Где живёт брат Оли?»; a step that only the other speaker's records can make is asked of
+    them as a question of its own. Off by default. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_INFERENCE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thinking_generalize_enabled() -> bool:
     """``DEBILGI_THINKING_GENERALIZE=1`` (with ``DEBILGI_THINKING``): the second inner move,
     a rule learned on another turn kind answering this one at lower confidence. Off by

@@ -263,28 +263,105 @@ def analyze_structured_utterance(
 ) -> StructuredUtterance:
     """Build token cards and clause roles without affecting response selection."""
 
+    from debilgi.config import thought_inference_enabled
+
+    names = thought_inference_enabled()
     if not lexical_analyses and entity_analysis is None:
-        return _cached_structure(text)
-    return _analyze_structure(text, lexical_analyses, entity_analysis)
+        return _cached_structure(text, names)
+    return _analyze_structure(text, lexical_analyses, entity_analysis, names=names)
 
 
 @lru_cache(maxsize=2048)
-def _cached_structure(text: str) -> StructuredUtterance:
-    return _analyze_structure(text)
+def _cached_structure(text: str, names: bool = False) -> StructuredUtterance:
+    return _analyze_structure(text, names=names)
+
+
+_NAME_GRAMMEMES = frozenset({"Name", "Surn", "Patr", "Geox"})
+
+
+def _written_names(text: str, tokens) -> tuple[frozenset[int], frozenset[int]]:
+    """Words written with a capital (``names``, ``DEBILGI_THOUGHT_INFERENCE``): inside a sentence
+    and at its opening, where a capital says less. «сестра Кати» is the name, not the verb
+    «катить»."""
+    inside, opening_words, cursor, opening = set(), set(), 0, True
+    for index, token in enumerate(tokens):
+        at = text.lower().find(token.lower(), cursor) if token else -1
+        if at < 0:
+            return frozenset(), frozenset()
+        cursor = at + len(token)
+        if token[:1].isalnum():
+            if text[at:at + 1].isupper():
+                (opening_words if opening else inside).add(index)
+            opening = False
+        elif token[:1] in ".!?…":
+            opening = True
+    return frozenset(inside), frozenset(opening_words)
+
+
+def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = False):
+    """The reading of a capitalized word as a name. Inside a sentence the capital is enough;
+    a word that opens one is a name only where the other reading is no nominative of the
+    word itself («Света живёт…» is not the genitive of «свет»; «Вера важна» stays «вера»). Of
+    the name's readings the one in the case the word was read in comes first, else the
+    nominative (the form a clause takes for a subject or a predicate noun); right after a noun
+    the genitive comes first («сестра Кати»)."""
+    if reading is not None and _NAME_GRAMMEMES & set(reading.grammemes):
+        return reading
+    names = [a for a in alternatives if _NAME_GRAMMEMES & set(a.grammemes)]
+    if not names:
+        return reading
+    case = reading.features().get("case") if reading is not None else None
+    if opening and case == "nominative":
+        return reading
+    names.sort(key=lambda a: (not after_noun or a.features().get("case") != "genitive",
+                              a.features().get("case") != case,
+                              a.features().get("case") != "nominative"))
+    if opening and names[0].features().get("case") != "nominative":
+        return reading
+    return names[0]
 
 
 def _analyze_structure(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
     entity_analysis: EntityAnalysis | None = None,
+    *,
+    names: bool = False,
 ) -> StructuredUtterance:
     sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text)
+    written, opening = (_written_names(text, sentence.tokens) if names
+                        else (frozenset(), frozenset()))
     addressing = DEFAULT_ADDRESSING.analyze(text)
     pragmatic = analyze_pragmatics(text)
     entity_analysis = entity_analysis or EntityAnalysis((), (), ())
     lexical_by_form = _lexical_index(lexical_analyses)
+    readings = list(sentence.readings)
+    switched = set()
+    for index in sorted(written | opening):
+        before = readings[index - 1] if index else None
+        named = _name_reading(readings[index], sentence.alternatives[index],
+                              opening=index in opening,
+                              after_noun=before is not None and before.part_of_speech == "noun")
+        if named is not readings[index]:
+            readings[index] = named
+            switched.add(index)
+    if names and not any(r is not None and r.part_of_speech == "verb" for r in readings):
+        # (inference) with no verb nothing governs an accusative: «Дочь Кати — Ира» opens with
+        # the nominative «дочь»
+        for index, reading in enumerate(readings):
+            if (reading is not None and reading.part_of_speech == "noun"
+                    and reading.features().get("case") == "accusative"):
+                readings[index] = next(
+                    (a for a in sentence.alternatives[index] if a.lemma == reading.lemma
+                     and a.part_of_speech == "noun"
+                     and a.features().get("case") == "nominative"
+                     and a.features().get("number") == reading.features().get("number")),
+                    reading)
     address_indices = frozenset(
         index for span in addressing.addresses for index in range(span.token_start, span.token_end)
+        # an address without a comma rests on a verb after it («Петя брат, кати!»); a word that
+        # turned out to be a name takes that verb away
+        if not (switched and span.position.endswith("unpunctuated"))
     )
     entity_by_index = _entities_by_index(sentence.tokens, entity_analysis.mentions)
     pragmatic_by_index = _pragmatics_by_index(sentence.tokens, pragmatic.cues)
@@ -295,7 +372,7 @@ def _analyze_structure(
     ambiguities: list[str] = []
     niche_signals: list[str] = []
     for index, (surface, reading, alternatives) in enumerate(
-        zip(sentence.tokens, sentence.readings, sentence.alternatives, strict=True)
+        zip(sentence.tokens, readings, sentence.alternatives, strict=True)
     ):
         entity = entity_by_index.get(index)
         corrected = reading.corrected_form if reading is not None and entity is None else None
