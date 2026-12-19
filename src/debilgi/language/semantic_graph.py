@@ -815,8 +815,9 @@ def _elliptic(
             return None  # «Привет» after a question greets; it answers nothing
     preposition = prepositions[0].lemma if prepositions else None
     if preposition is not None and preposition != target.preposition and not (
-            target.preposition is None and target.grammatical_case is None):
-        return None  # «где?» takes any place; «на кого?» only «на …»
+            target.preposition is None and target.grammatical_case is None
+            and (not fragments or asked.focus_role == "location")):
+        return None  # «где?» takes any place; «на кого?» only «на …»; «почему?» no place
     case = target.grammatical_case
     reading = next((r for r in DEFAULT_MORPHOLOGY.parse_word(noun.surface)
                     if r.lemma == noun.lemma

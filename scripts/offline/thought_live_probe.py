@@ -51,6 +51,9 @@ SCENARIOS = {
         _person("Серёжа — сын Бори.", 1),
         _person("Антон — брат Лены.", 0, 1), _person("Лена — дочь Наташи.", 0, 1),
         _person("Антон живёт в Омске.", 0, 1), _person("Где живёт сын Наташи?", 0, 1)),
+    # (fragments) a bare answer to the question just put to the speaker is the speaker's fact
+    "answer_person": (_person("Ты откуда?", 1), "Из Москвы.", "Откуда я?"),
+    "answer_polar": (_person("Ты замужем?", 1), "Нет.", "Я замужем?"),
     # (Я7, with --images) a word nobody here speaks of, beside one people do: a guess to confirm
     "image_one": (_person("Взял кружку на кухне.", 1), "Я налил квас в кружку."),
     "image_web": (_person("Чайник опять сломался.", 1), "Я заварил отвар в чайнике."),

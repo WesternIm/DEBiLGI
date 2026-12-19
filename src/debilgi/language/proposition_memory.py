@@ -213,6 +213,59 @@ def world_thought(thought) -> bool:
     )
 
 
+def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, object] | None:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) A bare answer to the question just put to the speaker.
+
+    The question is the turn the answer replies to, or else the last turn of the channel in the
+    last five minutes, by someone other than the speaker. Only an answer the reader takes as
+    the question's thought (a «да»/«нет», a noun phrase in the asked case) counts. When a person
+    asked, the asker's own side («я», «мой») is not bound: it would name the agent. The thought
+    keeps the question and the answer as its evidence. ``None`` otherwise."""
+    from debilgi.config import thought_fragments_enabled
+
+    text = current.payload.get("content")
+    if (not thought_fragments_enabled() or current.channel_id is None
+            or current.payload.get("author_is_bot") or not isinstance(text, str)):
+        return None
+    recent = sorted(
+        (e for e in events if e.event_id != current.event_id
+         and e.guild_id == current.guild_id and e.channel_id == current.channel_id
+         and 0 <= (current.utc_timestamp - e.utc_timestamp).total_seconds() <= 300
+         and isinstance(e.payload.get("content"), str)),
+        key=lambda e: e.utc_timestamp)
+    if not recent:
+        return None
+    reply_to = current.payload.get("reply_to_message_id")
+    question = recent[-1] if reply_to is None else next(
+        (e for e in recent if str(e.payload.get("message_id")) == str(reply_to)), None)
+    if question is None or question.actor_id == current.actor_id:
+        return None
+    if question.target_id is not None and question.target_id != current.actor_id:
+        return None
+    def said(event: Event) -> str:
+        words = str(event.payload.get("content", ""))
+        bot_id = current.payload.get("bot_user_id")
+        if isinstance(bot_id, int):
+            words = words.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
+        return words.strip()
+
+    text = said(current)
+    heard = read_thoughts(said(question), perspective="agent")
+    if not heard or heard[-1].clause_kind != "question":
+        return None
+    answers = [t for t in read_thoughts(text, perspective="user", heard=heard)
+               if any(e in {"ellipsis:answer", "ellipsis:polar"} for e in t.evidence)]
+    if len(answers) != 1:
+        return None
+    thought = answers[0]
+    if not question.payload.get("author_is_bot") and any(
+            lexeme.lemma in {"я", "мы", "мой", "наш"} for d in thought.dependencies
+            for lexeme in (d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)):
+        return None
+    return question.event_id, replace(thought, clause_kind="statement",
+                                      evidence=(question.event_id, current.event_id))
+
+
 class PropositionMemory:
     def __init__(self, database: Database, *, timezone: tzinfo | None = None) -> None:
         self._database = database
@@ -2168,23 +2221,33 @@ class PropositionMemory:
         )
         if retained:
             return
-        exchange = exchange_from_events(await self.recent_conversation(event), event)
-        if not exchange or exchange.status != "matched" or exchange.bound_proposition is None:
+        recent = await self.recent_conversation(event)
+        exchange = exchange_from_events(recent, event)
+        if exchange and exchange.status == "matched" and exchange.bound_proposition is not None:
+            question_event_id = exchange.question_event_id
+            answer_message = exchange.answer_message
+            thought = replace(
+                exchange.bound_proposition,
+                clause_kind="statement",
+                evidence=(exchange.question_event_id, event.event_id),
+            )
+        elif (found := fragment_answer(recent, event)) is not None:
+            # (fragments) «Ты замужем?» — «Нет», «Ты откуда?» — «Из Москвы»: a bare answer to
+            # the question just put to the speaker, by the agent or by a person, read as the
+            # thought it answers
+            question_event_id, thought = found
+            answer_message = str(event.payload.get("content", ""))
+        else:
             return
-        thought = replace(
-            exchange.bound_proposition,
-            clause_kind="statement",
-            evidence=(exchange.question_event_id, event.event_id),
-        )
         await self._database.execute(
             "INSERT OR IGNORE INTO language_dialogue_reports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 event.event_id,
-                exchange.question_event_id,
+                question_event_id,
                 event.guild_id,
                 event.channel_id,
                 event.actor_id,
-                exchange.answer_message,
+                answer_message,
                 json.dumps(identity_graph(thought), ensure_ascii=False),
                 event.utc_timestamp.isoformat(),
             ),
