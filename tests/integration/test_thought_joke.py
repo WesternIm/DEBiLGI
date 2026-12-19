@@ -59,9 +59,9 @@ async def places(tmp_path, lines):
         "SELECT thought_json, speaker_id FROM meaning_claims WHERE predicate = 'жить' "
         "AND (valid_to IS NULL OR valid_to > ?)", (NOW.isoformat(),))
     await database.close()
-    return sorted((r["speaker_id"], d["argument"]["head"]["lemma"])
+    return sorted({(r["speaker_id"], d["argument"]["head"]["lemma"])
                   for r in rows for d in json.loads(r["thought_json"])["dependencies"]
-                  if d["role"] == "location")
+                   if d["role"] == "location"})
 
 
 def test_which_lines_take_back(monkeypatch):
@@ -90,3 +90,10 @@ async def test_off_a_joke_changes_nothing(tmp_path, monkeypatch):
     _flags(monkeypatch, dispute=False)
     held = await places(tmp_path, ((3, "Я живу в Москве"), (3, "Я в Бишкеке живу"), (3, "Шучу")))
     assert held == [(3, "бишкек"), (3, "москва")]
+
+
+async def test_a_question_between_says_nothing(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    held = await places(tmp_path, ((3, "Я живу в Москве"), (3, "Нет, я живу в Бишкеке"),
+                                   (3, "Где я живу?"), (3, "Да шучу я, в Москве живу)")))
+    assert held == [(3, "москва")]

@@ -1477,12 +1477,14 @@ class PropositionMemory:
             )
 
     async def _take_back_last(self, connection, event: Event) -> None:
-        """(``DEBILGI_THOUGHT_DISPUTE``) «Да шучу я»: what the person said in their line before
-        this one stops holding from now; what this line says itself stays."""
+        """(``DEBILGI_THOUGHT_DISPUTE``) «Да шучу я»: what the person last said as so, in their
+        latest line before this one that said something (a question between says nothing), stops
+        holding from now; what this line says itself stays."""
         cursor = await connection.execute(
-            """SELECT event_id FROM events WHERE guild_id IS ? AND channel_id = ? AND actor_id = ?
-               AND event_type IN ('MESSAGE_CREATED', 'MESSAGE_REPLIED') AND occurred_at < ?
-               AND event_id != ? ORDER BY occurred_at DESC, event_id DESC LIMIT 1""",
+            """SELECT source_event_id AS event_id FROM meaning_claims
+               WHERE guild_id IS ? AND channel_id = ? AND speaker_id = ? AND source_time < ?
+               AND source_kind IN ('self_report', 'other_report') AND source_event_id != ?
+               ORDER BY source_time DESC, source_event_id DESC LIMIT 1""",
             (event.guild_id, event.channel_id, event.actor_id,
              event.utc_timestamp.isoformat(), event.event_id),
         )
@@ -1492,7 +1494,8 @@ class PropositionMemory:
         now = event.utc_timestamp.isoformat()
         await connection.execute(
             """UPDATE meaning_claims SET valid_to = ? WHERE source_event_id = ?
-               AND speaker_id = ? AND (valid_to IS NULL OR valid_to > ?)""",
+               AND speaker_id = ? AND source_kind IN ('self_report', 'other_report')
+               AND (valid_to IS NULL OR valid_to > ?)""",
             (now, before["event_id"], event.actor_id, now),
         )
 
