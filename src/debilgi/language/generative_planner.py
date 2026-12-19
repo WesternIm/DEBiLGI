@@ -2097,7 +2097,12 @@ def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions
             if t.clause_kind == "statement" and _of_hearer(t)]
-    putting_right = bool(context.structure.corrections)
+    tokens = context.structure.tokens
+    # «нет, …» puts something right also where the reader finds no verb («Не, я с Уфы»: the
+    # thought it read there is the elided «быть»), and so does the chat's short «не, …» before
+    # a statement (``said`` holds only statements)
+    putting_right = bool(context.structure.corrections) or bool(
+        tokens and tokens[0].lemma in {"нет", "не"} and any(t.surface == "," for t in tokens[:3]))
     for now in said:
         before = [(r, t) for r, t in held
                   if _says_otherwise(now, t, putting_right, context.single_places)]
