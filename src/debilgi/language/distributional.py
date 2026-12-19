@@ -297,5 +297,134 @@ def main() -> None:
         print(word, embeddings.neighbors(word, 8))
 
 
+
+# --- word images (Я7, ``DEBILGI_THOUGHT_IMAGE``) ------------------------------------------
+# The places each noun takes in what people of the server said, and what they said things
+# are, recounted in the same night as the vectors and kept beside them, per server.
+
+_IMAGE_CACHE: dict[int, tuple[float, tuple[dict, dict] | None]] = {}
+
+
+def images_path(guild_id: int) -> Path:
+    return artifact_dir() / f"guild_{int(guild_id)}.images.json"
+
+
+def build_images(texts: Iterable[str], answers: Iterable[tuple[str, str]] = ()) -> tuple:
+    """(images, kinds) of a server from its people's messages, and from the yes of people to
+    the agent's own guesses («Квас напиток?» — «Да»): ``answers`` are (word, kind) pairs, one
+    per person and pair."""
+    from debilgi.language.semantic_graph import read_thoughts, thought_kinds, word_images
+
+    thoughts = []
+    for text in texts:
+        try:
+            thoughts.extend(read_thoughts(text, perspective="other"))
+        except Exception:  # a line the reader cannot take is a line not read
+            continue
+    kinds = thought_kinds(thoughts)
+    for word, kind in answers:
+        kinds.setdefault(word, Counter())[kind] += 1
+    return word_images(thoughts), kinds
+
+
+def _save_images(path: Path, images: dict, kinds: dict) -> None:
+    import json
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"images": {w: [[*place, n] for place, n in image.items()]
+                       for w, image in images.items()},
+            "kinds": {w: dict(said) for w, said in kinds.items()}}
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _load_images(path: Path) -> tuple[dict, dict]:
+    import json
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    images = {w: Counter({tuple(entry[:-1]): entry[-1] for entry in places})
+              for w, places in data["images"].items()}
+    kinds = {w: Counter(said) for w, said in data["kinds"].items()}
+    return images, kinds
+
+
+async def guess_answers(database, guild_id: int) -> list[tuple[str, str]]:
+    """The agent's guesses about a word («Квас напиток?») that the person it asked answered
+    with a yes, in that person's next turn in the channel within ten minutes: (word, kind),
+    one per person and pair."""
+    import json
+    from datetime import timedelta
+
+    from debilgi.language.request_focus import polarity_of
+
+    rows = await database.fetchall(
+        "SELECT user_id,channel_id,sent_at,plan_json FROM language_meaning_intentions "
+        "WHERE guild_id=? AND operation='curiosity' AND response_message_id IS NOT NULL",
+        (guild_id,))
+    found: set = set()
+    for row in rows:
+        claim = (json.loads(row["plan_json"]).get("claim") or {})
+        if "clarify:guess" not in (claim.get("evidence") or ()):
+            continue
+        heads = {d.get("role"): ((d.get("argument") or {}).get("head") or {}).get("lemma")
+                 for d in claim.get("dependencies") or ()}
+        word, kind = heads.get("subject"), heads.get("predicate_complement")
+        if not word or not kind:
+            continue
+        later = await database.fetchone(
+            "SELECT content FROM language_discourse_turns WHERE guild_id=? AND channel_id=? "
+            "AND actor_id=? AND observed_at>? AND observed_at<? ORDER BY observed_at LIMIT 1",
+            (guild_id, row["channel_id"], row["user_id"], row["sent_at"],
+             (datetime.fromisoformat(row["sent_at"]) + timedelta(minutes=10)).isoformat()))
+        first = re.findall(r"\w+", (later["content"] or "").casefold()) if later else []
+        if first and polarity_of(first[0]) is True:
+            found.add((row["user_id"], word, kind))
+    return [(word, kind) for _, word, kind in sorted(found)]
+
+
+async def rebuild_images(database, guild_id: int) -> tuple[dict, dict]:
+    """Recount and store the server's word images; the reading runs off the event loop."""
+    import asyncio
+
+    texts = await human_texts(database, guild_id)
+    answers = await guess_answers(database, guild_id)
+    images, kinds = await asyncio.to_thread(build_images, texts, answers)
+    await asyncio.to_thread(_save_images, images_path(guild_id), images, kinds)
+    return images, kinds
+
+
+def stale_images(guild_id: int, *, older_than_hours: float = 20.0) -> bool:
+    try:
+        age = datetime.now(UTC).timestamp() - images_path(guild_id).stat().st_mtime
+    except OSError:
+        return True
+    return age >= older_than_hours * 3600 or math.isnan(age)
+
+
+def images_for_guild(guild_id: int | None) -> tuple[dict, dict] | None:
+    """The server's (images, kinds) when ``DEBILGI_THOUGHT_IMAGE`` is on and they were counted;
+    re-read when the file changes."""
+    from debilgi.config import thought_image_enabled
+
+    if guild_id is None or not thought_image_enabled():
+        return None
+    path = images_path(guild_id)
+    try:
+        stamp = path.stat().st_mtime
+    except OSError:
+        return None
+    with _LOCK:
+        cached = _IMAGE_CACHE.get(int(guild_id))
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        try:
+            loaded = _load_images(path)
+        except (OSError, ValueError, KeyError):
+            loaded = None
+        _IMAGE_CACHE[int(guild_id)] = (stamp, loaded)
+        return loaded
+
+
 if __name__ == "__main__":
     main()

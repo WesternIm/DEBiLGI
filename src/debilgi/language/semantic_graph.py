@@ -1655,6 +1655,27 @@ def what_is(word: ConceptLexeme) -> ClauseThought:
     )
 
 
+def guess_question(word: ConceptLexeme, kind: str, *, evidence=()) -> ClauseThought:
+    """The question «is it a ...?» about one noun (Я7): what its image suggests it may be, put
+    to the person to confirm rather than asked open («Квас напиток?» for «Что такое квас?»).
+    Copular, the noun the subject, the guessed kind the complement, both nominative."""
+    subject = replace(word, features=tuple(
+        (k, v) for k, v in word.features if k != "case") + (("case", "nominative"),))
+    complement = ConceptLexeme(kind, kind, "noun", (("case", "nominative"),
+                                                    ("number", "singular")))
+    return ClauseThought(
+        ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)),
+        (
+            SemanticDependency("subject", ConceptArgument(subject, grammatical_case="nominative")),
+            SemanticDependency("predicate_complement", ConceptArgument(
+                complement, grammatical_case="nominative")),
+        ),
+        clause_kind="question",
+        evidence=("clarify:guess", *evidence),
+        predicate_class="copular",
+    )
+
+
 def clarifying_question(
     heard, nodes, *, asked=frozenset(), last_was_ask=False, asks=0, turns=0,
     people_share=0.0,
@@ -1822,6 +1843,22 @@ def _likeness(left: Counter, right: Counter, idf: dict) -> float:
     return shared / union if union else 0.0
 
 
+def _with_aspect_partners(places: Counter, images: dict) -> Counter:
+    """The places of a word with each verb's partner in the other aspect added: «заварил X»
+    stands where «заваривает X» stands («заварить»/«заваривать»), as one verb."""
+    from debilgi.language.lexical_matching import aspect_pair
+
+    verbs = {place[2] for image in images.values() for place in image
+             if len(place) == 3 and place[1] == "of"}
+    widened = Counter(places)
+    for place, count in places.items():
+        if len(place) == 3 and place[1] == "of":
+            for verb in verbs:
+                if verb != place[2] and aspect_pair(place[2], verb):
+                    widened[place[0], "of", verb] += count
+    return widened
+
+
 def alike_words(places: Counter, images: dict, *, exclude=(), idf=None, web=True) -> dict:
     """Words whose image is like ``places`` (Я7), each with how alike, by a web of two hops.
 
@@ -1830,6 +1867,7 @@ def alike_words(places: Counter, images: dict, *, exclude=(), idf=None, web=True
     reaches «сок» through «чай», which stood beside both. The strongest current to a word
     counts. word → likeness in [0, 1]."""
     idf = _idf(images) if idf is None else idf
+    places = _with_aspect_partners(places, images)
     first = {}
     for word, image in images.items():
         if word in exclude:
@@ -1853,42 +1891,58 @@ def image_guess(places: Counter, images: dict, kinds: dict, *, exclude=(),
                 web=True) -> ImageGuess | None:
     """What a word may be, from what people said the words with a like image are (Я7).
 
-    Each word more alike than the average of them votes for its kinds with its likeness. The
-    guess is taken only when one kind holds more than half of all the votes, by weight and by
-    the count of words (one word, one vote), and at least two different words voted for it: one
-    word alike is chance, and a word like everything (only ever «loved») is like nothing.
-    Otherwise ``None``: the word is to be asked about. Off (``DEBILGI_THOUGHT_IMAGE``): ``None``."""
+    Every word more alike than the average word people said something of votes with its
+    likeness: for what people said it is, or, for a word nobody said anything of, for what its
+    own image says it may be (a bridge, part of the web: «какао» is drunk like «сок»), or else
+    for «not known». The guess is taken only when one kind holds more than half of all the
+    votes, «not known» among them, and still holds more than all the others without its
+    strongest word: one word alike is chance, a word like everything (only ever «loved») is like
+    nothing, and words that are themselves unknown do not make it known. Otherwise ``None``:
+    the word is to be asked about. Off (``DEBILGI_THOUGHT_IMAGE``): ``None``."""
     from debilgi.config import thought_image_enabled
 
     if not thought_image_enabled() or not places:
         return None
+    return _vote(places, images, kinds, frozenset(exclude), web=web, bridges=web)
+
+
+def _vote(places, images, kinds, exclude, *, web, bridges) -> ImageGuess | None:
     alike = alike_words(places, images, exclude=exclude, web=web)
-    said_alike = {w: score for w, score in alike.items() if kinds.get(w)}
-    if not said_alike:
+    if not alike:
         return None
-    # only words more alike than the average one vote: the long tail of words that share a
-    # name beside them or a «покупать» is everyone, and everyone is no one
-    floor = sum(said_alike.values()) / len(said_alike)
+    # only words more alike than the average word people said something of vote: the long
+    # tail of words that share a name beside them or a «покупать» is everyone, and everyone
+    # is no one
+    said_of = [score for word, score in alike.items() if kinds.get(word)] or list(alike.values())
+    floor = sum(said_of) / len(said_of)
     votes: Counter = Counter()
     voters: dict = {}
-    for word, score in said_alike.items():
-        said = kinds[word]
+    for word, score in sorted(alike.items(), key=lambda item: -item[1]):
         if score <= floor:
             continue
+        said = kinds.get(word)
+        if not said:
+            own = _vote(images[word], images, kinds, exclude | {word}, web=False,
+                        bridges=False) if bridges else None
+            said = Counter({own.kind if own is not None else None: 1})
         total = sum(said.values())
         for kind, count in said.items():
             if kind in exclude:
                 continue
-            votes[kind] += score * count / total
-            voters.setdefault(kind, set()).add(word)
-    if not votes:
+            vote = score * count / total
+            votes[kind] += vote
+            voters.setdefault(kind, {})[word] = vote
+    known = [(kind, vote) for kind, vote in votes.most_common() if kind is not None]
+    if not known:
         return None
-    (kind, best), = votes.most_common(1)
-    share = best / sum(votes.values())
-    others = sum(len(words) for other, words in voters.items() if other != kind)
-    if share <= 0.5 or len(voters[kind]) < 2 or len(voters[kind]) <= others:
+    kind, best = known[0]
+    everyone = sum(votes.values())
+    # the majority must hold without its strongest word: a guess one word carries is that
+    # word's, not the image's
+    without = best - max(voters[kind].values())
+    if best / everyone <= 0.5 or without <= everyone - best:
         return None
-    return ImageGuess(kind, round(share, 3), tuple(sorted(voters[kind])))
+    return ImageGuess(kind, round(best / everyone, 3), tuple(sorted(voters[kind])))
 
 
 @dataclass

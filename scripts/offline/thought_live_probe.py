@@ -4,7 +4,7 @@ Usage::
 
     DEBILGI_THOUGHT_LANGUAGE=1 DEBILGI_THOUGHT_INFERENCE=1 [DEBILGI_THOUGHT_ANSWER=1] \\
     [DEBILGI_THOUGHT_RULES=1] python scripts/offline/thought_live_probe.py SEED_DB WORK_DIR \\
-        OUT_JSON [scenario,scenario] [--harness PATH]
+        OUT_JSON [scenario,scenario] [--harness PATH] [--images seed|world]
 
 Runs the scenarios below through the whole reply pipeline of ``probe_response_contract.py``
 (one seed copy each) and prints what the bot answered to each question. ``person`` is another
@@ -51,7 +51,35 @@ SCENARIOS = {
         _person("Серёжа — сын Бори.", 1),
         _person("Антон — брат Лены.", 0, 1), _person("Лена — дочь Наташи.", 0, 1),
         _person("Антон живёт в Омске.", 0, 1), _person("Где живёт сын Наташи?", 0, 1)),
+    # (Я7, with --images) a word nobody here speaks of, beside one people do: a guess to confirm
+    "image_one": (_person("Взял кружку на кухне.", 1), "Я налил квас в кружку."),
+    "image_web": (_person("Чайник опять сломался.", 1), "Я заварил отвар в чайнике."),
+    "image_none": (_person("Зашёл в магазин после работы.", 1), "Я купил плед в магазине."),
 }
+
+
+def _night_images(seed: Path, work: Path, guild: int, *, with_world: bool) -> None:
+    """What the night recount (Я7) would leave for the server: word images from the seed chat's
+    human messages, and, with ``world``, from the image bench's world chat too (as if people of
+    this server had spoken of drinks, fruit, animals and tools)."""
+    import os
+    import random
+    import sqlite3
+
+    from debilgi.language import distributional
+
+    os.environ["DEBILGI_DISTRIBUTIONAL_DIR"] = str(work / "vectors")
+    connection = sqlite3.connect(seed)
+    texts = [json.loads(row[0]).get("content") or "" for row in connection.execute(
+        "SELECT payload_json FROM events WHERE event_type IN ('MESSAGE_CREATED', "
+        "'MESSAGE_REPLIED') AND COALESCE(json_extract(payload_json, '$.author_is_bot'), 0) = 0")]
+    if with_world:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import thought_image_bench
+
+        texts += thought_image_bench.world_lines(random.Random(7))[0]
+    images, kinds = distributional.build_images(texts)
+    distributional._save_images(distributional.images_path(guild), images, kinds)
 
 
 def main() -> None:
@@ -61,12 +89,18 @@ def main() -> None:
     if "--harness" in args:
         harness_path = args[args.index("--harness") + 1]
         args = [a for a in args if a not in {"--harness", harness_path}]
+    images = None
+    if "--images" in args:
+        images = args[args.index("--images") + 1]
+        args = [a for a in args if a not in {"--images", images}]
     names = set(args[0].split(",")) if args else set(SCENARIOS)
     spec = importlib.util.spec_from_file_location("seed_harness", harness_path)
     harness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(harness)
     probe.DIALOGUES = tuple(SCENARIOS.items())
     work.mkdir(parents=True, exist_ok=True)
+    if images:
+        _night_images(seed, work, harness.GUILD, with_world=images == "world")
     rows = asyncio.run(probe.probe(harness, seed, work, scenario_names=names))
     out.write_text(json.dumps(rows, ensure_ascii=False, indent=1, default=str))
     for row in rows:

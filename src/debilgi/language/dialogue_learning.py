@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import suppress
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from datetime import datetime, timedelta
@@ -2726,6 +2726,21 @@ class DialogueStructureLearning:
         # back (what the asker knows of it); otherwise the question stands alone.
         definition = goal.kind == "answer_slot" and goal.question_word in {"кто", "что"} and (
             bool(planning.proposals))
+        guessed = None
+        if not definition:
+            # (Я7) what the word may be, from where it stands in this turn and the words of
+            # this server that stand there too: then the question asks to confirm the guess
+            from debilgi.language import distributional
+            from debilgi.language.semantic_graph import guess_question, image_guess, word_images
+
+            server = distributional.images_for_guild(event.guild_id)
+            if server is not None:
+                images, kinds = server
+                guessed = image_guess(word_images((asked,)).get(topic, Counter()), images,
+                                      kinds, exclude={topic})
+            if guessed is not None:
+                lexeme = ConceptLexeme(topic, token.surface, "noun", token.grammatical_features)
+                thought = guess_question(lexeme, guessed.kind, evidence=(event.event_id,))
         limit = planning.proposals[0].plan if definition else None
         if definition:
             back = ClauseThought(
@@ -2738,7 +2753,10 @@ class DialogueStructureLearning:
             plan = MessagePlan(goal, thought, speech_act="question",
                                mixture=(("curiosity", 1.0),))
         derived = DerivedPlan(plan, "curiosity", (
-            SemanticEvidence(event.event_id, "unknown_topic", topic, asked),), word)
+            SemanticEvidence(event.event_id, "unknown_topic", topic, asked),
+            *((SemanticEvidence(event.event_id, "image_guess",
+                                f"{guessed.kind}:{','.join(guessed.words)}", asked),)
+              if guessed is not None else ())), word)
         tired = 0.0
         if boredom is not None:
             from debilgi.experience.meaning_intents import decay_weight
