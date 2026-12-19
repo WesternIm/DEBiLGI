@@ -457,7 +457,7 @@ def make_harder_task(rng: random.Random, kind: str) -> dict:
 
 
 def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
-             full: bool = False, rules: tuple = ()) -> dict:
+             full: bool = False, rules: tuple = (), hedges: tuple = ()) -> dict:
     own = [tuple(t for line in task[side] for t in read_thoughts(line, perspective="other"))
            for side in ("a", "b")]
     lines = len(task["a"]) + len(task["b"])
@@ -487,7 +487,8 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
             moves = _words_reply(question, own[speaker]) if turn < 2 else ()
         else:
             moves = respond_on_records(posed, own[speaker], said=tuple(said[speaker]),
-                                       hearsay=tuple(hearsay[speaker]), rules=rules)
+                                       hearsay=tuple(hearsay[speaker]), rules=rules,
+                                       hedges=hedges)
         if not moves:
             quiet += 1
             log.append(f"{'AB'[speaker]}: (молчит)")
@@ -503,6 +504,8 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
             f"[{k}] {'не знаю: ' if k == 'unknown' else ''}{w}"
             for (k, _), w in zip(moves, words, strict=True)))
         for kind, thought in moves:
+            if kind == "guess" and wire == "text" and words[sent.index(thought)] == "?":
+                continue  # a guess with no words to say it in was not said
             stats[f"move:{kind}"] += 1
             if kind == "unknown":
                 unknown = True

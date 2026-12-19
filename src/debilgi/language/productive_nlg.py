@@ -521,6 +521,12 @@ def _close_sentence(thought: ClauseThought, body: str) -> str:
     if thought.response_polarity is not None:
         marker = "Да" if thought.response_polarity else "Нет"
         body = f"{marker}, {body}"
+    if "guess" in thought.evidence:
+        # (rules) a guess is said only with the word the speaker took from how people say it
+        word = next((e[6:] for e in thought.evidence if e.startswith("hedge:")), None)
+        if word is None:
+            return ""
+        body = f"{word}, {body}"
     punctuation = "?" if thought.clause_kind == "question" else "."
     body = body.strip(" .!?…")
     return body[:1].upper() + body[1:] + punctuation if body else ""

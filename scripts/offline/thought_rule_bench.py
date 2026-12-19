@@ -31,7 +31,9 @@ Kinds, per world rule:
 - ``untrained``: nobody said it: «не знаю».
 
 Each experience also holds records about the same people that come close (another relation,
-the same city for two of them), so a coincidence may be learned too.
+the same city for two of them), so a coincidence may be learned too, and lines people say they
+are not sure of («Наверное, …», «Кажется, …»): these vote for no rule, and from them the agents
+learn the words a guess is said with (``hedge_words``); ``--no-unsure``: none such.
 
 Scored per task: **right**, **guessed** (only a guess where the answer was due), **wrong** (an
 answer or guess with another word, an answer where only a guess was due, anything where «не
@@ -49,9 +51,11 @@ from pathlib import Path
 import thought_task_bench as bench
 
 from debilgi.language.proposition_memory import learned_rules
-from debilgi.language.semantic_graph import induce_rules, read_thoughts
+from debilgi.language.semantic_graph import hedge_words, induce_rules, read_thoughts
 
 KINDS = ("confirmed", "one_author", "disputed", "untrained")
+# how the people of the bench's world say they are not sure, and how often (test data)
+UNSURE = (("Наверное", 5), ("Кажется", 3), ("Возможно", 2))
 WORLD = ("son", "daughter", "workplace")
 # test data: who works as whom where, the cities
 WORK = {"врачом": ("в больнице", "больница"), "учителем": ("в школе", "школа"),
@@ -116,7 +120,7 @@ def _denied(holds: str) -> str:
     return f"{name} не {rest}"
 
 
-def make_rule_task(rng: random.Random, world: str, kind: str) -> dict:
+def make_rule_task(rng: random.Random, world: str, kind: str, unsure: bool = True) -> dict:
     profession = rng.choice(tuple(WORK)) if world == "workplace" else None
     said = []  # (person, day, records held then, words)
     plan = {"confirmed": [("p1", 1), ("p2", 1), ("p3", 2)],
@@ -141,7 +145,15 @@ def make_rule_task(rng: random.Random, world: str, kind: str) -> dict:
             a = rng.choice(bench.HELDOUT["men"] + bench.HELDOUT["women"])  # others
             holder.append(bench.VERBS[v][1].format(a, rng.choice(bench.VERBS[v][2])[0]))
         rng.shuffle(holder)
-    return {"kind": f"{world}:{kind}", "mode": kind, "said": said, "a": first, "b": second,
+    chat = []  # people also say things they are not sure of; such words vote for nothing
+    if unsure:
+        words = [w for w, n in UNSURE for _ in range(n)]
+        for _ in range(4):
+            name = rng.choice(bench.HELDOUT["men"] + bench.HELDOUT["women"])
+            city = rng.choice(CITIES)[0]
+            chat.append(("p9", 1, [], f"{rng.choice(words)}, {name} живёт в {city}."))
+    return {"kind": f"{world}:{kind}", "mode": kind, "said": said + chat, "a": first,
+            "b": second,
             "question": question, "expected": expected if kind == "confirmed" else (
                 expected if kind == "one_author" else None)}
 
@@ -157,7 +169,7 @@ def learn(said) -> tuple:
                              "observed_at": f"2026-12-0{day}T12:00:00+00:00",
                              "source_event_id": f"said:{index}", "source": "bench",
                              "polarity": -1 if fact.negated else 1})
-    return learned_rules(rows), len(rows)
+    return learned_rules(rows), len(rows), hedge_words(words for *_, words in said)
 
 
 def score(task: dict, done: dict) -> str:
@@ -186,6 +198,8 @@ def main() -> None:
     parser.add_argument("--wire", choices=("thought", "text"), default="thought")
     parser.add_argument("--show", type=int, default=2)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--no-unsure", action="store_true",
+                        help="people never say they are not sure: a guess has no words")
     args = parser.parse_args()
     rng = random.Random(args.seed)
     stats: Counter = Counter()
@@ -194,12 +208,12 @@ def main() -> None:
     for kind in KINDS:
         for world in WORLD:
             for _ in range(per_world):
-                task = make_rule_task(rng, world, kind)
-                rules, rows = learn(task["said"])
+                task = make_rule_task(rng, world, kind, unsure=not args.no_unsure)
+                rules, rows, hedges = learn(task["said"])
                 stats["experience_rows"] += rows
                 stats[f"{kind}:rules_confirmed"] += sum(r.confirmed for r in rules)
                 result = bench.run_task(task, args.wire, "none", 8, Counter(), full=True,
-                                        rules=rules)
+                                        rules=rules, hedges=hedges)
                 verdict = score(task, result)
                 stats[verdict] += 1
                 stats[f"{kind}:{verdict}"] += 1

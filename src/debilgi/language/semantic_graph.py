@@ -57,6 +57,9 @@ _UNSUPPORTED = {
     "если",
     "когда",
 }
+# The reader's own words that say a thing is not sure (a closed class it already refuses to read
+# as a fact); which of them a speaker uses is learned from how people speak.
+_EPISTEMIC = frozenset({"возможно", "наверное", "вероятно", "кажется"})
 _RELATIVE = {
     "сейчас",
     "сегодня",
@@ -440,10 +443,16 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
-    from debilgi.config import thought_language_enabled
+    from debilgi.config import thought_language_enabled, thought_rules_enabled
 
     if not thought_language_enabled():
         return ()
+    if thought_rules_enabled() and isinstance(text, str) and (unsure := _guess_read(text)):
+        # (rules) «Наверное, сын Кати живёт в Омске»: what is said is a guess, and stays one
+        word, rest = unsure
+        return tuple(replace(t, evidence=(*t.evidence, "guess", f"hedge:{word}"))
+                     for t in read_thoughts(rest[:1].upper() + rest[1:], perspective=perspective,
+                                            heard=heard, before=before))
     structure = (
         text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
     )
@@ -1051,8 +1060,8 @@ def induce_rules(
     taken out is a rule the words agree with; with «не» the words go against it (the caller
     votes so). Nothing is learned from what the records already say or answer. Each: (rule,
     the names it was seen with, in the order of its marks)."""
-    if fact.clause_kind == "question" or fact.predicate_class == "dialogue_act":
-        return ()
+    if fact.clause_kind == "question" or fact.predicate_class == "dialogue_act" or _guessed(fact):
+        return ()  # a guess says nothing is so: it votes for no rule
     positive = replace(fact, negated=False)
     names = {n.lemma for n in _names_of(positive)}
     if not names:
@@ -1144,6 +1153,40 @@ def _with_names(thought: ClauseThought, bound: dict) -> ClauseThought | None:
         dependencies.append(replace(d, argument=replace(
             d.argument, head=words[0], postmodifiers=tuple(words[1:]))))
     return replace(thought, dependencies=tuple(dependencies))
+
+
+def hedge_words(lines) -> tuple[tuple[str, int], ...]:
+    """How people here say that something is not sure (``DEBILGI_THOUGHT_RULES``): each word of
+    the closed class that opens a line of theirs, set off by a comma («Наверное, он дома»),
+    with how many times; most used first. Nothing heard: ``()``, and then a guess has no way to
+    be said in words."""
+    counts: Counter = Counter()
+    for line in lines:
+        words = tokenize(line)
+        if len(words) > 1 and words[0].casefold() in _EPISTEMIC and "," in line.split()[0]:
+            counts[words[0].casefold()] += 1
+    return tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def hedged(thought: ClauseThought, words: tuple[tuple[str, int], ...]) -> ClauseThought:
+    """A guess with the word it is to be said with: one of the words people use, as often as
+    they use it (picked by the thought, so the same guess is said the same way). A thought
+    that is no guess, or no word heard: as it is."""
+    if not _guessed(thought) or not words or any(e.startswith("hedge:") for e in thought.evidence):
+        return thought
+    total = sum(count for _, count in words)
+    point = int(hashlib.sha256(repr(proposition_key(thought)).encode()).hexdigest(), 16) % total
+    ends = [sum(count for _, count in words[:index + 1]) for index in range(len(words))]
+    chosen = next(word for (word, _), end in zip(words, ends, strict=True) if point < end)
+    return replace(thought, evidence=(*thought.evidence, f"hedge:{chosen}"))
+
+
+def _guess_read(text: str) -> tuple[str, str] | None:
+    """(the word, the rest) of a line opened by a word that says it is not sure."""
+    head, separator, rest = text.strip().partition(",")
+    if separator and head.strip().casefold() in _EPISTEMIC and rest.strip():
+        return head.strip().casefold(), rest.strip()
+    return None
 
 
 def _guessed(thought: ClauseThought) -> bool:
@@ -1330,6 +1373,7 @@ def respond_on_records(
     said: tuple[ClauseThought, ...] = (),
     hearsay: tuple[ClauseThought, ...] = (),
     rules: tuple[LearnedRule, ...] = (),
+    hedges: tuple[tuple[str, int], ...] = (),
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A reply made on records, with no text on the way (``DEBILGI_THOUGHT_LANGUAGE``, Я4).
 
@@ -1345,7 +1389,8 @@ def respond_on_records(
     replier's records and on what the other told in this conversation (``hearsay``), in up to
     three records (``moves_on_records``): ``answer``, ``conflict``, ``ask`` (the step only the
     other's records can make), with the ``step`` records it rests on, or ``unknown``. With
-    ``DEBILGI_THOUGHT_RULES`` the learned ``rules`` answer too, or only ``guess``."""
+    ``DEBILGI_THOUGHT_RULES`` the learned ``rules`` answer too, or only ``guess``; a guess
+    carries one of the words people here use for it (``hedges``, see ``hedge_words``)."""
     from debilgi.config import (
         thought_inference_enabled,
         thought_language_enabled,
@@ -1377,7 +1422,7 @@ def respond_on_records(
             for kind, move in moves_on_records(thought, (*own, *hearsay), posed=frozenset(posed),
                                                rules=rules if thought_rules_enabled() else ()):
                 if kind != "step" or move in own:  # what they told needs no telling back
-                    say(kind, move)
+                    say(kind, hedged(move, hedges) if kind == "guess" else move)
         elif thought.clause_kind == "question" and _about(thought, _ME):
             fact = own_answer(thought, own, frames)
             if fact is not None:

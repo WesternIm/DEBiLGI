@@ -9,6 +9,8 @@ import pytest
 from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.proposition_memory import learned_rules
 from debilgi.language.semantic_graph import (
+    hedge_words,
+    hedged,
     induce_rules,
     moves_on_records,
     read_thoughts,
@@ -157,3 +159,61 @@ def test_flag_off_the_rules_are_not_used(monkeypatch):
     records = facts("Антон — брат Лены.", "Лена — дочь Наташи.", "Антон живёт в Омске.")
     moves = respond_on_records((read("Где живёт сын Наташи?"),), records, rules=rules)
     assert [k for k, _ in moves] == ["unknown"]
+
+
+UNSURE = ("Наверное, Петя дома.", "Кажется, Оля спит.", "Наверное, будет дождь.", "Петя дома.")
+
+
+def test_the_words_for_not_sure_are_learned_from_people(rules_on):
+    assert hedge_words(UNSURE) == (("наверное", 2), ("кажется", 1))
+    assert hedge_words(("Петя дома.", "Наверное")) == ()
+
+
+def test_a_guess_is_said_with_a_word_people_use(rules_on):
+    rules = learn(SON[:1])
+    records = facts("Антон — брат Лены.", "Лена — дочь Наташи.", "Антон живёт в Омске.")
+    (kind, guess), *_ = respond_on_records((read("Где живёт сын Наташи?"),), records,
+                                           rules=rules, hedges=hedge_words(UNSURE))
+    assert kind == "guess"
+    assert said(guess) in {"Наверное, сын Наташи живёт в Омске.",
+                           "Кажется, сын Наташи живёт в Омске."}
+
+
+def test_the_words_differ_as_people_use_them(rules_on):
+    rules = learn(SON[:1])
+    words = hedge_words(UNSURE)
+    said_with = set()
+    for name, mother in (("Антон", "Наташи"), ("Миша", "Тани"), ("Ваня", "Светы"),
+                         ("Дима", "Кати"), ("Олег", "Иры"), ("Костя", "Ани")):
+        sister = {"Наташи": "Лена", "Тани": "Оля", "Светы": "Катя", "Кати": "Ира",
+                  "Иры": "Аня", "Ани": "Таня"}[mother]
+        records = facts(f"{name} — брат {said_gen(sister)}.",
+                        f"{sister} — дочь {mother}.", f"{name} живёт в Омске.")
+        (_, guess), *_ = moves_on_records(read(f"Где живёт сын {mother}?"), records, rules=rules)
+        said_with.add(said(hedged(guess, words)).split(",")[0])
+    assert said_with == {"Наверное", "Кажется"}
+
+
+def said_gen(name):
+    return {"Лена": "Лены", "Оля": "Оли", "Катя": "Кати", "Ира": "Иры", "Аня": "Ани",
+            "Таня": "Тани"}[name]
+
+
+def test_a_guess_with_no_word_for_it_is_not_said_in_words(rules_on):
+    rules = learn(SON[:1])
+    records = facts("Антон — брат Лены.", "Лена — дочь Наташи.", "Антон живёт в Омске.")
+    (_, guess), *_ = moves_on_records(read("Где живёт сын Наташи?"), records, rules=rules)
+    assert not [s.text for s in realize_thought(guess) if s.text]
+
+
+def test_a_line_said_as_not_sure_is_read_as_a_guess(rules_on):
+    (thought,) = read_thoughts("Кажется, сын Наташи живёт в Омске.", perspective="other")
+    assert "guess" in thought.evidence
+    assert said(thought) == "Кажется, сын Наташи живёт в Омске."
+    kind, _ = moves_on_records(read("Где живёт сын Наташи?"), (thought,))[0]
+    assert kind == "guess"
+
+
+def test_what_people_are_not_sure_of_votes_for_no_rule(rules_on):
+    (fact,) = read_thoughts("Наверное, Серёжа — сын Бори.", perspective="other")
+    assert induce_rules(fact, facts("Серёжа — брат Веры.", "Вера — дочь Бори.")) == ()
