@@ -1978,7 +1978,54 @@ def plan_from_evidence(
     return PlanningResult(objective, tuple(unique.values()), tuple(records), unresolved)
 
 
+def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_ANSWER``) A question about someone else answered on what the asker told
+    here (``meaning_records``: their own facts in this channel, no one else's), in up to four
+    records, and with ``DEBILGI_THOUGHT_RULES`` on the rules this server's people confirmed
+    (``moves_on_records``). An answer is planned as said; a guess only with a word people here
+    use for not being sure (``hedged``), never without one; anything else (no record, records
+    that disagree, a step to ask about) leaves the turn to the planners as before."""
+    from debilgi.config import thought_answer_enabled, thought_rules_enabled
+    from debilgi.language.semantic_graph import (
+        _ME,
+        _YOU,
+        _about,
+        hedged,
+        moves_on_records,
+        read_thoughts,
+    )
+
+    if not thought_answer_enabled() or (
+            context.claim_result is not None and context.claim_result.status == "Known"):
+        return ()
+    asked = [t for t in read_thoughts(context.written_prompt or context.prompt,
+                                      perspective="user") if t.clause_kind == "question"]
+    if len(asked) != 1 or _about(asked[0], _ME) or _about(asked[0], _YOU):
+        return ()
+    held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
+    if not held:
+        return ()
+    rules = tuple(context.learned_rules) if thought_rules_enabled() else ()
+    kind, thought = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules)[0]
+    if kind == "guess":
+        thought = hedged(thought, tuple(context.hedges))
+        if not any(e.startswith("hedge:") for e in thought.evidence):
+            return ()  # no word here for a guess: it is not said
+    elif kind != "answer":
+        return ()
+    used = {e[len("answer_on:"):] for e in thought.evidence if e.startswith("answer_on:")}
+    premises = tuple(
+        SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+            r.source_event_id,)))
+        for r, t in held if repr(proposition_key(t)) in used)
+    return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
+                        "infer_on_records", premises, goal.question_word),)
+
+
 def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    inferred = _plan_on_records(context, goal)
+    if inferred:
+        return inferred
     current = extract_meanings(context.prompt, context.source_event_id or "current_turn")
     # An explicit state update in this turn replaces the older same scoped atom.
     updates = {

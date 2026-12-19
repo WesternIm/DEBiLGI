@@ -36,15 +36,19 @@ from debilgi.language.dialogue_obligations import (
 )
 from debilgi.language.generative_planner import proposition_sentences, statement_thought
 from debilgi.language.morphology import person_cell
-from debilgi.language.productive_nlg import identity_graph, realize_thought
+from debilgi.language.productive_nlg import ConceptLexeme, identity_graph, realize_thought
 from debilgi.language.semantic_graph import (
+    _EPISTEMIC,
     LearnedRule,
     MeaningProof,
     MeaningRecord,
     contextual,
     extract_meanings,
+    hedge_words,
+    induce_rules,
     meaning_from_data,
     proposition_key,
+    read_thoughts,
 )
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
 from debilgi.language.word_relations import WordRelation, observe_word_relations
@@ -130,6 +134,20 @@ def count_meaning_evidence(rows) -> MeaningSupport:
         peak,
         len({r["source_event_id"] for r in humans if r["polarity"] == -1}),
     )
+
+
+def _written(event: Event) -> str:
+    """The message as written, its capitals kept (names are known by them)."""
+    from debilgi.language.entities import render_message_content
+
+    return render_message_content(str(event.payload.get("content") or ""), event.payload).strip()
+
+
+def _named_inside(text: str) -> bool:
+    """A capital past the first word: the one sign of a name that the lower-cased reading of the
+    turn loses, and the only reason to read the turn again as written."""
+    words = text.split()
+    return any(w[:1].isupper() for w in words[1:])
 
 
 def learned_rules(rows) -> tuple[LearnedRule, ...]:
@@ -779,6 +797,7 @@ class PropositionMemory:
         await self._observe_dialogue(event)
         await self._observe_meanings(event, text)
         await self._project_claims(event)
+        await self._observe_rules(event, text)
         if source_kind(event) != "corpus_form":
             from debilgi.language.lexicon import LexiconService
 
@@ -839,6 +858,91 @@ class PropositionMemory:
                         event.utc_timestamp.isoformat(),
                     ),
                 )
+
+    async def _observe_rules(self, event: Event, text: str) -> None:
+        """(``DEBILGI_THOUGHT_RULES``) What a person said read against what this server's people
+        had said before: a vote for each rule it shows (``induce_rules``), kept beside the other
+        meanings of the event. A rule holds no name, so nothing anyone told goes anywhere."""
+        from debilgi.config import thought_rules_enabled
+
+        if (not thought_rules_enabled() or source_kind(event) == "corpus_form"
+                or event.guild_id is None):
+            return
+        if not _named_inside(_written(event)):
+            return  # a rule is about names, known by their capitals: none here
+        facts = [t for t in read_thoughts(_written(event) or text, perspective="user")
+                 if t.clause_kind == "statement"]
+        if not facts:
+            return
+        rows = await self._database.fetchall(
+            """SELECT thought_json FROM meaning_claims WHERE guild_id = ? AND source_event_id != ?
+               AND source_time < ? AND source_kind != 'corpus_form' AND polarity = 1
+               ORDER BY source_time DESC LIMIT 512""",
+            (event.guild_id, event.event_id, event.utc_timestamp.isoformat()),
+        )
+        records = tuple(thought_from_data(json.loads(r["thought_json"])) for r in rows)
+        found = []
+        for fact in facts:
+            for rule, names in induce_rules(fact, records):
+                data = {"text": text.strip(), "polarity": -1 if fact.negated else 1,
+                        "premises": [identity_graph(p) for p in rule.premises],
+                        "conclusion": identity_graph(rule.conclusion),
+                        "names": [asdict(n) for n in names]}
+                key = hashlib.sha256(f"{event.event_id}|{rule.key!r}".encode()).hexdigest()
+                found.append((key, event.event_id, event.guild_id, event.channel_id,
+                              event.actor_id, "induced", json.dumps(data, ensure_ascii=False),
+                              event.utc_timestamp.isoformat()))
+        if found:
+            async with self._database.transaction() as connection:
+                await connection.executemany(
+                    "INSERT OR IGNORE INTO language_meaning_records VALUES (?,?,?,?,?,?,?,?)",
+                    found)
+
+    async def server_rules(self, event: Event) -> tuple[LearnedRule, ...]:
+        """(``DEBILGI_THOUGHT_RULES``) The rules this server's people showed, by their votes
+        (``learned_rules``); another server's are never read."""
+        from debilgi.config import thought_rules_enabled
+
+        if not thought_rules_enabled() or event.guild_id is None:
+            return ()
+        rows = await self._database.fetchall(
+            """SELECT m.speaker_id, m.source_event_id, m.observed_at, m.record_json, e.source
+               FROM language_meaning_records m JOIN events e ON e.event_id = m.source_event_id
+               WHERE m.guild_id = ? AND m.kind = 'induced' AND m.observed_at < ?
+               ORDER BY m.observed_at DESC LIMIT 2048""",
+            (event.guild_id, event.utc_timestamp.isoformat()),
+        )
+        votes = []
+        for row in rows:
+            data = json.loads(row["record_json"])
+            rule = LearnedRule(tuple(thought_from_data(p) for p in data["premises"]),
+                               thought_from_data(data["conclusion"]))
+            names = tuple(ConceptLexeme(**{**n, "features": tuple(map(tuple, n["features"]))})
+                          for n in data["names"])
+            votes.append({"rule": rule, "names": names, "actor_id": row["speaker_id"],
+                          "observed_at": row["observed_at"], "polarity": data["polarity"],
+                          "source_event_id": row["source_event_id"],
+                          "source": row["source"] or ""})
+        return learned_rules(votes)
+
+    async def server_hedges(self, event: Event) -> tuple[tuple[str, int], ...]:
+        """(``DEBILGI_THOUGHT_RULES``) The words people of this server open a line with when
+        they are not sure, and how often (``hedge_words``)."""
+        from debilgi.config import thought_rules_enabled
+
+        if not thought_rules_enabled() or event.guild_id is None:
+            return ()
+        patterns = [f"{w[:1].upper()}{w[1:]},%" for w in sorted(_EPISTEMIC)] + [
+            f"{w},%" for w in sorted(_EPISTEMIC)]
+        rows = await self._database.fetchall(
+            "SELECT d.content FROM language_discourse_turns d JOIN events e "
+            "ON e.event_id = d.source_id WHERE d.guild_id = ? AND d.observed_at < ? "
+            "AND COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0) = 0 AND ("
+            + " OR ".join("d.content LIKE ?" for _ in patterns) + ") "
+            "ORDER BY d.observed_at DESC LIMIT 512",
+            (event.guild_id, event.utc_timestamp.isoformat(), *patterns),
+        )
+        return hedge_words(r["content"] or "" for r in rows)
 
     async def _observe_meanings(self, event: Event, text: str) -> None:
         records = extract_meanings(text, event.event_id, structure=event.meaning)
@@ -916,6 +1020,18 @@ class PropositionMemory:
         thoughts = []
         structure = event.meaning
         thought = fact_thought(structure)
+        from debilgi.config import thought_answer_enabled
+
+        if (not structure.corrections and thought_answer_enabled()
+                and (thought is None or thought.predicate_class == "copular")
+                and _named_inside(_written(event))):
+            # (answer on records) «Оля — подруга Иры»: who someone is to whom is read by the
+            # thought reader, which keeps whose they are, so that it can be a step of an answer;
+            # read as written, since names are known by their capitals
+            read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
+                    if t.clause_kind == "statement" and t.predicate_class == "copular"]
+            if len(read) == 1:
+                thought = read[0]
         if thought:
             thoughts.append(thought)
         elif not structure.corrections:
@@ -1948,7 +2064,8 @@ class PropositionMemory:
             """SELECT m.record_json FROM language_meaning_records m
                JOIN events e ON e.event_id = m.source_event_id
                WHERE m.guild_id = ? AND m.channel_id = ? AND m.speaker_id = ?
-                 AND m.source_event_id != ? AND m.observed_at < ? AND m.kind != 'fact'
+                 AND m.source_event_id != ? AND m.observed_at < ?
+                 AND m.kind NOT IN ('fact', 'induced')
                  AND e.source NOT LIKE '%corpus%' AND e.source NOT LIKE 'seed:%'
                ORDER BY m.observed_at DESC, m.meaning_id LIMIT 256""",
             (

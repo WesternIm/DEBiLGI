@@ -93,6 +93,17 @@ def thought_inference_enabled() -> bool:
         "DEBILGI_THOUGHT_INFERENCE", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_answer_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ANSWER=1`` (with ``DEBILGI_THOUGHT_INFERENCE``): the live reply answers a
+    question about someone else on what the asker told in this channel, in up to four records
+    («Петя — брат Оли», «Петя живёт в Туле» → «Где живёт брат Оли?»), and, with
+    ``DEBILGI_THOUGHT_RULES``, on the rules people of this server confirmed, or says a guess with
+    a word people here use for not being sure. Nothing anyone else told is used. Off by default.
+    Read per call."""
+    return thought_inference_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_ANSWER", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_rules_enabled() -> bool:
     """``DEBILGI_THOUGHT_RULES=1`` (with ``DEBILGI_THOUGHT_INFERENCE``): rules learned from what
     people said take part in answering on records. A rule is the shape of a few records with

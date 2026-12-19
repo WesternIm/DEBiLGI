@@ -931,6 +931,10 @@ class ResponseArbitrator:
             for issue in surface.hard_issues
             if not (
                 (researched_fact_surface and issue == "unexpected_valency_role")
+                # (answer on records) «брат подруги Иры»: whose someone is, which the older
+                # reader takes for an object; the thought reader read the answer back as planned
+                or (candidate.metadata.get("thought_read_back") is True
+                    and issue == "unexpected_valency_role")
                 or (
                     candidate.metadata.get("allow_rough_surface") is True
                     and candidate.metadata.get("locally_composed") is True

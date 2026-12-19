@@ -60,6 +60,11 @@ class ReplyContext:
     dialogue_reports: tuple[BoundDialogueReport, ...] = ()
     meaning_records: tuple[MeaningRecord, ...] = ()
     meaning_goals: tuple[MeaningGoal, ...] = ()
+    # (DEBILGI_THOUGHT_RULES) rules this server's people showed, and their words for not sure
+    learned_rules: tuple = ()
+    hedges: tuple[tuple[str, int], ...] = ()
+    # (answer on records) the turn as written, its capitals kept: names are read by them
+    written_prompt: str = ""
     source_event_id: str = ""
     affect_features: tuple[tuple[str, float], ...] = ()
     dialogue_situation: DialogueSituation | None = None

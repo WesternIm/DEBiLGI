@@ -1333,6 +1333,17 @@ class SafeMentionReplyService:
                 dialogue_reports=dialogue_reports,
                 meaning_records=meanings,
             )
+            from debilgi.config import thought_answer_enabled
+
+            if thought_answer_enabled():
+                # (answer on records) the rules of this server and its words for not sure
+                context = replace(
+                    context,
+                    learned_rules=await self._proposition_memory.server_rules(event),
+                    hedges=await self._proposition_memory.server_hedges(event),
+                    written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
+                        str(event.payload.get("content") or ""), event.payload)).strip(),
+                )
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)
         planning = plan_from_evidence(
@@ -2060,6 +2071,10 @@ class SafeMentionReplyService:
                                 else None,
                                 # A question about the unknown topic: never a claim of anyone.
                                 "curiosity_licensed": proposal.operation == "curiosity",
+                                # (answer on records) the reader that made the answer reads the
+                                # surface back as the very thought planned
+                                "thought_read_back": proposal.operation == "infer_on_records"
+                                and _reads_back(text, message.claim),
                                 "repair_licensed": proposal.operation == "repair",
                                 "report_licensed": proposal.operation == "acknowledge_report",
                                 "curiosity_target": proposal.premises[0].text
@@ -2783,6 +2798,14 @@ class SafeMentionReplyService:
         rendered = render_message_content(content, event.payload)
         cleaned = _WHITESPACE_RE.sub(" ", rendered).strip()
         return DEFAULT_ADDRESSING.analyze(cleaned).content_text[: self._context_character_limit]
+
+
+def _reads_back(text: str, claim) -> bool:
+    """The surface read by the thought reader is the planned thought, not another one."""
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
+    read = [t for t in read_thoughts(text, perspective="agent") if t.clause_kind == "statement"]
+    return len(read) == 1 and proposition_key(read[0]) == proposition_key(claim)
 
 
 def _one_line(value: str, limit: int = 600) -> str:

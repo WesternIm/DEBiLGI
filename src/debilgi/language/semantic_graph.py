@@ -1274,7 +1274,9 @@ def moves_on_records(
     def made(answer: ClauseThought, used: tuple[ClauseThought, ...],
              *marks: str) -> ClauseThought:
         return replace(answer, evidence=(*question.evidence, *marks, *(
-            f"answer_on:{proposition_key(f)!r}" for f in used)),
+            f"answer_on:{proposition_key(f)!r}" for f in used), *(
+            e for f in used if any(m.startswith("rule:") for m in f.evidence)
+            for e in f.evidence if e.startswith("answer_on:"))),
             confidence=round(min(f.confidence for f in used) * 0.9, 3))
 
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
