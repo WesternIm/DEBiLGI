@@ -512,6 +512,43 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    from debilgi.config import thought_fragments_enabled
+
+    thoughts = _read_thoughts(text, perspective=perspective, heard=heard, before=before)
+    if thoughts and thought_fragments_enabled():
+        line = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(
+            text)
+        thoughts = tuple(t for t in thoughts if not (_implied_past(t, line) and _past_subject_said(
+            dict(t.predicate.features).get("gender"), line.tokens)))
+    if thoughts and heard and thought_fragments_enabled():
+        # (fragments) a past verb without a subject is the speaker's own, unless the turn just
+        # heard spoke of someone else it can be about («Сын приехал?» — «Не приезжал»)
+        others = [d.argument.head for t in heard for d in t.dependencies if d.role == "subject"
+                  and d.argument.head.lemma not in _PEOPLE_IN_TALK
+                  and d.argument.head.part_of_speech in {"noun", "pronoun"}]
+        thoughts = tuple(t for t in thoughts if not (_implied_past(t, text) and any(
+            dict(o.features).get("gender") in {None, dict(t.predicate.features).get("gender")}
+            for o in others)))
+    return thoughts
+
+
+_PEOPLE_IN_TALK = frozenset({"я", "ты", "мы", "вы"})
+
+
+def _implied_past(thought: ClauseThought, text) -> bool:
+    """The subject of the thought was taken from its past verb, not said."""
+    subject = _subject_lemma(thought)
+    if subject not in {"я", "ты"} or dict(thought.predicate.features).get("tense") != "past":
+        return False
+    structure = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(
+        text)
+    return not any(t.lemma in _PEOPLE_IN_TALK for t in structure.tokens)
+
+
+def _read_thoughts(
+    text: str | StructuredUtterance, *, perspective: str = "user",
+    heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
+) -> tuple[ClauseThought, ...]:
     from debilgi.config import thought_language_enabled, thought_rules_enabled
 
     if not thought_language_enabled():
@@ -679,6 +716,34 @@ def _returns(text: str) -> bool:
     return bool(words) and words <= _RECIPROCAL_WORDS and bool(_ADDRESSEE_WORDS & words)
 
 
+def _past_own(verb) -> bool:
+    """(fragments) A singular past verb of a person, masculine or feminine, that a speaker
+    leaves without a subject: it says what the speaker (or, asked, the hearer) did."""
+    from debilgi.config import thought_fragments_enabled
+
+    features = dict(verb.grammatical_features)
+    return (thought_fragments_enabled() and verb.part_of_speech == "verb"
+            and features.get("tense") == "past" and features.get("number") == "singular"
+            and features.get("gender") in {"masculine", "feminine"})
+
+
+def _past_subject_said(gender, tokens) -> bool:
+    """(fragments) A noun of the line can be the subject of the past verb: it can stand in the
+    nominative in the verb's gender and number («у меня рабочий день кончился», «там лоля ещё и
+    пезду палила», where the parser splits the line at «и»), so the verb is not left to the
+    speaker."""
+    for token in tokens:
+        if token.part_of_speech in {"verb", "pronoun", "preposition"}:
+            continue
+        for reading in DEFAULT_MORPHOLOGY.parse_word(token.surface):
+            features = reading.features()
+            if ("NOUN" in reading.grammemes and features.get("case") == "nominative"
+                    and features.get("number") == "singular"
+                    and features.get("gender") in {gender, None}):
+                return True
+    return False
+
+
 def _about(thought: ClauseThought, people: set[str]) -> bool:
     """The thought is about one of ``people``: one of them fills a role («я студент», «у меня
     есть кот»)."""
@@ -712,6 +777,11 @@ def _elliptic(
         return None
     asked = next((t for t in reversed(heard) if t.clause_kind == "question"
                   and _subject_lemma(t) in speaker), None)
+    from debilgi.config import thought_fragments_enabled
+
+    fragments = thought_fragments_enabled()
+    if fragments and (polar := _polar_answer(piece, heard)) is not None:
+        return polar
     if set(words) <= _RECIPROCAL_WORDS and _ADDRESSEE_WORDS & set(words):
         mine = [t for t in own if t.clause_kind != "question" and _about(t, speaker)]
         if mine and (asked is None or asked.predicate.lemma != mine[-1].predicate.lemma):
@@ -721,6 +791,10 @@ def _elliptic(
             return replace(turned_thought(asked),
                            evidence=(*asked.evidence, "ellipsis:return_question"))
         return None
+    if fragments and (asked is None or asked.focus_role is None):
+        # (fragments) a bare answer answers the question just heard, whoever it is about
+        # («Как зовут собаку?» — «Рекс»): the last thought heard, if it asks a word
+        asked = heard[-1] if heard and heard[-1].clause_kind == "question" else None
     if asked is None or asked.focus_role is None:
         return None
     target = next(d.argument for d in asked.dependencies if d.role == asked.focus_role)
@@ -733,6 +807,12 @@ def _elliptic(
             t.part_of_speech not in {"noun", "adjective", "preposition"} for t in content):
         return None
     noun = nouns[0]
+    if fragments:
+        from debilgi.language.pragmatics import analyze_pragmatics
+
+        if _mostly_interjection(_lexeme(noun, perspective, True)) or any(
+                cue.surface == noun.surface.casefold() for cue in analyze_pragmatics(piece).cues):
+            return None  # «Привет» after a question greets; it answers nothing
     preposition = prepositions[0].lemma if prepositions else None
     if preposition is not None and preposition != target.preposition and not (
             target.preposition is None and target.grammatical_case is None):
@@ -753,6 +833,31 @@ def _elliptic(
         dependencies=tuple(replace(d, argument=answer) if d.role == asked.focus_role else d
                            for d in asked.dependencies),
         evidence=(*asked.evidence, "ellipsis:answer"))
+
+
+def _polar_answer(piece: str, heard: tuple[ClauseThought, ...]) -> ClauseThought | None:
+    """(fragments) A bare «да» or «нет» answers the yes/no question just heard: it is that
+    thought said, or said with «не». «Не приезжал?» — «Нет» keeps the «не»; «Не приезжал?» —
+    «Да» can mean either, so it is not read. Only the last thought heard is answered, and only
+    when nothing but the yes or the no (and words that carry no content) is said."""
+    from debilgi.language.request_focus import polarity_of
+
+    if not heard or heard[-1].clause_kind != "question" or heard[-1].focus_role is not None:
+        return None
+    structure = analyze_structured_utterance(piece)
+    content = [t for t in structure.tokens if t.surface[:1].isalnum()]
+    polar = [polarity_of(t.lemma) for t in content if polarity_of(t.lemma) is not None]
+    rest = [t for t in content if polarity_of(t.lemma) is None]
+    if len(polar) != 1 or any(
+            t.part_of_speech not in {"particle", "conjunction", "interjection"}
+            or t.lemma == "не" for t in rest):
+        return None
+    asked = heard[-1]
+    if asked.negated and polar[0]:
+        return None
+    return replace(asked, clause_kind="statement", focus_role=None,
+                   negated=asked.negated or not polar[0],
+                   evidence=(*asked.evidence, "ellipsis:polar"))
 
 
 def turned_thought(thought: ClauseThought) -> ClauseThought:
@@ -2427,10 +2532,16 @@ def parse_proposition(
             return None
     elif fallback_subject:
         subject = fallback_subject
-    elif person_source and dict(person_source.grammatical_features).get("person") in {
+    elif person_source and (dict(person_source.grammatical_features).get("person") in {
         "first", "second"
-    }:
+    } or (language and _past_own(person_source) and not _past_subject_said(
+            dict(person_source.grammatical_features).get("gender"), tokens))):
         features = dict(person_source.grammatical_features)
+        if "person" not in features:
+            # (fragments) a past verb carries no person: without a subject it is the speaker's
+            # own («в двух местах сломала ногу»), and in a question the hearer's («видел?»)
+            asking = "?" in text
+            features["person"] = "second" if asking else "first"
         personal = deictic_person(features.get("person"), features.get("number"))
         if not personal:
             return None
@@ -2616,6 +2727,12 @@ def parse_proposition(
         used.add(prop.index)
     asked_manner = (language and allow_question and c.question_target_index is not None
                     and tokens[c.question_target_index].lemma == "как")
+    if language and allow_question and c.question_target_index is not None and not asked_manner:
+        from debilgi.config import thought_fragments_enabled
+
+        # (fragments) «Ты откуда?», «Вы где?»: the zero copula asks where the person is
+        asked_manner = thought_fragments_enabled() and _ASKED_ADVERB_ROLE.get(
+            tokens[c.question_target_index].lemma) == "location"
     if predicate_class == "copular" and not properties and "predicate_complement" not in positions \
             and not asked_manner:  # (language) «Как дела?» asks how the subject is
         from debilgi.config import thought_wide_enabled

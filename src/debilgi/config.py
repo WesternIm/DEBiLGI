@@ -104,6 +104,16 @@ def thought_answer_enabled() -> bool:
         "DEBILGI_THOUGHT_ANSWER", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_fragments_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FRAGMENTS=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes
+    the pieces people leave unsaid from the conversation and the verb: a bare «да»/«нет» answers
+    the yes/no question just heard, a bare noun phrase answers any question just heard, and a
+    past verb without a subject («в двух местах сломала ногу») is the speaker's own. Off: the
+    reader reads exactly as before. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_FRAGMENTS", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_wide_enabled() -> bool:
     """``DEBILGI_THOUGHT_WIDE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes more of
     what people actually write as thoughts: a zero copula before a place («я из России», «у

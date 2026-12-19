@@ -829,6 +829,14 @@ def _analyze_clause(
             # Only in a line with no verb at all: in a line with one, a verbless part is a piece
             # of a longer clause, not a thought of its own
             implicit_predicate = "быть"
+        elif question_target is not None and _fragments() and not any(
+                card.part_of_speech in {"verb", "participle", "gerund"} for card in cards) and (
+                cards[subject_index].part_of_speech == "pronoun"
+                and cards[subject_index].lemma in {"я", "ты", "вы", "мы", "он", "она", "они"}
+                and cards[question_target].part_of_speech == "adverb"):
+            # (fragments) the zero copula of a question about a person: ``ты откуда?``,
+            # ``вы где?`` ask what ``ты откуда будешь?`` asks
+            implicit_predicate = "быть"
 
     direct_object: tuple[int, ...] = ()
     indirect_object: tuple[int, ...] = ()
@@ -2026,6 +2034,12 @@ def _possessed_by_pp(cards, complements) -> bool:
     """(wide) One of the complements is «у» + owner: «у меня кот»."""
     return any(cards[c.preposition_index].lemma == "у" for c in complements
                if getattr(c, "preposition_index", None) is not None)
+
+
+def _fragments() -> bool:
+    from debilgi.config import thought_fragments_enabled
+
+    return thought_fragments_enabled()
 
 
 def _wide() -> bool:
