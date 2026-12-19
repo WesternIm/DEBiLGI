@@ -89,3 +89,12 @@ def test_a_bare_question_after_a_guess_reads_as_not_understood(monkeypatch):
     assert _asks_back_bare(said("чё?"), islands=True)
     assert not _asks_back_bare(said("гриппом, весь день лежал"), islands=True)
     assert not _asks_back_bare(said("чё?"))  # the dispute reading keeps its own flag
+
+
+def test_words_people_put_into_sentences():
+    from debilgi.language.dialogue_learning import WordIslands
+
+    islands = WordIslands.heard(("я люблю собак", "у меня болят ноги", "ладно сорян", "норм"))
+    assert {"собак", "ноги"} <= islands.words
+    # said alone, a word is not something people put into a sentence
+    assert not {"сорян", "норм"} & islands.words

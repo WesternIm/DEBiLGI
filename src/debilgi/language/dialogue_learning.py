@@ -5586,7 +5586,7 @@ def own_turn_plan(context, decision):
     ), "почему" if goal.question_word == "почему" else None)
 
 
-def verb_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
+def verb_slots(text: str, words: bool | str = False) -> tuple[tuple, ...]:
     """(``DEBILGI_THOUGHT_ISLANDS``) The slots each verb of the line fills or asks, as the reader
     links them to it: (verb, preposition, case, animate) for each object, complement or asked
     word («живу в Москве»: жить, в, prepositional, False; «кем работаешь?»: работать, —,
@@ -5615,7 +5615,7 @@ def verb_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
                 tokens) else None
             if slot is not None:
                 found.append((tokens[clause.predicate_index].lemma, *slot,
-                              *((tokens[index].lemma,) if words else ())))
+                              *((_word_of(tokens[index], words),) if words else ())))
         parts = [(c.preposition_index, i) for c in clause.complements for i in c.object_indices]
         parts += [(None, i) for i in (*clause.direct_object_indices,
                                       *clause.indirect_object_indices,
@@ -5626,7 +5626,7 @@ def verb_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
                     "noun", "pronoun", "adjective"}:
                 # «где живёшь?», «куда болел?»: an asked word without a case is its own slot
                 found.append((verb, None, "asked", tokens[index].lemma,
-                              *((tokens[index].lemma,) if words else ())))
+                              *((_word_of(tokens[index], words),) if words else ())))
             before = index - 1 if index and tokens[index - 1].part_of_speech == (
                 "preposition") else None
             parts.append((before, index))
@@ -5647,8 +5647,12 @@ def verb_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
                     before = left
             slot = _slot_of(tokens[index], tokens[before].lemma if before is not None else None)
             if slot is not None:
-                found.append((verb, *slot, *((tokens[index].lemma,) if words else ())))
+                found.append((verb, *slot, *((_word_of(tokens[index], words),) if words else ())))
     return tuple(found)
+
+
+def _word_of(token, words) -> str:
+    return token.surface.casefold() if words == "surface" else token.lemma
 
 
 def _slot_of(token, preposition) -> tuple | None:
@@ -5693,7 +5697,7 @@ def _subject_slot(token, verb) -> tuple | None:
     return (None, f"nominative {number}" if number else "nominative", animate)
 
 
-def heard_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
+def heard_slots(text: str, words: bool | str = False) -> tuple[tuple, ...]:
     """The slots a line of people attests: ``verb_slots`` without the words that do not agree
     with their verb, since those are not who does it."""
     return tuple(k for k in verb_slots(text, words) if k[2] != "nominative unagreed")
@@ -5721,11 +5725,14 @@ class WordIslands:
 
     fillers: dict
     likeness: dict
+    words: frozenset = frozenset()
 
     @classmethod
     def heard(cls, texts) -> WordIslands:
         fillers: dict = {}
+        said: set = set()
         for number, text in enumerate(texts):
+            said.update(k[-1] for k in heard_slots(text, "surface") if k[2] != "asked")
             for *slot, word in heard_slots(text, True):
                 if _proper_name(word):
                     continue
@@ -5744,7 +5751,7 @@ class WordIslands:
             norm = math.sqrt(sum(x * x for x in vector.values()))
             if norm:
                 likeness[verb] = {w: x / norm for w, x in vector.items()}
-        return cls({k: len(v) for k, v in fillers.items()}, likeness)
+        return cls({k: len(v) for k, v in fillers.items()}, likeness, frozenset(said))
 
     def __contains__(self, slot) -> bool:
         return slot in self.fillers
@@ -5938,6 +5945,23 @@ def reverse_reaction_check(plan, parts, prompt: str, text: str,
         island_guess = any(slot not in own and slot not in islands for slot in used)
         if not island_strength:
             issues.append("unattested_word_slot")
+        if isinstance(islands, WordIslands) and islands.words:
+            # a word of the person put into a learned piece as a noun must be a word people here
+            # put into a sentence: «сорян», «норм» said alone are not things to ask about
+            taken = [t for slot in core.slots
+                     if slot["binding"] == "prompt" and slot["part"] in {"noun", "adjective"}
+                     and slot.get("source_role") != "unfamiliar_word"
+                     for t in reaction_slot_tokens(source, slot)
+                     if t.part_of_speech == "noun"]
+            # the person's own line counts too, where they put the word into their sentence
+            said = islands.words | {k[-1] for k in heard_slots(prompt, "surface")
+                                    if k[2] != "asked"}
+            # an echo («Лошара?») only gives the word back: it builds nothing around it
+            builds = any(slot["binding"] != "prompt" and slot["part"] in {
+                "noun", "pronoun", "adjective", "verb", "adverb", "numeral"}
+                for slot in core.slots)
+            if builds and taken and not any(t.surface.casefold() in said for t in taken):
+                issues.append("unheard_word")
     result = {"passed": not issues, "target": target, "observed": sorted(meanings),
               "question": question, "issues": sorted(set(issues)),
               "features": sorted(turn_features(text))}
