@@ -193,6 +193,20 @@ def test_a_name_with_its_own_cases_comes_first(inference):
     assert [m.lemma for m in subject.postmodifiers] == ["аня"]
 
 
+@pytest.mark.parametrize("line", ["Ксюша — дочь Вадима.", "Ксюша — не дочь Вадима."])
+def test_a_name_that_is_also_anothers_genitive_is_whose_after_a_noun(inference, line):
+    complement = next(d.argument for d in read(line).dependencies
+                      if d.role == "predicate_complement")
+    assert complement.head.lemma == "дочь"
+    assert [m.lemma for m in complement.postmodifiers] == ["вадим"]
+
+
+def test_a_name_said_beside_what_he_is_stays_himself(inference):
+    thought = read("У Оли есть брат Вадим.")
+    assert {(d.role, d.argument.head.lemma) for d in thought.dependencies} == {
+        ("subject", "вадим"), ("predicate_complement", "брат")}
+
+
 def test_four_records_make_one_answer(inference):
     kind, answer = answer_on_records(
         read("Где живёт брат подруги сестры Иры?"),
