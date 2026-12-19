@@ -479,6 +479,28 @@ def response_behavior(decision):
     return {k: v for k, v in data.items() if k != "selection_context"}
 
 
+def choice_drives(traits, affect, relation, standing=None) -> dict[str, float]:
+    """What the agent leans towards now, from its character, its feelings and this person."""
+    valence = 0.72 * affect.get("emotion_valence", 0) + 0.28 * affect.get("mood_valence", 0)
+    # Irritation (flag only) reads like a negative valence towards this person, with the
+    # same coefficients as valence itself; it also makes a retort worth something.
+    irritation = affect.get("irritation", 0.0)
+    valence -= irritation
+    if standing is not None:
+        # P (4.42): the warmth of this person's reactions to the agent's actions colours the
+        # valence the same way irritation does; irritation over T_S counts when it outlasts
+        # the minute's
+        valence += standing["warmth"] - max(0.0, standing["irritation"] - irritation)
+    return {
+        "curiosity": traits["curiosity"] - 0.5 + affect.get("state_interest", 0) * 0.3,
+        "affiliation": traits.get("warmth", traits["sociability"]) - 0.5 + valence * 0.5,
+        "caution": traits["suspicion"] - 0.5 - valence * 0.5
+                   - (relation.get("trust", 0.5) - 0.5) * 0.2,
+        "playfulness": traits.get("playfulness", traits["chaos"]) - 0.5 - 0.5 * irritation,
+        **({"defense": irritation} if irritation else {}),
+    }
+
+
 class MeaningIntentRepository:
     def __init__(
         self,
@@ -897,25 +919,8 @@ class MeaningIntentRepository:
             (event.guild_id, event.channel_id, event.actor_id, event.utc_timestamp.isoformat()))
         traits = {**DEBILGI_GENOME.traits(), **review.get("personality", {})}
         affect = {**review.get("affect", {}), **state}
-        valence = 0.72 * affect.get("emotion_valence", 0) + 0.28 * affect.get("mood_valence", 0)
-        # Irritation (flag only) reads like a negative valence towards this person, with the
-        # same coefficients as valence itself; it also makes a retort worth something.
         irritation = affect.get("irritation", 0.0)
-        valence -= irritation
-        if standing is not None:
-            # P (4.42): the warmth of this person's reactions to the agent's actions colours the
-            # valence the same way irritation does; irritation over T_S counts when it outlasts
-            # the minute's
-            valence += standing["warmth"] - max(0.0, standing["irritation"] - irritation)
-        relation = review.get("relation", {})
-        drives = {
-            "curiosity": traits["curiosity"] - 0.5 + affect.get("state_interest", 0) * 0.3,
-            "affiliation": traits.get("warmth", traits["sociability"]) - 0.5 + valence * 0.5,
-            "caution": traits["suspicion"] - 0.5 - valence * 0.5
-                       - (relation.get("trust", 0.5) - 0.5) * 0.2,
-            "playfulness": traits.get("playfulness", traits["chaos"]) - 0.5 - 0.5 * irritation,
-            **({"defense": irritation} if irritation else {}),
-        }
+        drives = choice_drives(traits, affect, review.get("relation", {}), standing)
         features = []
         for i, proposal in enumerate(proposals):
             plan, option = proposal.plan, alternatives[i]

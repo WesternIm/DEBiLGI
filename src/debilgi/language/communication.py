@@ -1078,7 +1078,7 @@ class ResponseComposer:
         blocked = request.source_answers | frozenset(
             normalized_response(t) for t in request.recent_texts
         )
-        accepted, seen = [], set()
+        accepted, seen, guesses = [], set(), []
         for parts in combinations:
             core = next(f for f in parts if f.component == "core")
             suffix = next((f for f in parts if f.component == "suffix"), None)
@@ -1112,6 +1112,33 @@ class ResponseComposer:
                     {"text": surface.text, "issues": reverse_check["issues"]}
                 )
                 continue
+            if reverse_check.get("island_guess"):
+                # (``DEBILGI_THOUGHT_ISLANDS``) whether to say a borrowed form is the agent's own
+                # call in the moment, by the same drives its choice of meaning was weighed with:
+                # a guess is new (curiosity) and not safe (caution); trust and mood are in both
+                drives = (plan.review.get("choice") or {}).get("drives") or {}
+                if not drives and plan.review.get("personality"):
+                    # the reply is worded before the meaning is chosen: the same drives, read
+                    # from the same character, feelings and person the choice will weigh
+                    from debilgi.experience.meaning_intents import choice_drives
+                    from debilgi.personality.genome import DEBILGI_GENOME
+
+                    drives = choice_drives(
+                        {**DEBILGI_GENOME.traits(), **plan.review["personality"]},
+                        plan.review.get("affect", {}), plan.review.get("relation", {}))
+                daring = drives.get("curiosity", 0.0) - drives.get("caution", 0.0)
+                if not drives or daring <= 0.0:
+                    record["surface_checks"].append({
+                        "text": surface.text, "issues": ["island_guess_declined"],
+                        "island_strength": reverse_check["island_strength"],
+                        "drives": dict(drives)})
+                    continue
+                guesses.append((reverse_check["island_strength"], surface.text))
+            if reverse_check.get("island_strength", 1.0) < 1.0:
+                # (``DEBILGI_THOUGHT_ISLANDS``) a verb put where people rarely put it, or only
+                # put a like verb, is said with as much confidence as that use has
+                surface = replace(surface, confidence=surface.confidence
+                                  * reverse_check["island_strength"])
             normalized = normalized_response(surface.text)
             atomic_act = (
                 core.meaning in {"return_greeting", "mirror_amusement"}
@@ -1162,6 +1189,11 @@ class ResponseComposer:
             accepted.append(surface)
             if len(accepted) >= request.limit:
                 break
+        if guesses:
+            # (``DEBILGI_THOUGHT_ISLANDS``) daring to guess, it says its best guess, not any
+            best = max(strength for strength, _ in guesses)
+            weaker = {text for strength, text in guesses if strength < best}
+            accepted = [s for s in accepted if s.text not in weaker]
         record["status"] = "expressed" if accepted else "unexpressed"
         return tuple(accepted)
 

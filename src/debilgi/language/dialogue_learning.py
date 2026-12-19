@@ -4780,7 +4780,7 @@ class DialogueStructureLearning:
         return tuple((r["response_text"], r["pattern"], bool(r["question"]))
                      for r in rows if r["response_text"])
 
-    async def word_islands(self, event: Event) -> frozenset[tuple] | None:
+    async def word_islands(self, event: Event) -> WordIslands | None:
         """(``DEBILGI_THOUGHT_ISLANDS``) How people of this server use each verb: the slots,
         by preposition and case, they were heard to fill or ask with it (``verb_slots``), from
         the human lines of the exchanges the agent learned its replies from. None when off."""
@@ -4802,8 +4802,7 @@ class DialogueStructureLearning:
         known = self._islands.get(key)
         if known is None:
             texts = tuple(dict.fromkeys(r["content"] or "" for r in rows))
-            known = await asyncio.to_thread(
-                lambda: frozenset(k for t in texts for k in heard_slots(t)))
+            known = await asyncio.to_thread(lambda: WordIslands.heard(texts))
             self._islands = {key: known}
         return known
 
@@ -5587,7 +5586,7 @@ def own_turn_plan(context, decision):
     ), "почему" if goal.question_word == "почему" else None)
 
 
-def verb_slots(text: str) -> tuple[tuple, ...]:
+def verb_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
     """(``DEBILGI_THOUGHT_ISLANDS``) The slots each verb of the line fills or asks, as the reader
     links them to it: (verb, preposition, case, animate) for each object, complement or asked
     word («живу в Москве»: жить, в, prepositional, False; «кем работаешь?»: работать, —,
@@ -5615,7 +5614,8 @@ def verb_slots(text: str) -> tuple[tuple, ...]:
             slot = _subject_slot(tokens[index], tokens[clause.predicate_index]) if index < len(
                 tokens) else None
             if slot is not None:
-                found.append((tokens[clause.predicate_index].lemma, *slot))
+                found.append((tokens[clause.predicate_index].lemma, *slot,
+                              *((tokens[index].lemma,) if words else ())))
         parts = [(c.preposition_index, i) for c in clause.complements for i in c.object_indices]
         parts += [(None, i) for i in (*clause.direct_object_indices,
                                       *clause.indirect_object_indices,
@@ -5625,7 +5625,8 @@ def verb_slots(text: str) -> tuple[tuple, ...]:
             if index < len(tokens) and tokens[index].part_of_speech not in {
                     "noun", "pronoun", "adjective"}:
                 # «где живёшь?», «куда болел?»: an asked word without a case is its own slot
-                found.append((verb, None, "asked", tokens[index].lemma))
+                found.append((verb, None, "asked", tokens[index].lemma,
+                              *((tokens[index].lemma,) if words else ())))
             before = index - 1 if index and tokens[index - 1].part_of_speech == (
                 "preposition") else None
             parts.append((before, index))
@@ -5646,7 +5647,7 @@ def verb_slots(text: str) -> tuple[tuple, ...]:
                     before = left
             slot = _slot_of(tokens[index], tokens[before].lemma if before is not None else None)
             if slot is not None:
-                found.append((verb, *slot))
+                found.append((verb, *slot, *((tokens[index].lemma,) if words else ())))
     return tuple(found)
 
 
@@ -5692,10 +5693,85 @@ def _subject_slot(token, verb) -> tuple | None:
     return (None, f"nominative {number}" if number else "nominative", animate)
 
 
-def heard_slots(text: str) -> tuple[tuple, ...]:
+def heard_slots(text: str, words: bool = False) -> tuple[tuple, ...]:
     """The slots a line of people attests: ``verb_slots`` without the words that do not agree
     with their verb, since those are not who does it."""
-    return tuple(k for k in verb_slots(text) if k[2] != "nominative unagreed")
+    return tuple(k for k in verb_slots(text, words) if k[2] != "nominative unagreed")
+
+
+_PROPER = frozenset({"Name", "Surn", "Patr", "Orgn", "Trad"})
+
+
+@lru_cache(maxsize=65536)
+def _proper_name(lemma: str) -> bool:
+    found = DEFAULT_MORPHOLOGY.parse_word(lemma)[:1]
+    return bool(found) and bool(_PROPER & set(found[0].grammemes))
+
+
+@dataclass(frozen=True)
+class WordIslands:
+    """(``DEBILGI_THOUGHT_ISLANDS``) How people of a server use each verb, with a strength.
+
+    A slot people filled with many different words is firm, one heard once is weak:
+    ``k / (k + 1)`` for ``k`` different words (for an asked word, different lines). A slot no
+    one used with a verb is borrowed from the verbs people fill with the same words, as a
+    guess no stronger than that likeness times the other verb's own strength; with no such
+    verb it is unheard. Names do not count as different words: their case is a guess.
+    """
+
+    fillers: dict
+    likeness: dict
+
+    @classmethod
+    def heard(cls, texts) -> WordIslands:
+        fillers: dict = {}
+        for number, text in enumerate(texts):
+            for *slot, word in heard_slots(text, True):
+                if _proper_name(word):
+                    continue
+                fillers.setdefault(tuple(slot), set()).add(
+                    (number, word) if slot[2] == "asked" else word)
+        objects: dict = {}
+        for slot, words in fillers.items():
+            if slot[2] != "asked" and not slot[2].startswith("nominative"):
+                for word in words:
+                    objects.setdefault(slot[0], Counter())[word] += 1
+        spread = Counter(w for counts in objects.values() for w in counts)
+        total = max(1, len(objects))
+        likeness = {}
+        for verb, counts in objects.items():
+            vector = {w: c * math.log(total / spread[w]) for w, c in counts.items()}
+            norm = math.sqrt(sum(x * x for x in vector.values()))
+            if norm:
+                likeness[verb] = {w: x / norm for w, x in vector.items()}
+        return cls({k: len(v) for k, v in fillers.items()}, likeness)
+
+    def __contains__(self, slot) -> bool:
+        return slot in self.fillers
+
+    def __iter__(self):
+        return iter(self.fillers)
+
+    def firm(self, slot) -> float:
+        count = self.fillers.get(slot, 0)
+        return count / (count + 1)
+
+    def strength(self, slot) -> float:
+        if slot in self.fillers:
+            return self.firm(slot)
+        mine = self.likeness.get(slot[0])
+        if not mine:
+            return 0.0
+        best = 0.0
+        for other, theirs in self.likeness.items():
+            if other == slot[0]:
+                continue
+            borrowed = (other, *slot[1:])
+            if borrowed not in self.fillers:
+                continue
+            alike = sum(x * theirs.get(w, 0.0) for w, x in mine.items())
+            best = max(best, alike * self.firm(borrowed))
+        return best
 
 
 def unattested_slots(text: str, islands, bound_verbs) -> list[tuple]:
@@ -5713,8 +5789,33 @@ def unattested_slots(text: str, islands, bound_verbs) -> list[tuple]:
                for c in structure.clauses
                if c.question_target_index is not None and c.predicate_index is not None
                and c.question_target_index < len(tokens)}
-    return [slot for slot in verb_slots(text) if slot[0] in bound_verbs and slot not in islands
-            and slot[1:] in shapes]
+    return [slot for slot in verb_slots(text) if slot[0] in bound_verbs
+            and slot[1:] in shapes and not _strength(islands, slot)]
+
+
+def asked_slots(text: str, bound_verbs) -> list[tuple]:
+    """The slots a reply asks with a verb it took from the person (see ``unattested_slots``)."""
+    structure = exchange_analysis(text)[0]
+    tokens = structure.tokens
+    asked = [i for c in structure.clauses
+             if (i := c.question_target_index) is not None and i < len(tokens)]
+    shapes = {_slot_of(tokens[i], tokens[i - 1].lemma if i and tokens[i - 1].part_of_speech
+                       == "preposition" else None) for i in asked}
+    shapes |= {(None, "asked", tokens[i].lemma) for i in asked
+               if tokens[i].part_of_speech not in {"noun", "pronoun", "adjective"}}
+    shapes |= {_subject_slot(tokens[c.question_target_index], tokens[c.predicate_index])
+               for c in structure.clauses
+               if c.question_target_index is not None and c.predicate_index is not None
+               and c.question_target_index < len(tokens)}
+    return [slot for slot in verb_slots(text) if slot[0] in bound_verbs and slot[1:] in shapes]
+
+
+def _strength(islands, slot) -> float:
+    if isinstance(islands, WordIslands):
+        return islands.strength(slot)
+    if isinstance(islands, dict):
+        return float(islands.get(slot, 0.0))
+    return 1.0 if slot in islands else 0.0
 
 
 def form_asked_slots(slots, bound_verbs) -> set[tuple]:
@@ -5827,14 +5928,23 @@ def reverse_reaction_check(plan, parts, prompt: str, text: str,
         bound_verbs = {t.lemma for slot in core.slots
                        if slot["binding"] == "prompt" and slot["part"] == "verb"
                        for t in reaction_slot_tokens(source, slot)}
-        # the person's own line counts too: they have just used the verb so
-        heard = set(islands) | set(heard_slots(prompt))
-        if bound_verbs and (unattested_slots(text, heard, bound_verbs)
-                            or form_asked_slots(core.slots, bound_verbs) - heard):
+        # the person's own line counts fully: they have just used the verb so
+        own = set(heard_slots(prompt))
+        used = {*asked_slots(text, bound_verbs), *form_asked_slots(core.slots, bound_verbs)
+                } if bound_verbs else set()
+        strengths = [1.0 if slot in own else _strength(islands, slot) for slot in used]
+        island_strength = min(strengths, default=1.0)
+        # a slot no one used with this verb, taken from a verb filled with the same words
+        island_guess = any(slot not in own and slot not in islands for slot in used)
+        if not island_strength:
             issues.append("unattested_word_slot")
-    return {"passed": not issues, "target": target, "observed": sorted(meanings),
-            "question": question, "issues": sorted(set(issues)),
-            "features": sorted(turn_features(text))}
+    result = {"passed": not issues, "target": target, "observed": sorted(meanings),
+              "question": question, "issues": sorted(set(issues)),
+              "features": sorted(turn_features(text))}
+    if islands is not None:
+        result["island_strength"] = island_strength if bound_verbs else 1.0
+        result["island_guess"] = bool(bound_verbs) and island_guess
+    return result
 
 
 def observed_reaction_binding(prompt: str, text: str, metadata) -> float:

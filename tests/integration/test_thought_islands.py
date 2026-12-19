@@ -51,3 +51,28 @@ def test_who_does_the_verb():
 def test_words_after_an_infinitive_are_the_infinitive_s():
     assert verb_slots("На кого будешь поступать ?") == (("поступать", "на", "accusative", True),)
     assert ("работать", None, "instrumental", True) in verb_slots("хочу работать врачом")
+
+
+def test_a_slot_is_as_firm_as_the_words_people_put_in_it():
+    from debilgi.language.dialogue_learning import WordIslands
+
+    islands = WordIslands.heard((
+        "Я работаю врачом", "Работаю учителем", "работаю продавцом", "Я живу с мамой"))
+    # three different words make it firmer than one
+    assert islands.strength(("работать", None, "instrumental", True)) == 0.75
+    assert islands.strength(("жить", "с", "instrumental", True)) == 0.5
+    assert islands.strength(("жить", None, "instrumental", True)) == 0.0
+
+
+def test_a_like_verb_lends_its_slot_as_a_weaker_guess():
+    from debilgi.language.dialogue_learning import WordIslands
+
+    islands = WordIslands.heard((
+        "я болел в детстве", "Я переболел в детстве", "переболел корью", "переболел ангиной",
+        "он сидел в кресле"))
+    borrowed = ("болеть", None, "instrumental", False)
+    assert borrowed not in islands  # no one said «болел чем»
+    assert 0.0 < islands.strength(borrowed) < islands.strength(
+        ("переболеть", None, "instrumental", False))
+    # a verb filled with nothing alike lends nothing
+    assert islands.strength(("сидеть", None, "instrumental", False)) == 0.0
