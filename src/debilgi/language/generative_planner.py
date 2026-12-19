@@ -2067,7 +2067,8 @@ def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             if t.clause_kind == "statement" and _of_hearer(t)]
     putting_right = bool(context.structure.corrections)
     for now in said:
-        before = [(r, t) for r, t in held if _says_otherwise(now, t, putting_right)]
+        before = [(r, t) for r, t in held
+                  if _says_otherwise(now, t, putting_right, context.single_places)]
         if not before:
             continue
         record, then = before[0]
@@ -2090,11 +2091,14 @@ def _of_hearer(thought: ClauseThought) -> bool:
                and not d.argument.modifiers for d in thought.dependencies)
 
 
-def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool = False) -> bool:
+def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool = False,
+                    single: frozenset = frozenset()) -> bool:
     """Two words of one person on the same verb, at the same time, that cannot both hold: the
-    same thing said once with «не» and once without, or, when the person says «нет, …», the same
-    place filled by another thing («Нет, я в Бишкеке живу» after «живу в Москве»). Without their
-    «нет» another thing in the same place is just one more («читал книгу», «читал журнал»)."""
+    same thing said once with «не» and once without, or the same place filled by another thing
+    when the person says «нет, …» («Нет, я в Бишкеке живу» after «живу в Москве»), or when the
+    people of the server keep one thing in that place (``single``: verb, role, time, learned by
+    ``places_held_one``). Elsewhere another thing in the same place is just one more («читал
+    книгу», «читал журнал»)."""
     if now.predicate.lemma != then.predicate.lemma:
         return False
     if (dict(now.predicate.features).get("tense", "present")
@@ -2107,7 +2111,10 @@ def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool
         return False
     differ = [r for r in shared if a[r].head.lemma != b[r].head.lemma]
     if differ:
-        return putting_right and now.negated == then.negated and len(differ) == len(shared)
+        if now.negated != then.negated or len(differ) != len(shared):
+            return False
+        tense = dict(now.predicate.features).get("tense", "present")
+        return putting_right or all((now.predicate.lemma, r, tense) in single for r in differ)
     return now.negated != then.negated
 
 

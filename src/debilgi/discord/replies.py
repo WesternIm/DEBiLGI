@@ -1347,6 +1347,13 @@ class SafeMentionReplyService:
                         str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
                 )
+                from debilgi.config import thought_dispute_enabled
+
+                if thought_dispute_enabled():
+                    # (dispute) where people here keep one thing: another thing there, even
+                    # without «нет», says otherwise
+                    context = replace(context, single_places=(
+                        await self._proposition_memory.server_places(event)))
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)
         planning = plan_from_evidence(

@@ -203,6 +203,77 @@ def learned_rules(rows) -> tuple[LearnedRule, ...]:
     return tuple(sorted(rules, key=lambda r: (-r.support, repr(r.key))))
 
 
+def places_held_one(rows) -> frozenset[tuple[str, str, str]]:
+    """(``DEBILGI_THOUGHT_DISPUTE``) The places people of a server keep one thing in.
+
+    A place is a verb, a role and a time («жить», location, present). A row is one claim a
+    person made about themselves (speaker_id, source_event_id, observed_at, source,
+    author_is_bot, thought_json, is_correction, content). Each turn of a person is a vote: for
+    one thing, while they keep naming the same thing there or put a new one with «нет»; against,
+    from the turn they name two things there joined by «и», or another thing without «нет»
+    («люблю собак», later «люблю кошек»). Votes go as for any meaning (``count_meaning_evidence``),
+    and a place holds one thing only when that gate confirms it and nobody voted against."""
+    turns: dict[tuple, dict] = {}
+    for row in rows:
+        thought = json.loads(row["thought_json"])
+        if thought.get("clause_kind") != "statement" or thought.get("negated"):
+            continue
+        deps = thought.get("dependencies") or ()
+        subject = [d for d in deps if d["role"] == "subject"]
+        if not subject or subject[0]["argument"]["head"]["lemma"] != "ты" or (
+                subject[0]["argument"]["modifiers"]):
+            continue
+        tense = dict(map(tuple, thought["predicate"]["features"])).get("tense", "present")
+        for dep in deps:
+            if dep["role"] == "subject":
+                continue
+            place = (thought["predicate"]["lemma"], dep["role"], tense)
+            turn = turns.setdefault((place, row["speaker_id"], row["source_event_id"]), {
+                "row": row, "things": set()})
+            turn["things"].add(dep["argument"]["head"]["lemma"])
+    people: dict[tuple, list] = {}
+    for (place, speaker, _event), turn in turns.items():
+        people.setdefault((place, speaker), []).append(turn)
+    votes: dict[tuple, list[dict]] = {}
+    for (place, _speaker), said in people.items():
+        seen: set = set()
+        several = False
+        for turn in sorted(said, key=lambda t: (str(t["row"]["observed_at"]),
+                                                t["row"]["source_event_id"])):
+            row, things = turn["row"], turn["things"]
+            if len(things) > 1:
+                if not _joined(row["content"] or "", things):
+                    continue  # «в домике в лесу»: one place inside another, not two
+                several = True
+            elif seen and not (things & seen) and not row["is_correction"]:
+                several = True
+            seen |= things
+            votes.setdefault(place, []).append({
+                "actor_id": row["speaker_id"], "observed_at": row["observed_at"],
+                "source_event_id": row["source_event_id"], "source": row["source"] or "",
+                "author_is_bot": row["author_is_bot"], "polarity": -1 if several else 1})
+    held = set()
+    for place, group in votes.items():
+        support = count_meaning_evidence(group)
+        if support.hypothesis_confirmed and not support.contradicts:
+            held.add(place)
+    return frozenset(held)
+
+
+def _joined(text: str, things: set) -> bool:
+    """Two of the things stand joined by «и» in the line, as the reader reads it."""
+    structure = analyze_structured_utterance(text)
+    tokens = structure.tokens
+    for clause in structure.clauses:
+        for coordination in clause.coordinations:
+            if coordination.relation != "additive":
+                continue
+            lemmas = {tokens[i].lemma for i in coordination.member_indices if i < len(tokens)}
+            if len(lemmas & things) >= 2:
+                return True
+    return False
+
+
 def _asks_only(text: str) -> bool:
     """Every clause of the text is a question (the reader decides, with or without «?»)."""
     clauses = analyze_structured_utterance(text).clauses
@@ -1007,6 +1078,26 @@ class PropositionMemory:
                           "source_event_id": row["source_event_id"],
                           "source": row["source"] or ""})
         return learned_rules(votes)
+
+    async def server_places(self, event: Event) -> frozenset[tuple[str, str, str]]:
+        """(``DEBILGI_THOUGHT_DISPUTE``) The places this server's people keep one thing in
+        (``places_held_one``), from what others than the speaker said of themselves; another
+        server's are never read."""
+        from debilgi.config import thought_dispute_enabled
+
+        if not thought_dispute_enabled() or event.guild_id is None:
+            return frozenset()
+        rows = await self._database.fetchall(
+            """SELECT m.speaker_id, m.source_event_id, m.source_time AS observed_at,
+                      m.thought_json, m.is_correction, e.source,
+                      COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0) AS author_is_bot,
+                      json_extract(e.payload_json,'$.content') AS content
+               FROM meaning_claims m JOIN events e ON e.event_id = m.source_event_id
+               WHERE m.guild_id = ? AND m.source_time < ? AND m.speaker_id IS NOT ?
+               ORDER BY m.source_time DESC LIMIT 4096""",
+            (event.guild_id, event.utc_timestamp.isoformat(), event.actor_id),
+        )
+        return places_held_one(rows)
 
     async def server_hedges(self, event: Event) -> tuple[tuple[str, int], ...]:
         """(``DEBILGI_THOUGHT_RULES``) The words people of this server open a line with when

@@ -63,6 +63,8 @@ class ReplyContext:
     # (DEBILGI_THOUGHT_RULES) rules this server's people showed, and their words for not sure
     learned_rules: tuple = ()
     hedges: tuple[tuple[str, int], ...] = ()
+    # (dispute) places this server's people keep one thing in: (verb, role, tense)
+    single_places: frozenset = frozenset()
     # (answer on records) the turn as written, its capitals kept: names are read by them
     written_prompt: str = ""
     # (answer on records) this server's word vectors (Н6), for a rule to reach a word alike
