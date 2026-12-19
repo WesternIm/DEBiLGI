@@ -1336,6 +1336,8 @@ class SafeMentionReplyService:
             from debilgi.config import thought_answer_enabled
 
             if thought_answer_enabled():
+                from debilgi.language import distributional
+
                 # (answer on records) the rules of this server and its words for not sure
                 context = replace(
                     context,
@@ -1343,6 +1345,7 @@ class SafeMentionReplyService:
                     hedges=await self._proposition_memory.server_hedges(event),
                     written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
                         str(event.payload.get("content") or ""), event.payload)).strip(),
+                    word_vectors=distributional.for_guild(event.guild_id),
                 )
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)

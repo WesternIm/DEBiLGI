@@ -217,3 +217,48 @@ def test_a_line_said_as_not_sure_is_read_as_a_guess(rules_on):
 def test_what_people_are_not_sure_of_votes_for_no_rule(rules_on):
     (fact,) = read_thoughts("Наверное, Серёжа — сын Бори.", perspective="other")
     assert induce_rules(fact, facts("Серёжа — брат Веры.", "Вера — дочь Бори.")) == ()
+
+
+def alike_from(*pairs):
+    """Which words count as alike: a stand-in for the word vectors of a server."""
+    near = {frozenset(pair) for pair in pairs}
+    return lambda want, have: frozenset((want, have)) in near
+
+
+def work_rule():
+    rows = []
+    for index, name in enumerate(("Маша", "Нина", "Юля")):
+        fact = read(f"{name} работает в больнице.")
+        for rule, names in induce_rules(fact, facts(f"{name} работает врачом.")):
+            rows.append({"rule": rule, "names": names, "actor_id": f"p{index}",
+                         "observed_at": f"2026-12-0{index + 1}", "source_event_id": f"e{index}",
+                         "source": "test", "polarity": 1})
+    (rule,) = learned_rules(rows)
+    assert rule.confirmed
+    return (rule,)
+
+
+def test_a_rule_tried_on_an_alike_word_only_guesses(rules_on):
+    records = facts("Оля работает хирургом.")
+    question = read("Где работает Оля?")
+    (kind, thought), *_ = respond_on_records((question,), records, rules=work_rule(),
+                                             hedges=(("наверное", 1),),
+                                             alike=alike_from(("врач", "хирург")))
+    assert kind == "guess"
+    assert said(thought) == "Наверное, Оля работает в больнице."
+
+
+def test_a_word_not_alike_takes_no_rule(rules_on):
+    records = facts("Оля работает поваром.")
+    question = read("Где работает Оля?")
+    for alike in (None, alike_from(("врач", "хирург"))):
+        moves = moves_on_records(question, records, rules=work_rule(), alike=alike)
+        assert moves[0][0] not in ("answer", "guess")
+
+
+def test_an_alike_word_never_makes_a_name_of_the_other_gender_a_son(rules_on):
+    rules = learn(SON)
+    records = facts("Аня — сестра Лены.", "Лена — дочь Наташи.", "Аня живёт в Омске.")
+    moves = moves_on_records(read("Где живёт сын Наташи?"), records, rules=rules,
+                             alike=alike_from(("брат", "сестра")))
+    assert moves[0][0] not in ("answer", "guess")

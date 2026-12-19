@@ -2006,7 +2006,15 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if not held:
         return ()
     rules = tuple(context.learned_rules) if thought_rules_enabled() else ()
-    kind, thought = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules)[0]
+    vectors = context.word_vectors
+    from debilgi.language.distributional import SOFT_MATCH
+
+    def alike(word: str, other: str) -> bool:
+        # words people of this server use in the same places (Н6), as close as soft matching
+        return vectors is not None and vectors.cosine(word, other) >= SOFT_MATCH
+
+    kind, thought = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
+                                     alike=alike if vectors is not None else None)[0]
     if kind == "guess":
         thought = hedged(thought, tuple(context.hedges))
         if not any(e.startswith("hedge:") for e in thought.evidence):

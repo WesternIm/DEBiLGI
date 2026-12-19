@@ -65,6 +65,8 @@ class ReplyContext:
     hedges: tuple[tuple[str, int], ...] = ()
     # (answer on records) the turn as written, its capitals kept: names are read by them
     written_prompt: str = ""
+    # (answer on records) this server's word vectors (Н6), for a rule to reach a word alike
+    word_vectors: object = None
     source_event_id: str = ""
     affect_features: tuple[tuple[str, float], ...] = ()
     dialogue_situation: DialogueSituation | None = None

@@ -457,7 +457,7 @@ def make_harder_task(rng: random.Random, kind: str) -> dict:
 
 
 def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
-             full: bool = False, rules: tuple = (), hedges: tuple = ()) -> dict:
+             full: bool = False, rules: tuple = (), hedges: tuple = (), alike=None) -> dict:
     own = [tuple(t for line in task[side] for t in read_thoughts(line, perspective="other"))
            for side in ("a", "b")]
     lines = len(task["a"]) + len(task["b"])
@@ -488,7 +488,7 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
         else:
             moves = respond_on_records(posed, own[speaker], said=tuple(said[speaker]),
                                        hearsay=tuple(hearsay[speaker]), rules=rules,
-                                       hedges=hedges)
+                                       hedges=hedges, alike=alike)
         if not moves:
             quiet += 1
             log.append(f"{'AB'[speaker]}: (молчит)")

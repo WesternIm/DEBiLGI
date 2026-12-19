@@ -1094,7 +1094,7 @@ def induce_rules(
 
 
 def _bind_argument(pattern: ConceptArgument, actual: ConceptArgument,
-                   bound: dict) -> dict | None:
+                   bound: dict, alike=None) -> dict | None:
     if (pattern.preposition != actual.preposition
             or [m.lemma for m in pattern.modifiers] != [m.lemma for m in actual.modifiers]
             or len(pattern.postmodifiers) != len(actual.postmodifiers)):
@@ -1102,8 +1102,16 @@ def _bind_argument(pattern: ConceptArgument, actual: ConceptArgument,
     for want, have in zip((pattern.head, *pattern.postmodifiers),
                           (actual.head, *actual.postmodifiers), strict=True):
         if want.entity_kind != _VARIABLE:
-            if want.lemma != have.lemma:
+            if want.lemma == have.lemma:
+                continue
+            # (rules) a word of the rule met by a word people use alike («хирургом» for
+            # «врачом»): the rule may hold for it, only as a guess, and the word goes along
+            if (alike is None or want.part_of_speech != have.part_of_speech
+                    or want.part_of_speech not in _NOUNS or _name(have)
+                    or not alike(want.lemma, have.lemma)
+                    or bound.get(("alike", want.lemma), have).lemma != have.lemma):
                 return None
+            bound = {**bound, ("alike", want.lemma): have}
             continue
         if not _name(have):
             return None
@@ -1113,7 +1121,8 @@ def _bind_argument(pattern: ConceptArgument, actual: ConceptArgument,
     return bound
 
 
-def _bind(pattern: ClauseThought, actual: ClauseThought, bound: dict) -> dict | None:
+def _bind(pattern: ClauseThought, actual: ClauseThought, bound: dict,
+          alike=None) -> dict | None:
     """The names of ``actual`` in the marks of ``pattern``, or ``None`` if it is not of its
     shape."""
     if (actual.clause_kind == "question" or pattern.predicate.lemma != actual.predicate.lemma
@@ -1126,7 +1135,7 @@ def _bind(pattern: ClauseThought, actual: ClauseThought, bound: dict) -> dict | 
     if {d.role for d in pattern.dependencies} != set(held):
         return None
     for dep in pattern.dependencies:
-        bound = _bind_argument(dep.argument, held[dep.role], bound)
+        bound = _bind_argument(dep.argument, held[dep.role], bound, alike)
         if bound is None:
             return None
     return bound
@@ -1136,7 +1145,14 @@ def _with_names(thought: ClauseThought, bound: dict) -> ClauseThought | None:
     """The rule's thought with its marks named, each name in its place's case."""
     def lexeme(item: ConceptLexeme) -> ConceptLexeme | None:
         if item.entity_kind != _VARIABLE:
-            return item
+            other = bound.get(("alike", item.lemma))
+            if other is None:
+                return item
+            case = dict(item.features).get("case")
+            features = {**dict(other.features), **({"case": case} if case else {})}
+            surface = DEFAULT_MORPHOLOGY.inflect(other.lemma, case=case) if case else None
+            return replace(other, surface=surface or other.surface,
+                           features=tuple(features.items()))
         if item.lemma not in bound:
             return None
         name = bound[item.lemma]
@@ -1194,8 +1210,19 @@ def _guessed(thought: ClauseThought) -> bool:
     return "guess" in thought.evidence
 
 
-def _derived(facts: tuple[ClauseThought, ...],
-             rules: tuple[LearnedRule, ...]) -> tuple[ClauseThought, ...]:
+def _disagrees(thought: ClauseThought) -> bool:
+    """«Лена — сын Наташи»: a named one said to be a living being of the other gender."""
+    roles = {d.role: d.argument.head for d in thought.dependencies}
+    who, what = roles.get("subject"), roles.get("predicate_complement")
+    if thought.predicate_class != "copular" or who is None or what is None or not _name(who):
+        return False
+    one, other = (dict(x.features).get("gender") for x in (who, what))
+    return (dict(what.features).get("animacy") == "animate" and one in {"masculine", "feminine"}
+            and other in {"masculine", "feminine"} and one != other)
+
+
+def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
+             alike=None) -> tuple[ClauseThought, ...]:
     """What the rules give on the records (two rounds), never what a record says or denies.
     A thought made on a rule not confirmed, or on a guess, is marked a guess."""
     known = {proposition_key(f) for f in facts}
@@ -1209,10 +1236,10 @@ def _derived(facts: tuple[ClauseThought, ...],
             for premise in rule.premises:
                 matches = [(bound, (*used, f)) for b, used in matches for f in pool
                            if f not in used
-                           and (bound := _bind(premise, f, b)) is not None][:64]
+                           and (bound := _bind(premise, f, b, alike)) is not None][:64]
             for bound, used in matches:
                 thought = _with_names(rule.conclusion, bound)
-                if thought is None:
+                if thought is None or _disagrees(thought):
                     continue
                 key = proposition_key(thought)
                 if key in known or proposition_key(
@@ -1220,9 +1247,12 @@ def _derived(facts: tuple[ClauseThought, ...],
                     continue
                 known.add(key)
                 # a name of a gender the rule was never seen with: it may not hold for it
-                unseen = any(genders.get(mark) and dict(name.features).get("gender") not in (
-                    None, *genders[mark]) for mark, name in bound.items())
-                guessed = not rule.confirmed or unseen or any(_guessed(f) for f in used)
+                unseen = any(isinstance(mark, str) and genders.get(mark) and dict(
+                    name.features).get("gender") not in (None, *genders[mark])
+                    for mark, name in bound.items())
+                taken = any(isinstance(mark, tuple) for mark in bound)  # a word alike
+                guessed = (not rule.confirmed or unseen or taken
+                           or any(_guessed(f) for f in used))
                 mark = hashlib.sha256(repr(rule.key).encode()).hexdigest()[:12]
                 new.append(replace(
                     thought, clause_kind="statement", focus_role=None,
@@ -1244,7 +1274,7 @@ _INFERENCE_DEPTH = 4
 
 def moves_on_records(
     question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
-    rules: tuple[LearnedRule, ...] = (),
+    rules: tuple[LearnedRule, ...] = (), alike=None,
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
     picked.
@@ -1269,7 +1299,8 @@ def moves_on_records(
     With learned ``rules`` (``DEBILGI_THOUGHT_RULES``), when no record answers, what the rules
     people confirmed give on the records answers too; a correction comes after that, and last
     ``guess``: an answer that rests on a rule not yet confirmed or on someone's guess, marked
-    so, and only when one guess stands above the others.
+    so, and only when one guess stands above the others. ``alike(word, other)``: whether people
+    use the two words alike; a rule then reaches records with the other word, only as a guess.
     """
     def made(answer: ClauseThought, used: tuple[ClauseThought, ...],
              *marks: str) -> ClauseThought:
@@ -1329,7 +1360,7 @@ def moves_on_records(
         for key, (_answer, used) in list(answers.items()):
             if any(_guessed(f) for f in used):
                 guesses[key] = answers.pop(key)
-        derived = _derived(facts, rules) if not answers and rules else ()
+        derived = _derived(facts, rules, alike) if not answers and rules else ()
         if derived:
             sure = tuple(d for d in derived if not _guessed(d))
             if sure:
@@ -1375,7 +1406,7 @@ def respond_on_records(
     said: tuple[ClauseThought, ...] = (),
     hearsay: tuple[ClauseThought, ...] = (),
     rules: tuple[LearnedRule, ...] = (),
-    hedges: tuple[tuple[str, int], ...] = (),
+    hedges: tuple[tuple[str, int], ...] = (), alike=None,
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A reply made on records, with no text on the way (``DEBILGI_THOUGHT_LANGUAGE``, Я4).
 
@@ -1422,7 +1453,8 @@ def respond_on_records(
         if (inferring and thought.clause_kind == "question" and not _about(thought, _ME)
                 and not _about(thought, _YOU)):
             for kind, move in moves_on_records(thought, (*own, *hearsay), posed=frozenset(posed),
-                                               rules=rules if thought_rules_enabled() else ()):
+                                               rules=rules if thought_rules_enabled() else (),
+                                               alike=alike):
                 if kind != "step" or move in own:  # what they told needs no telling back
                     say(kind, hedged(move, hedges) if kind == "guess" else move)
         elif thought.clause_kind == "question" and _about(thought, _ME):
