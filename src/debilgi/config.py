@@ -104,6 +104,15 @@ def thought_answer_enabled() -> bool:
         "DEBILGI_THOUGHT_ANSWER", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_image_enabled() -> bool:
+    """``DEBILGI_THOUGHT_IMAGE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a word is met through
+    what stands around it. Its image is the places it takes in what people said (whose object,
+    beside what, with which attribute); words with a like image, and what people said those words
+    are, tell what the new one may be, said only as a guess. Off by default. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_IMAGE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_rules_enabled() -> bool:
     """``DEBILGI_THOUGHT_RULES=1`` (with ``DEBILGI_THOUGHT_INFERENCE``): rules learned from what
     people said take part in answering on records. A rule is the shape of a few records with

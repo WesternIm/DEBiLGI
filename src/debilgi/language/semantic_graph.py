@@ -1723,6 +1723,174 @@ def _pronominal(lemma: str) -> bool:
     return _readings_all(lemma, {"Apro", "NPRO"})
 
 
+def _thing(word: ConceptLexeme) -> bool:
+    """A noun of the world: not a name, not a pronoun."""
+    return word.part_of_speech == "noun" and not word.entity_kind and not _readings_all(
+        word.lemma, {"Name", "Surn", "Patr"}) and not _pronominal(word.lemma)
+
+
+def _place_word(word: ConceptLexeme) -> str:
+    """How a neighbour stands in a place of an image: a name is any name, the rest itself.
+    A word that may be a name («Дима», «Вера») counts as one: who did it says nothing of what
+    was done with the thing."""
+    return "@name" if word.entity_kind or any(
+        {"Name", "Surn", "Patr"} & set(r.grammemes)
+        for r in DEFAULT_MORPHOLOGY.parse_word(word.lemma)) else word.lemma
+
+
+def _copula(thought):
+    """(subject, complement) heads of «X — Y», or ``None``."""
+    if thought.predicate_class != "copular" or thought.clause_kind == "question":
+        return None
+    subject = next((d.argument.head for d in thought.dependencies if d.role == "subject"), None)
+    complement = next((d.argument.head for d in thought.dependencies
+                       if d.role == "predicate_complement"), None)
+    if subject is None or complement is None:
+        return None
+    return subject, complement
+
+
+def thought_kinds(thoughts) -> dict:
+    """What people said things are: «Сок — это напиток» → {«сок»: {«напиток»: 1}}."""
+    kinds: dict = {}
+    for thought in thoughts:
+        pair = _copula(thought)
+        if pair and not thought.negated and _thing(pair[0]) and _thing(pair[1]) and (
+                pair[0].lemma != pair[1].lemma):
+            kinds.setdefault(pair[0].lemma, Counter())[pair[1].lemma] += 1
+    return kinds
+
+
+def word_images(thoughts) -> dict:
+    """The image of every noun of the world (Я7): the places it takes in what was said.
+
+    A place is whose role the noun fills (the object of «купить»), what stands beside it in the
+    same thought and in which role (beside «в магазине», beside a name), and the attributes it
+    carries. What people said a thing *is* is kept apart (``thought_kinds``): an image is where a
+    word stands, not what it was called. node → Counter of places."""
+    images: dict = {}
+    for thought in thoughts:
+        if _copula(thought):
+            continue
+        verb = thought.predicate.lemma
+        for dependency in thought.dependencies:
+            head = dependency.argument.head
+            if not _thing(head):
+                continue
+            image = images.setdefault(head.lemma, Counter())
+            image[dependency.role, "of", verb] += 1
+            for other in thought.dependencies:
+                if other is not dependency:
+                    image[dependency.role, "beside", other.role,
+                          _place_word(other.argument.head)] += 1
+            for modifier in dependency.argument.modifiers:
+                if not _pronominal(modifier.lemma):
+                    image["modifier", "has", modifier.lemma] += 1
+    return images
+
+
+@dataclass(frozen=True, slots=True)
+class ImageGuess:
+    """What a word may be, from words with a like image: the kind, its share of the votes, the
+    words that voted for it."""
+
+    kind: str
+    share: float
+    words: tuple[str, ...]
+
+
+# the decay of a current at every hop, as ``spread_activation`` has it
+_WEB_DECAY = 0.78
+
+
+def _idf(images: dict) -> dict:
+    """How telling a place is: a place many words take («любить X») tells little."""
+    holders: Counter = Counter()
+    for image in images.values():
+        holders.update(image.keys())
+    total = len(images) or 1
+    return {place: math.log(1 + total / count) for place, count in holders.items()}
+
+
+def _likeness(left: Counter, right: Counter, idf: dict) -> float:
+    """The share of two images' telling places that they have in common."""
+    common = [k for k in left if k in right]
+    if not common:
+        return 0.0
+    shared = sum(idf.get(k, 0.0) for k in common)
+    union = sum(idf.get(k, 0.0) for k in set(left) | set(right))
+    return shared / union if union else 0.0
+
+
+def alike_words(places: Counter, images: dict, *, exclude=(), idf=None, web=True) -> dict:
+    """Words whose image is like ``places`` (Я7), each with how alike, by a web of two hops.
+
+    First the words that take the same places; then, through each of them, the words like it,
+    the current weaker at the second hop (``_WEB_DECAY``): a word met only beside «в магазине»
+    reaches «сок» through «чай», which stood beside both. The strongest current to a word
+    counts. word → likeness in [0, 1]."""
+    idf = _idf(images) if idf is None else idf
+    first = {}
+    for word, image in images.items():
+        if word in exclude:
+            continue
+        score = _likeness(places, image, idf)
+        if score > 0:
+            first[word] = score
+    found = dict(first)
+    if web:
+        for word, score in sorted(first.items(), key=lambda item: -item[1])[:8]:
+            for other, image in images.items():
+                if other in exclude or other == word:
+                    continue
+                current = score * _WEB_DECAY * _likeness(images[word], image, idf)
+                if current > found.get(other, 0.0):
+                    found[other] = current
+    return found
+
+
+def image_guess(places: Counter, images: dict, kinds: dict, *, exclude=(),
+                web=True) -> ImageGuess | None:
+    """What a word may be, from what people said the words with a like image are (Я7).
+
+    Each word more alike than the average of them votes for its kinds with its likeness. The
+    guess is taken only when one kind holds more than half of all the votes, by weight and by
+    the count of words (one word, one vote), and at least two different words voted for it: one
+    word alike is chance, and a word like everything (only ever «loved») is like nothing.
+    Otherwise ``None``: the word is to be asked about. Off (``DEBILGI_THOUGHT_IMAGE``): ``None``."""
+    from debilgi.config import thought_image_enabled
+
+    if not thought_image_enabled() or not places:
+        return None
+    alike = alike_words(places, images, exclude=exclude, web=web)
+    said_alike = {w: score for w, score in alike.items() if kinds.get(w)}
+    if not said_alike:
+        return None
+    # only words more alike than the average one vote: the long tail of words that share a
+    # name beside them or a «покупать» is everyone, and everyone is no one
+    floor = sum(said_alike.values()) / len(said_alike)
+    votes: Counter = Counter()
+    voters: dict = {}
+    for word, score in said_alike.items():
+        said = kinds[word]
+        if score <= floor:
+            continue
+        total = sum(said.values())
+        for kind, count in said.items():
+            if kind in exclude:
+                continue
+            votes[kind] += score * count / total
+            voters.setdefault(kind, set()).add(word)
+    if not votes:
+        return None
+    (kind, best), = votes.most_common(1)
+    share = best / sum(votes.values())
+    others = sum(len(words) for other, words in voters.items() if other != kind)
+    if share <= 0.5 or len(voters[kind]) < 2 or len(voters[kind]) <= others:
+        return None
+    return ImageGuess(kind, round(share, 3), tuple(sorted(voters[kind])))
+
+
 @dataclass
 class Hearsay:
     """Edges people told the agent in answers (Я6): hypotheses, each with the people who said it.
