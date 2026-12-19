@@ -104,6 +104,15 @@ def thought_answer_enabled() -> bool:
         "DEBILGI_THOUGHT_ANSWER", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_wide_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WIDE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes more of
+    what people actually write as thoughts: a zero copula before a place («я из России», «у
+    меня большая семья»), and the other constructions its docstrings name. Off: the reader
+    reads exactly as before. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_WIDE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_image_enabled() -> bool:
     """``DEBILGI_THOUGHT_IMAGE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a word is met through
     what stands around it. Its image is the places it takes in what people said (whose object,

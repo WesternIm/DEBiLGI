@@ -777,11 +777,19 @@ def _analyze_clause(
     predicate_complement: tuple[int, ...] = ()
     implicit_predicate: str | None = None
     if predicate_index is None and subject_index is not None:
+        joined = {
+            member
+            for coordination in coordinations
+            if subject_index in coordination.member_indices
+            for member in coordination.member_indices
+        } if _wide() else set()
         nominal_predicate_complement = tuple(
             index
             for index in content_indices
             if index > subject_index
             and index not in complement_objects
+            # (wide) «мама и папа на работе»: a noun joined to the subject is not what it is
+            and index not in joined
             and cards[index].part_of_speech in {"noun", "adjective", "participle"}
         )
         # Russian permits zero-copula predicatives beyond ordinary
@@ -809,6 +817,17 @@ def _analyze_clause(
         ):
             # ``что такое небо`` has an overt subject and an omitted copula;
             # ``такое`` is a definitional scaffold, not a lexical predicate.
+            implicit_predicate = "быть"
+        elif complements and _wide() and not any(
+                card.part_of_speech in {"verb", "participle", "gerund"} for card in cards) and (
+                cards[subject_index].part_of_speech == "pronoun"
+                or _possessed_by_pp(cards, complements)
+                or any({"Name", "Surn", "Patr"} & set(r.grammemes)
+                       for r in DEFAULT_MORPHOLOGY.parse_word(cards[subject_index].lemma))):
+            # (wide) the zero copula before a place or an owner: ``я из России``, ``Петя в
+            # Туле``, ``у меня большая семья`` say what ``есть``/``был`` would, in the present.
+            # Only in a line with no verb at all: in a line with one, a verbless part is a piece
+            # of a longer clause, not a thought of its own
             implicit_predicate = "быть"
 
     direct_object: tuple[int, ...] = ()
@@ -2001,6 +2020,18 @@ def _token_confidence(
     if reading is not None and lexical is not None:
         return min(1.0, morphology * 0.55 + lexical_confidence * 0.45)
     return max(morphology, lexical_confidence)
+
+
+def _possessed_by_pp(cards, complements) -> bool:
+    """(wide) One of the complements is «у» + owner: «у меня кот»."""
+    return any(cards[c.preposition_index].lemma == "у" for c in complements
+               if getattr(c, "preposition_index", None) is not None)
+
+
+def _wide() -> bool:
+    from debilgi.config import thought_wide_enabled
+
+    return thought_wide_enabled()
 
 
 def _feature(card: TokenInterpretation, name: str) -> str | None:

@@ -303,7 +303,7 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
 
 
 def read_thought(
-    text: str | StructuredUtterance, *, perspective: str = "user"
+    text: str | StructuredUtterance, *, perspective: str = "user", in_verb_line: bool = False
 ) -> ClauseThought | None:
     """One turn read into one thought, its question kept (``DEBILGI_THOUGHT_LANGUAGE``).
 
@@ -329,7 +329,18 @@ def read_thought(
         possessors=thought_inference_enabled(),
     )
     if thought is None and len(structure.clauses) == 1:
+        from debilgi.config import thought_wide_enabled
+
+        if thought_wide_enabled() and (named := _naming(structure, perspective)) is not None:
+            return named
         return _nominal_inquiry(structure, perspective)
+    from debilgi.config import thought_wide_enabled
+
+    if thought is not None and thought_wide_enabled() and _zero_copula(thought, structure) and (
+            in_verb_line or any(t.part_of_speech == "verb" for t in structure.tokens)):
+        # (wide) a verbless reading of a part of a line that has a verb is a misreading: such a
+        # part is a piece of a longer clause
+        return None
     if thought is None or len(structure.clauses) != 1:
         return thought
     thought = _agreeing(thought)
@@ -392,6 +403,64 @@ def read_thought(
     return replace(
         thought, clause_kind="question", focus_role=role,
         dependencies=(*thought.dependencies, asked),
+    )
+
+
+def _naming(structure: StructuredUtterance, perspective: str) -> ClauseThought | None:
+    """(wide) «Меня зовут Олег», «Брата Оли зовут Петя», «Как тебя зовут?»: the impersonal
+    «звать» names the one in the accusative with the other noun. Read as the thought the agent
+    keeps a name in: «называться», the named the subject, the name the complement; a question
+    with «как» asks for the name. Anything else in the line, and it is not read."""
+    tokens = structure.tokens
+    clause = structure.clauses[0]
+    verbs = [t for t in tokens if t.part_of_speech == "verb"]
+    if len(verbs) != 1 or verbs[0].lemma != "звать" or dict(
+            verbs[0].grammatical_features).get("number") != "plural":
+        return None
+    verb = verbs[0]
+    owned = _possessors(tokens, clause)
+    held = {j for run in owned.values() for j in run}
+    nouns = [t for t in tokens if t.part_of_speech in {"noun", "pronoun"} and t.index not in held]
+    named = [t for t in nouns if dict(t.grammatical_features).get("case") == "accusative"
+             and (t.part_of_speech == "pronoun" or t.index < verb.index)]
+    if len(named) != 1:
+        return None
+    who = named[0]
+    names = [t for t in nouns if t is not who and t.index > verb.index]
+    asked = any(t.lemma == "как" for t in tokens if t.index < who.index) and "?" in (
+        structure.text)
+    if len(names) != (0 if asked else 1):
+        return None
+    rest = {verb.index, who.index, *held, *(t.index for t in names)}
+    modifiers = [t for t in tokens if t.index < who.index and t.part_of_speech == "adjective"]
+    rest.update(t.index for t in modifiers)
+    if any(t.index not in rest and t.surface[:1].isalnum() and t.lemma != "как"
+           for t in tokens):
+        return None
+    subject = _lexeme(who, perspective, True)
+    subject = replace(subject, features=tuple(
+        (k, v) for k, v in subject.features if k != "case") + (("case", "nominative"),))
+    if asked:
+        name = ConceptLexeme("как", "как", "adverb")
+    else:
+        token = names[0]
+        name = replace(_lexeme(token, perspective, True), features=tuple(
+            (k, v) for k, v in token.grammatical_features if k != "case") + (
+                ("case", "nominative"),))
+    tense = dict(verb.grammatical_features).get("tense") or "present"
+    return ClauseThought(
+        ConceptLexeme("называться", "называться", "verb", (("tense", tense),)),
+        (
+            SemanticDependency("subject", ConceptArgument(
+                subject, tuple(_lexeme(t, perspective, True) for t in modifiers),
+                grammatical_case="nominative",
+                postmodifiers=_possessor_lexemes(tokens, owned, who.index))),
+            SemanticDependency("predicate_complement", ConceptArgument(
+                name, grammatical_case="nominative")),
+        ),
+        clause_kind="question" if asked else "statement",
+        focus_role="predicate_complement" if asked else None,
+        predicate_class="copular",
     )
 
 
@@ -461,13 +530,29 @@ def read_thoughts(
         return (whole,)
     pieces = _clause_texts(structure) if len(structure.clauses) > 1 else (structure.text,)
     thoughts: list[ClauseThought] = []
+    _read_pieces(pieces, thoughts, perspective, heard, before,
+                 any(t.part_of_speech == "verb" for t in structure.tokens))
+    if not thoughts and whole is not None:
+        thoughts.append(whole)
+    if not thoughts:
+        from debilgi.config import thought_wide_enabled
+
+        if thought_wide_enabled():
+            thoughts.extend(_coordinated(structure, perspective) or _apposed(
+                structure, perspective))
+    return tuple(thoughts)
+
+
+def _read_pieces(pieces, thoughts, perspective, heard, before, in_verb_line) -> None:
+    """Each clause of a line, and the parts between its commas, read as thoughts."""
 
     def add(found: ClauseThought | None) -> None:
         if found is not None and found not in thoughts:
             thoughts.append(found)
 
     for piece in pieces:
-        thought = read_thought(piece, perspective=perspective) if len(pieces) > 1 else None
+        thought = read_thought(piece, perspective=perspective,
+                               in_verb_line=in_verb_line) if len(pieces) > 1 else None
         if thought is not None:
             add(thought)
             continue
@@ -477,12 +562,108 @@ def read_thoughts(
         # «Учителем») is read on the thoughts before it and the hearer's (Я3).
         chunks = [c for c in _COMMA_PARTS.split(piece) if c.strip(" ,;:-—–")] or [piece]
         for chunk in chunks:
-            part = read_thought(chunk, perspective=perspective) if len(chunks) > 1 else None
+            part = read_thought(chunk, perspective=perspective,
+                                in_verb_line=in_verb_line) if len(chunks) > 1 else None
             add(part if part is not None else _elliptic(chunk, (*before, *thoughts), heard,
                                                        perspective))
-    if not thoughts and whole is not None:
-        thoughts.append(whole)
-    return tuple(thoughts)
+
+
+def _apposed(structure: StructuredUtterance, perspective: str) -> tuple:
+    """(wide) «Мой друг Петя живёт в Туле»: a noun put right before a name in the same case
+    says who the name is. Two thoughts: the line with the name alone («Петя живёт в Туле»), and
+    the name is that noun («Петя — мой друг»), when the line with the name alone is a thought."""
+    if len(structure.clauses) != 1:
+        return ()
+    tokens = structure.tokens
+    for left, right in zip(tokens, tokens[1:], strict=False):
+        if left.part_of_speech != "noun" or right.part_of_speech != "noun" or (
+                left.entity_kind or _readings_all(left.lemma, {"Name", "Surn", "Patr"})):
+            continue
+        if not any({"Name", "Surn", "Patr"} & set(r.grammemes)
+                   for r in DEFAULT_MORPHOLOGY.parse_word(right.lemma)):
+            continue
+        if not (_forms(left) & _forms(right)):
+            continue  # a noun and a name in apposition agree in case and number
+        start = left.index
+        while start > 0 and tokens[start - 1].part_of_speech == "adjective":
+            start -= 1
+        drop = set(range(start, left.index + 1))
+        text = " ".join(t.surface for t in tokens if t.index not in drop)
+        rest = read_thought(text, perspective=perspective)
+        if rest is None or not any(d.argument.head.lemma == right.lemma
+                                   for d in rest.dependencies):
+            continue
+        name = replace(_lexeme(right, perspective, True), features=(("case", "nominative"),))
+        kind = replace(_lexeme(left, perspective, True), features=(("case", "nominative"),))
+        who = ClauseThought(
+            ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)),
+            (
+                SemanticDependency("subject", ConceptArgument(
+                    name, grammatical_case="nominative")),
+                SemanticDependency("predicate_complement", ConceptArgument(
+                    kind, tuple(_lexeme(t, perspective, True) for t in tokens[start:left.index]),
+                    grammatical_case="nominative")),
+            ),
+            predicate_class="copular",
+        )
+        return (rest, who)
+    return ()
+
+
+def _cases(token) -> set:
+    """Every case a written form may stand in."""
+    found = {r.features().get("case") for r in DEFAULT_MORPHOLOGY.parse_word(token.surface)
+             if r.lemma == token.lemma}
+    found.add(dict(token.grammatical_features).get("case"))
+    return found - {None}
+
+
+def _forms(token) -> set:
+    """Every (case, number) a written form may stand in."""
+    return {(r.features().get("case"), r.features().get("number"))
+            for r in DEFAULT_MORPHOLOGY.parse_word(token.surface) if r.lemma == token.lemma}
+
+
+def _coordinated(structure: StructuredUtterance, perspective: str) -> tuple:
+    """(wide) «Я люблю собак и кошек»: one thought for each of two nouns joined by «и», when the
+    line read with only one of them is a thought, and the two thoughts differ in that noun
+    alone. Nothing else of the line is guessed."""
+    if len(structure.clauses) != 1:
+        return ()
+    tokens = structure.tokens
+    found: list = []
+    for coordination in structure.clauses[0].coordinations:
+        if coordination.relation != "additive" or len(coordination.member_indices) != 2:
+            continue
+        left, right = (tokens[i] for i in coordination.member_indices)
+        if left.part_of_speech != "noun" or right.part_of_speech != "noun" or not (
+                _cases(left) & _cases(right)):
+            continue  # joined nouns stand in one case («собак и кошек»: both may be accusative)
+        # the right member takes the adjectives right before it with it
+        start = right.index
+        while start - 1 > coordination.conjunction_index and tokens[start - 1].part_of_speech == (
+                "adjective"):
+            start -= 1
+        dropped = (set(range(coordination.conjunction_index, right.index + 1)),
+                   set(range(left.index, start)))
+        readings = []
+        for drop in dropped:
+            text = " ".join(t.surface for t in tokens if t.index not in drop)
+            readings.append(read_thought(text, perspective=perspective))
+        if None in readings:
+            continue
+        one, other = readings
+        heads = {right.lemma, left.lemma}
+        same = [(d.role, d.argument.head.lemma) for d in one.dependencies]
+        then = [(d.role, d.argument.head.lemma) for d in other.dependencies]
+        differ = [(a, b) for a, b in zip(same, then, strict=False) if a != b]
+        if len(same) != len(then) or len(differ) != 1 or {
+                differ[0][0][1], differ[0][1][1]} != heads or differ[0][0][0] != differ[0][1][0]:
+            continue
+        for thought in readings:
+            if thought not in found:
+                found.append(thought)
+    return tuple(found)
 
 
 _ADDRESSEE_WORDS = frozenset({"ты", "вы", "тебя", "вас", "тебе", "вам", "сам", "сама", "сами"})
@@ -1744,6 +1925,23 @@ def _pronominal(lemma: str) -> bool:
     return _readings_all(lemma, {"Apro", "NPRO"})
 
 
+def _zero_copula(thought: ClauseThought, structure: StructuredUtterance) -> bool:
+    """(wide) The thought was read with an unsaid «быть» before a place, an owner or a word of
+    how: no verb was written and no noun or adjective says what the subject is."""
+    if thought.predicate.lemma != "быть" or any(
+            t.part_of_speech == "verb" and t.lemma == "быть" for t in structure.tokens):
+        return False
+    complement = next((d.argument.head for d in thought.dependencies
+                       if d.role == "predicate_complement"), None)
+    return complement is None or complement.part_of_speech == "adverb"
+
+
+def _mostly_interjection(word: ConceptLexeme) -> bool:
+    """The likeliest reading of the word is a cry or a particle («спасибо», «ура»)."""
+    readings = DEFAULT_MORPHOLOGY.parse_word(word.surface or word.lemma)
+    return bool(readings) and readings[0].part_of_speech in {"interjection", "particle"}
+
+
 def _thing(word: ConceptLexeme) -> bool:
     """A noun of the world: not a name, not a pronoun."""
     return word.part_of_speech == "noun" and not word.entity_kind and not _readings_all(
@@ -2420,7 +2618,35 @@ def parse_proposition(
                     and tokens[c.question_target_index].lemma == "как")
     if predicate_class == "copular" and not properties and "predicate_complement" not in positions \
             and not asked_manner:  # (language) «Как дела?» asks how the subject is
-        return None
+        from debilgi.config import thought_wide_enabled
+
+        wide = thought_wide_enabled()
+        if wide and _mostly_interjection(subject.head):
+            return None  # «Спасибо за беседу»: a word most often said as a cry is no subject
+        said = [tokens[i] for i in c.predicate_complement_indices if i not in used]
+        if wide and len(said) == 1 and said[0].part_of_speech == "adverb" and not any(
+                d.argument.preposition for d in dependencies):
+            # (wide) «Я замужем», «Ты дома?»: the zero copula before a word that says how or
+            # where the subject is, the word its complement
+            dependencies.append(SemanticDependency("predicate_complement", ConceptArgument(
+                _lexeme(said[0], perspective, possessive_deixis))))
+            used.add(said[0].index)
+            positions["predicate_complement"] = said[0].index
+        elif not (wide and any(d.argument.preposition for d in dependencies)):
+            return None
+        elif any(d.argument.preposition == "у" for d in dependencies):
+            # (wide) «у меня кот»: a zero copula before an owner is the «есть» of having that
+            # was not said, the same thought as «у меня есть кот»
+            predicate_class = "lexical"
+        elif subject.head.part_of_speech == "pronoun" or subject.head.entity_kind or any(
+                {"Name", "Surn", "Patr"} & set(r.grammemes)
+                for r in DEFAULT_MORPHOLOGY.parse_word(subject.head.lemma)):
+            # (wide) «я из России», «Петя в Туле»: the zero copula before a place stays one.
+            # Only for a person named or pointed at: «островок на башке» is a thing named
+            # with its place, not a thought about where it is
+            pass
+        else:
+            return None
     for token in tokens:
         if token.index in used or not token.surface[:1].isalnum():
             continue

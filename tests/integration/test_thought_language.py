@@ -10,6 +10,8 @@ from debilgi.language.semantic_graph import proposition_key, read_thought, read_
 @pytest.fixture
 def language(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+    # the base reader; what ``DEBILGI_THOUGHT_WIDE`` adds is in test_thought_wide
+    monkeypatch.delenv("DEBILGI_THOUGHT_WIDE", raising=False)
 
 
 def _shape(thought):
