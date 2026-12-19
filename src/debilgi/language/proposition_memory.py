@@ -155,6 +155,32 @@ def _of_speaker(thought) -> bool:
                for d in thought.dependencies)
 
 
+def _takes_back(event: Event) -> bool:
+    """(``DEBILGI_THOUGHT_DISPUTE``) The person says of themselves what the agent says of its own
+    made-up words: the verb it reports its own play with («пошутить», ``OWN_OPERATION_VERBS``)
+    or the same verb in the other aspect («шучу»). Said of nothing else («шучу про работу»
+    tells what about), that takes back their line before."""
+    from debilgi.config import thought_dispute_enabled
+    from debilgi.language.communication import OWN_OPERATION_VERBS
+    from debilgi.language.lexical_matching import aspect_pair
+
+    if not thought_dispute_enabled():
+        return False
+    own = OWN_OPERATION_VERBS["fantasy"]
+    if not any(t.lemma == own or aspect_pair(t.lemma, own) for t in event.meaning.tokens
+               if t.part_of_speech == "verb"):
+        return False  # read the line again only when the verb is in it
+    for thought in read_thoughts(_written(event) or event.meaning, perspective="user"):
+        lemma = thought.predicate.lemma
+        if (thought.clause_kind == "statement" and not thought.negated and _of_speaker(thought)
+                and (lemma == own or aspect_pair(lemma, own))
+                and not any(d.role in {"direct_object", "action_complement"} or (
+                    d.argument.preposition is not None and d.role != "subject")
+                    for d in thought.dependencies)):
+            return True
+    return False
+
+
 def _of_named(thought) -> bool:
     """A thought whose subject is a person named by name («Петя»)."""
     from debilgi.language.semantic_graph import named
@@ -1437,6 +1463,8 @@ class PropositionMemory:
                     ),
                 )
                 await self._link_updates(connection, event, subject_ref, thought.predicate.lemma)
+            if _takes_back(event):
+                await self._take_back_last(connection, event)
             cursor = await connection.execute(
                 "SELECT DISTINCT meaning_key FROM meaning_evidence "
                 "WHERE source_event_id=? AND voter=1",
@@ -1447,6 +1475,26 @@ class PropositionMemory:
                 "INSERT OR IGNORE INTO meaning_claim_projections VALUES (?, ?)",
                 (event.event_id, SCHEMA_VERSION),
             )
+
+    async def _take_back_last(self, connection, event: Event) -> None:
+        """(``DEBILGI_THOUGHT_DISPUTE``) «Да шучу я»: what the person said in their line before
+        this one stops holding from now; what this line says itself stays."""
+        cursor = await connection.execute(
+            """SELECT event_id FROM events WHERE guild_id IS ? AND channel_id = ? AND actor_id = ?
+               AND event_type IN ('MESSAGE_CREATED', 'MESSAGE_REPLIED') AND occurred_at < ?
+               AND event_id != ? ORDER BY occurred_at DESC, event_id DESC LIMIT 1""",
+            (event.guild_id, event.channel_id, event.actor_id,
+             event.utc_timestamp.isoformat(), event.event_id),
+        )
+        before = await cursor.fetchone()
+        if before is None:
+            return
+        now = event.utc_timestamp.isoformat()
+        await connection.execute(
+            """UPDATE meaning_claims SET valid_to = ? WHERE source_event_id = ?
+               AND speaker_id = ? AND (valid_to IS NULL OR valid_to > ?)""",
+            (now, before["event_id"], event.actor_id, now),
+        )
 
     async def _link_updates(self, connection, event: Event, subject: str, predicate: str) -> None:
         """Reconcile a topic chronologically, even when replay arrives out of order."""
