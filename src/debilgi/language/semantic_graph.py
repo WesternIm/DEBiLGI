@@ -966,12 +966,242 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
         if d.role == role else d for d in asked.dependencies))
 
 
+# Rules learned from what people said (``DEBILGI_THOUGHT_RULES``). No rule is written here:
+# a rule is the shape of records someone's words showed to hold together.
+_VARIABLE = "semantic_variable"
+_NOUNS = frozenset({"noun", "proper_noun"})
+
+
+@dataclass(frozen=True, slots=True)
+class LearnedRule:
+    """What holds (``conclusion``) when some records hold (``premises``), their names taken out
+    («@1 — брат @2», «@2 — дочь @3» → «@1 — сын @3»). ``confirmed``: people confirmed it, one
+    person one vote; until then it only guesses. ``genders``: for each name taken out, the
+    genders of the names it was seen with; on a name of another gender it only guesses.
+    ``support``: how many times people said it."""
+
+    premises: tuple[ClauseThought, ...]
+    conclusion: ClauseThought
+    confirmed: bool = False
+    genders: tuple[tuple[str, frozenset], ...] = ()
+    support: int = 0
+
+    @property
+    def key(self) -> tuple:
+        return rule_key(self.premises, self.conclusion)
+
+
+def rule_key(premises: tuple[ClauseThought, ...], conclusion: ClauseThought) -> tuple:
+    """One rule however its records were ordered or worded."""
+    return (tuple(sorted((proposition_key(p) for p in premises), key=repr)),
+            proposition_key(conclusion))
+
+
+def _name(lexeme: ConceptLexeme) -> bool:
+    return (lexeme.entity_kind != _VARIABLE and lexeme.part_of_speech in _NOUNS
+            and named(lexeme.lemma))
+
+
+def _names_of(thought: ClauseThought) -> list[ConceptLexeme]:
+    """The names of a thought, role by role, each thing before whose it is."""
+    return [lexeme for d in sorted(thought.dependencies, key=lambda d: d.role)
+            for lexeme in (d.argument.head, *d.argument.postmodifiers) if _name(lexeme)]
+
+
+def _named_as(thought: ClauseThought, table: dict[str, str]) -> ClauseThought:
+    """The thought with each name in ``table`` taken out for its mark («Петя» → «@1»)."""
+    def lexeme(item: ConceptLexeme) -> ConceptLexeme:
+        mark = table.get(item.lemma) if _name(item) else None
+        if mark is None:
+            return item
+        features = dict(item.features)
+        kept = tuple((k, features[k]) for k in ("case", "number") if k in features)
+        return ConceptLexeme(mark, mark, item.part_of_speech, kept, _VARIABLE)
+
+    return replace(thought, evidence=(), source_event_id=None, dependencies=tuple(replace(
+        d, argument=replace(d.argument, head=lexeme(d.argument.head), postmodifiers=tuple(
+            lexeme(m) for m in d.argument.postmodifiers))) for d in thought.dependencies))
+
+
+def _generalized(premises: tuple[ClauseThought, ...], conclusion: ClauseThought):
+    """The records and what they gave with their names taken out, the marks numbered the same
+    way whatever the names were: (rule, the names in the order of their marks)."""
+    def masked(thought):
+        return repr(proposition_key(_named_as(thought, {n.lemma: "@" for n in _names_of(
+            thought)})))
+
+    ordered = tuple(sorted(premises, key=masked))
+    table: dict[str, str] = {}
+    names: list[ConceptLexeme] = []
+    for thought in (conclusion, *ordered):
+        for lexeme in _names_of(thought):
+            if lexeme.lemma not in table:
+                table[lexeme.lemma] = f"@{len(table) + 1}"
+                names.append(lexeme)
+    rule = LearnedRule(tuple(_named_as(p, table) for p in ordered), _named_as(conclusion, table))
+    return rule, tuple(names)
+
+
+def induce_rules(
+    fact: ClauseThought, records: tuple[ClauseThought, ...],
+) -> tuple[tuple[LearnedRule, tuple[ConceptLexeme, ...]], ...]:
+    """The rules someone's words show, if any (``DEBILGI_THOUGHT_RULES``): ``fact`` is what they
+    said, ``records`` what was held before. When the fewest records (one or two) that hold all
+    its names and share a name with each other held it only in parts, their shape with the names
+    taken out is a rule the words agree with; with «не» the words go against it (the caller
+    votes so). Nothing is learned from what the records already say or answer. Each: (rule,
+    the names it was seen with, in the order of its marks)."""
+    if fact.clause_kind == "question" or fact.predicate_class == "dialogue_act":
+        return ()
+    positive = replace(fact, negated=False)
+    names = {n.lemma for n in _names_of(positive)}
+    if not names:
+        return ()
+    pool = list({proposition_key(r): r for r in records
+                 if r.clause_kind != "question" and not r.negated and _names_of(r)}.values())
+    keys = {proposition_key(r) for r in records}
+    if proposition_key(positive) in keys or proposition_key(fact) in keys:
+        return ()
+    asked = replace(positive, clause_kind="question", focus_role=None)
+    if any(kind == "answer" and "correction" not in thought.evidence
+           for kind, thought in moves_on_records(asked, tuple(records))):
+        return ()  # the records give it already: nothing new to learn
+
+    def lemmas(thought):
+        return {n.lemma for n in _names_of(thought)}
+
+    near = [r for r in pool if lemmas(r) & names]
+    found = [(r,) for r in near if lemmas(r) >= names]
+    if not found:
+        pairs = {}
+        for first in near:
+            for second in pool:
+                # two records hang together on a name they share («брат Оли», «Оля — дочь»)
+                if (second is not first and lemmas(second) & lemmas(first)
+                        and (lemmas(first) | lemmas(second)) >= names):
+                    pairs.setdefault(frozenset((id(first), id(second))), (first, second))
+        found = list(pairs.values())
+    return tuple(_generalized(premises, positive) for premises in found[:16])
+
+
+def _bind_argument(pattern: ConceptArgument, actual: ConceptArgument,
+                   bound: dict) -> dict | None:
+    if (pattern.preposition != actual.preposition
+            or [m.lemma for m in pattern.modifiers] != [m.lemma for m in actual.modifiers]
+            or len(pattern.postmodifiers) != len(actual.postmodifiers)):
+        return None
+    for want, have in zip((pattern.head, *pattern.postmodifiers),
+                          (actual.head, *actual.postmodifiers), strict=True):
+        if want.entity_kind != _VARIABLE:
+            if want.lemma != have.lemma:
+                return None
+            continue
+        if not _name(have):
+            return None
+        if want.lemma in bound and bound[want.lemma].lemma != have.lemma:
+            return None
+        bound = {**bound, want.lemma: have}
+    return bound
+
+
+def _bind(pattern: ClauseThought, actual: ClauseThought, bound: dict) -> dict | None:
+    """The names of ``actual`` in the marks of ``pattern``, or ``None`` if it is not of its
+    shape."""
+    if (actual.clause_kind == "question" or pattern.predicate.lemma != actual.predicate.lemma
+            or pattern.predicate_class != actual.predicate_class
+            or pattern.negated != actual.negated
+            or dict(pattern.predicate.features).get("tense", "present")
+            != dict(actual.predicate.features).get("tense", "present")):
+        return None
+    held = {d.role: d.argument for d in actual.dependencies}
+    if {d.role for d in pattern.dependencies} != set(held):
+        return None
+    for dep in pattern.dependencies:
+        bound = _bind_argument(dep.argument, held[dep.role], bound)
+        if bound is None:
+            return None
+    return bound
+
+
+def _with_names(thought: ClauseThought, bound: dict) -> ClauseThought | None:
+    """The rule's thought with its marks named, each name in its place's case."""
+    def lexeme(item: ConceptLexeme) -> ConceptLexeme | None:
+        if item.entity_kind != _VARIABLE:
+            return item
+        if item.lemma not in bound:
+            return None
+        name = bound[item.lemma]
+        case = dict(item.features).get("case")
+        features = {**dict(name.features), **({"case": case} if case else {})}
+        surface = (DEFAULT_MORPHOLOGY.inflect(name.lemma, case=case) if case else None)
+        return replace(name, surface=surface or name.surface, features=tuple(features.items()))
+
+    dependencies = []
+    for d in thought.dependencies:
+        words = [lexeme(w) for w in (d.argument.head, *d.argument.postmodifiers)]
+        if any(w is None for w in words):
+            return None
+        dependencies.append(replace(d, argument=replace(
+            d.argument, head=words[0], postmodifiers=tuple(words[1:]))))
+    return replace(thought, dependencies=tuple(dependencies))
+
+
+def _guessed(thought: ClauseThought) -> bool:
+    """Said or made on a rule people have not confirmed: a guess, wherever it goes."""
+    return "guess" in thought.evidence
+
+
+def _derived(facts: tuple[ClauseThought, ...],
+             rules: tuple[LearnedRule, ...]) -> tuple[ClauseThought, ...]:
+    """What the rules give on the records (two rounds), never what a record says or denies.
+    A thought made on a rule not confirmed, or on a guess, is marked a guess."""
+    known = {proposition_key(f) for f in facts}
+    pool = [f for f in facts if f.clause_kind != "question"]
+    made: list[ClauseThought] = []
+    for _ in range(2):
+        new = []
+        for rule in rules:
+            genders = dict(rule.genders)
+            matches: list[tuple[dict, tuple]] = [({}, ())]
+            for premise in rule.premises:
+                matches = [(bound, (*used, f)) for b, used in matches for f in pool
+                           if f not in used
+                           and (bound := _bind(premise, f, b)) is not None][:64]
+            for bound, used in matches:
+                thought = _with_names(rule.conclusion, bound)
+                if thought is None:
+                    continue
+                key = proposition_key(thought)
+                if key in known or proposition_key(
+                        replace(thought, negated=not thought.negated)) in known:
+                    continue
+                known.add(key)
+                # a name of a gender the rule was never seen with: it may not hold for it
+                unseen = any(genders.get(mark) and dict(name.features).get("gender") not in (
+                    None, *genders[mark]) for mark, name in bound.items())
+                guessed = not rule.confirmed or unseen or any(_guessed(f) for f in used)
+                mark = hashlib.sha256(repr(rule.key).encode()).hexdigest()[:12]
+                new.append(replace(
+                    thought, clause_kind="statement", focus_role=None,
+                    evidence=(f"rule:{mark}", *(("guess",) if guessed else ()),
+                              *(f"answer_on:{proposition_key(f)!r}" for f in used)),
+                    # a guess weighs as much as people said the rule: 1 time .25, 6 times .43
+                    confidence=round(min(f.confidence for f in used) * (
+                        0.5 * rule.support / (rule.support + 1) if guessed else 0.8), 3)))
+        if not new:
+            break
+        pool += new
+        made += new
+    return tuple(made)
+
+
 # records an answer may rest on: up to three that say who is who, and one that answers
 _INFERENCE_DEPTH = 4
 
 
 def moves_on_records(
     question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
+    rules: tuple[LearnedRule, ...] = (),
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
     picked.
@@ -992,6 +1222,11 @@ def moves_on_records(
     - ``step``: each record «x — y» an answer or an ask rests on, so whoever hears it can take
       the same steps on records of their own;
     - ``unknown``: the question itself, marked: nothing here answers it, and nothing is guessed.
+
+    With learned ``rules`` (``DEBILGI_THOUGHT_RULES``), when no record answers, what the rules
+    people confirmed give on the records answers too; a correction comes after that, and last
+    ``guess``: an answer that rests on a rule not yet confirmed or on someone's guess, marked
+    so, and only when one guess stands above the others.
     """
     def made(answer: ClauseThought, used: tuple[ClauseThought, ...],
              *marks: str) -> ClauseThought:
@@ -1002,44 +1237,64 @@ def moves_on_records(
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
         return [("step", f) for f in used if _identities((f,))]
 
-    answers: dict = {}
-    corrections: list = []
-    asks: list = []
-    frontier = [(question, ())]
-    seen = {proposition_key(question)}
-    for depth in range(_INFERENCE_DEPTH):
-        reached = []
-        for reduced, used in frontier:
-            for fact in facts:
-                if fact in used:
-                    continue
-                if _answered_by(reduced, fact) is not None:
-                    answer = made(_filled(question, fact), (*used, fact))
-                    answers.setdefault(proposition_key(answer), (answer, (*used, fact)))
-                elif not answers:
-                    corrected = _corrected_by(reduced, fact, question)
-                    if corrected is not None:
-                        corrections.append((made(corrected, (*used, fact), "correction"),
-                                            (*used, fact)))
-            if depth == _INFERENCE_DEPTH - 1:
-                continue
-            for identity in facts:
-                if identity in used:
-                    continue
-                for x, y in _identities((identity,)):
-                    put = _put(reduced, y, x)
-                    key = proposition_key(put)
-                    if key in seen:
+    def search(facts):
+        answers: dict = {}
+        corrections: list = []
+        asks: list = []
+        frontier = [(question, ())]
+        seen = {proposition_key(question)}
+        for depth in range(_INFERENCE_DEPTH):
+            reached = []
+            for reduced, used in frontier:
+                for fact in facts:
+                    if fact in used:
                         continue
-                    seen.add(key)
-                    reached.append((put, (*used, identity)))
-                    if (key, "question", put.focus_role) in posed:
+                    if _answered_by(reduced, fact) is not None:
+                        answer = made(_filled(question, fact), (*used, fact))
+                        answers.setdefault(proposition_key(answer), (answer, (*used, fact)))
+                    elif not answers:
+                        corrected = _corrected_by(reduced, fact, question)
+                        if corrected is not None:
+                            corrections.append((made(corrected, (*used, fact), "correction"),
+                                                (*used, fact)))
+                if depth == _INFERENCE_DEPTH - 1:
+                    continue
+                for identity in facts:
+                    if identity in used:
                         continue
-                    asks.append((replace(put, evidence=(
-                        *question.evidence, f"reduced_from:{proposition_key(question)!r}",
-                        *(f"answer_on:{proposition_key(f)!r}" for f in (*used, identity)))),
-                        (*used, identity)))
-        frontier = reached
+                    for x, y in _identities((identity,)):
+                        put = _put(reduced, y, x)
+                        key = proposition_key(put)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        reached.append((put, (*used, identity)))
+                        if (key, "question", put.focus_role) in posed:
+                            continue
+                        asks.append((replace(put, evidence=(
+                            *question.evidence, f"reduced_from:{proposition_key(question)!r}",
+                            *(f"answer_on:{proposition_key(f)!r}" for f in (*used, identity)))),
+                            (*used, identity)))
+            frontier = reached
+        return answers, corrections, asks
+
+    answers, corrections, asks = search(facts)
+    guesses: dict = {}
+    if rules or any(_guessed(f) for f in facts):
+        for key, (_answer, used) in list(answers.items()):
+            if any(_guessed(f) for f in used):
+                guesses[key] = answers.pop(key)
+        derived = _derived(facts, rules) if not answers and rules else ()
+        if derived:
+            sure = tuple(d for d in derived if not _guessed(d))
+            if sure:
+                answers = {k: v for k, v in search((*facts, *sure))[0].items()
+                           if not any(_guessed(f) for f in v[1])}
+            if not answers:
+                found, _, asks = search((*facts, *derived))  # asking claims nothing
+                if not corrections:
+                    guesses.update({k: v for k, v in found.items()
+                                    if any(_guessed(f) for f in v[1])})
     if len(answers) > 1:
         moves = [("conflict", replace(a, evidence=(*a.evidence, "conflict")))
                  for a, _ in answers.values()]
@@ -1050,6 +1305,10 @@ def moves_on_records(
     if corrections:
         answer, used = corrections[0]
         return ("answer", answer), *steps(used)
+    ranked = sorted(guesses.values(), key=lambda item: (-item[0].confidence, len(item[1])))
+    if ranked and (len(ranked) == 1 or ranked[0][0].confidence > ranked[1][0].confidence):
+        answer, used = ranked[0]
+        return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
     if asks:
         ask, used = min(asks, key=lambda item: (sum(
             len(_chain(d.argument)) for d in item[0].dependencies), -len(item[1])))
@@ -1070,6 +1329,7 @@ def respond_on_records(
     openings: tuple[tuple[ClauseThought, int], ...] = (), frames: dict | None = None,
     said: tuple[ClauseThought, ...] = (),
     hearsay: tuple[ClauseThought, ...] = (),
+    rules: tuple[LearnedRule, ...] = (),
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A reply made on records, with no text on the way (``DEBILGI_THOUGHT_LANGUAGE``, Я4).
 
@@ -1084,8 +1344,13 @@ def respond_on_records(
     With ``DEBILGI_THOUGHT_INFERENCE`` a question about someone else is answered on the
     replier's records and on what the other told in this conversation (``hearsay``), in up to
     three records (``moves_on_records``): ``answer``, ``conflict``, ``ask`` (the step only the
-    other's records can make), with the ``step`` records it rests on, or ``unknown``."""
-    from debilgi.config import thought_inference_enabled, thought_language_enabled
+    other's records can make), with the ``step`` records it rests on, or ``unknown``. With
+    ``DEBILGI_THOUGHT_RULES`` the learned ``rules`` answer too, or only ``guess``."""
+    from debilgi.config import (
+        thought_inference_enabled,
+        thought_language_enabled,
+        thought_rules_enabled,
+    )
 
     if not thought_language_enabled():
         return ()
@@ -1109,7 +1374,8 @@ def respond_on_records(
     for thought in heard:
         if (inferring and thought.clause_kind == "question" and not _about(thought, _ME)
                 and not _about(thought, _YOU)):
-            for kind, move in moves_on_records(thought, (*own, *hearsay), posed=frozenset(posed)):
+            for kind, move in moves_on_records(thought, (*own, *hearsay), posed=frozenset(posed),
+                                               rules=rules if thought_rules_enabled() else ()):
                 if kind != "step" or move in own:  # what they told needs no telling back
                     say(kind, move)
         elif thought.clause_kind == "question" and _about(thought, _ME):

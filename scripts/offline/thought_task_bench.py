@@ -457,7 +457,7 @@ def make_harder_task(rng: random.Random, kind: str) -> dict:
 
 
 def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
-             full: bool = False) -> dict:
+             full: bool = False, rules: tuple = ()) -> dict:
     own = [tuple(t for line in task[side] for t in read_thoughts(line, perspective="other"))
            for side in ("a", "b")]
     lines = len(task["a"]) + len(task["b"])
@@ -475,6 +475,8 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
     heard: tuple = ()
     log, result, unknown, quiet = [], None, False, 0
     answers: list = []
+    asserted: list = []  # every answer move to the question, right or not
+    guesses: list = []  # what a guess put in the asked place
     conflicts = 0
     for turn in range(turns):
         speaker = turn % 2
@@ -485,7 +487,7 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
             moves = _words_reply(question, own[speaker]) if turn < 2 else ()
         else:
             moves = respond_on_records(posed, own[speaker], said=tuple(said[speaker]),
-                                       hearsay=tuple(hearsay[speaker]))
+                                       hearsay=tuple(hearsay[speaker]), rules=rules)
         if not moves:
             quiet += 1
             log.append(f"{'AB'[speaker]}: (молчит)")
@@ -510,6 +512,12 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
                     and _tense(thought) != _tense(question)):
                 unknown = True  # what was so before is no answer to what is so now
                 continue
+            if kind == "guess" and question is not None and _tense(thought) == _tense(
+                    question) and _answers(question, thought, task.get("who")):
+                guesses.append(_filler(question, thought, task.get("who")))
+            if kind == "answer" and question is not None and control != "words" and _answers(
+                    question, thought, task.get("who")):
+                asserted.append(_filler(question, thought, task.get("who")))
             if kind == "answer" and question is not None and (
                     control == "words" or _answers(question, thought, task.get("who"))):
                 answers.append(thought)
@@ -549,7 +557,8 @@ def run_task(task: dict, wire: str, control: str, turns: int, stats: Counter,
         verdict = "silent"
     stats[f"{task['kind']}:{verdict}"] += 1
     stats[verdict] += 1
-    return {**task, "verdict": verdict, "answer": result[1] if result else None, "talk": log}
+    return {**task, "verdict": verdict, "answer": result[1] if result else None, "talk": log,
+            "asserted": asserted, "guesses": guesses, "unknown": unknown}
 
 
 def main() -> None:

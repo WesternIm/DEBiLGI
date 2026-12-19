@@ -38,6 +38,7 @@ from debilgi.language.generative_planner import proposition_sentences, statement
 from debilgi.language.morphology import person_cell
 from debilgi.language.productive_nlg import identity_graph, realize_thought
 from debilgi.language.semantic_graph import (
+    LearnedRule,
     MeaningProof,
     MeaningRecord,
     contextual,
@@ -129,6 +130,40 @@ def count_meaning_evidence(rows) -> MeaningSupport:
         peak,
         len({r["source_event_id"] for r in humans if r["polarity"] == -1}),
     )
+
+
+def learned_rules(rows) -> tuple[LearnedRule, ...]:
+    """Rules from the votes of people (``DEBILGI_THOUGHT_RULES``).
+
+    A row is one person's words read against the records held then (``induce_rules``): rule,
+    names (the names it was seen with), actor_id, observed_at, source_event_id, polarity (1:
+    the words agree with it, -1: they say «не»). Votes go as for any meaning, one person one
+    vote (``count_meaning_evidence``): a rule people dispute, or that only people deny, is no
+    rule. It is confirmed when the meaning gate passes and it held for two different sets of
+    names at least; otherwise it only guesses. It is tried on names of the genders it was seen
+    with."""
+    groups: dict[tuple, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(row["rule"].key, []).append(dict(row))
+    rules = []
+    for group in groups.values():
+        support = count_meaning_evidence(group)
+        if not support.supports or support.contradicts:
+            continue
+        agreeing = [r for r in group if r["polarity"] == 1]
+        bindings = {tuple(n.lemma for n in r["names"]) for r in agreeing}
+        genders: dict[str, set] = {}
+        for r in agreeing:
+            for index, name in enumerate(r["names"]):
+                gender = dict(name.features).get("gender")
+                if gender:
+                    genders.setdefault(f"@{index + 1}", set()).add(gender)
+        rule = group[0]["rule"]
+        rules.append(replace(
+            rule, confirmed=support.hypothesis_confirmed and len(bindings) >= 2,
+            genders=tuple(sorted((k, frozenset(v)) for k, v in genders.items())),
+            support=support.events))
+    return tuple(sorted(rules, key=lambda r: (-r.support, repr(r.key))))
 
 
 def _asks_only(text: str) -> bool:

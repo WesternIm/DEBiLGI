@@ -93,6 +93,16 @@ def thought_inference_enabled() -> bool:
         "DEBILGI_THOUGHT_INFERENCE", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_rules_enabled() -> bool:
+    """``DEBILGI_THOUGHT_RULES=1`` (with ``DEBILGI_THOUGHT_INFERENCE``): rules learned from what
+    people said take part in answering on records. A rule is the shape of a few records with
+    their names taken out («@1 — брат @2», «@2 — дочь @3» → «@1 — сын @3»), learned when someone
+    says a thing the records held only in parts; one person is one vote, and until people
+    confirm it a rule only guesses. No rule is written by hand. Off by default. Read per call."""
+    return thought_inference_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_RULES", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thinking_generalize_enabled() -> bool:
     """``DEBILGI_THINKING_GENERALIZE=1`` (with ``DEBILGI_THINKING``): the second inner move,
     a rule learned on another turn kind answering this one at lower confidence. Off by
