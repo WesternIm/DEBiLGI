@@ -432,7 +432,25 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     )
 
 
-def decide_response_mode(
+def decide_response_mode(context, planning, hypotheses=(), **options):
+    """Commit the response act before any wording or surface scores exist."""
+    decision = _decide_response_mode(context, planning, hypotheses, **options)
+    from debilgi.config import thought_dispute_enabled
+
+    if (decision.mode != "silence_or_unknown" or not thought_dispute_enabled()
+            or decision.reason in {"not_addressed", "empty_turn"}):
+        return decision
+    recall = next((p for p in planning.proposals if p.operation == "recall_own_word"), None)
+    if recall is None:
+        return decision
+    # (dispute) the person says of themselves the opposite of their own record and the agent
+    # has nothing learned to answer it with: what it remembers is still something to say
+    return replace(decision, mode="answer", reason="recall_own_word", act="inform",
+                   fact_confidence=recall.confidence, confidence_level="answer",
+                   mixture=(("known", 1.0),))
+
+
+def _decide_response_mode(
     context,
     planning,
     hypotheses=(),
