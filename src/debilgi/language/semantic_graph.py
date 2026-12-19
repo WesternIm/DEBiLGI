@@ -1824,64 +1824,124 @@ class ImageGuess:
 _WEB_DECAY = 0.78
 
 
-def _idf(images: dict) -> dict:
-    """How telling a place is: a place many words take («любить X») tells little."""
-    holders: Counter = Counter()
-    for image in images.values():
-        holders.update(image.keys())
+@dataclass(frozen=True, slots=True)
+class _ImageIndex:
+    """What is counted once for a server's images: how telling each place is, which words
+    take it, each word's weight (its telling places together), and each verb's partners in the
+    other aspect."""
+
+    images: dict
+    idf: dict
+    holders: dict
+    weight: dict
+    partners: dict
+
+
+_INDEXES: dict = {}
+
+
+def _index(images: dict) -> _ImageIndex:
+    found = _INDEXES.get(id(images))
+    if found is not None and found.images is images:
+        return found
+    from debilgi.language.lexical_matching import _VERBAL_PREFIXES, aspect_pair
+
+    holders: dict = {}
+    for word, image in images.items():
+        for place in image:
+            holders.setdefault(place, []).append(word)
     total = len(images) or 1
-    return {place: math.log(1 + total / count) for place, count in holders.items()}
+    # how telling a place is: a place many words take («любить X») tells little
+    idf = {place: math.log(1 + total / len(words)) for place, words in holders.items()}
+    weight = {word: sum(idf[place] for place in image) for word, image in images.items()}
+    verbs = sorted({place[2] for place in holders if len(place) == 3 and place[1] == "of"})
+    known = set(verbs)
+    by_stem: dict = {}
+    for verb in verbs:
+        by_stem.setdefault(verb[:3], []).append(verb)
+    partners = {}
+    for verb in verbs:
+        # a partner in the other aspect shares its first three letters, or is the verb with
+        # a verbal prefix put on or taken off (``aspect_pair``); only those are asked
+        near = set(by_stem.get(verb[:3], ()))
+        for prefix in _VERBAL_PREFIXES:
+            if prefix + verb in known:
+                near.add(prefix + verb)
+            if verb.startswith(prefix) and verb[len(prefix):] in known:
+                near.add(verb[len(prefix):])
+        partners[verb] = tuple(o for o in sorted(near) if o != verb and aspect_pair(verb, o))
+    index = _ImageIndex(images, idf, holders, weight, partners)
+    if len(_INDEXES) >= 4:
+        _INDEXES.pop(next(iter(_INDEXES)))
+    _INDEXES[id(images)] = index
+    return index
 
 
-def _likeness(left: Counter, right: Counter, idf: dict) -> float:
+def _likeness(left: Counter, right: Counter, idf: dict, left_weight=None,
+              right_weight=None) -> float:
     """The share of two images' telling places that they have in common."""
-    common = [k for k in left if k in right]
-    if not common:
+    small, large = (left, right) if len(left) <= len(right) else (right, left)
+    shared = sum(idf.get(k, 0.0) for k in small if k in large)
+    if not shared:
         return 0.0
-    shared = sum(idf.get(k, 0.0) for k in common)
-    union = sum(idf.get(k, 0.0) for k in set(left) | set(right))
+    if left_weight is None:
+        left_weight = sum(idf.get(k, 0.0) for k in left)
+    if right_weight is None:
+        right_weight = sum(idf.get(k, 0.0) for k in right)
+    union = left_weight + right_weight - shared
     return shared / union if union else 0.0
 
 
-def _with_aspect_partners(places: Counter, images: dict) -> Counter:
+def _with_aspect_partners(places: Counter, index: _ImageIndex) -> Counter:
     """The places of a word with each verb's partner in the other aspect added: «заварил X»
     stands where «заваривает X» stands («заварить»/«заваривать»), as one verb."""
     from debilgi.language.lexical_matching import aspect_pair
 
-    verbs = {place[2] for image in images.values() for place in image
-             if len(place) == 3 and place[1] == "of"}
     widened = Counter(places)
     for place, count in places.items():
         if len(place) == 3 and place[1] == "of":
-            for verb in verbs:
-                if verb != place[2] and aspect_pair(place[2], verb):
-                    widened[place[0], "of", verb] += count
+            verb = place[2]
+            known = index.partners.get(verb)
+            if known is None:  # a verb no word of the server stood with
+                known = tuple(other for other in index.partners
+                              if other[:3] == verb[:3] and aspect_pair(verb, other))
+            for partner in known:
+                widened[place[0], "of", partner] += count
     return widened
 
 
-def alike_words(places: Counter, images: dict, *, exclude=(), idf=None, web=True) -> dict:
+def _alike_to(places: Counter, index: _ImageIndex, exclude, weight=None) -> dict:
+    """Words that take at least one of the places, with how alike they are."""
+    weight = sum(index.idf.get(k, 0.0) for k in places) if weight is None else weight
+    candidates = set()
+    for place in places:
+        candidates.update(index.holders.get(place, ()))
+    found = {}
+    for word in candidates:
+        if word in exclude:
+            continue
+        score = _likeness(places, index.images[word], index.idf, weight, index.weight[word])
+        if score > 0:
+            found[word] = score
+    return found
+
+
+def alike_words(places: Counter, images: dict, *, exclude=(), web=True) -> dict:
     """Words whose image is like ``places`` (Я7), each with how alike, by a web of two hops.
 
     First the words that take the same places; then, through each of them, the words like it,
     the current weaker at the second hop (``_WEB_DECAY``): a word met only beside «в магазине»
     reaches «сок» through «чай», which stood beside both. The strongest current to a word
-    counts. word → likeness in [0, 1]."""
-    idf = _idf(images) if idf is None else idf
-    places = _with_aspect_partners(places, images)
-    first = {}
-    for word, image in images.items():
-        if word in exclude:
-            continue
-        score = _likeness(places, image, idf)
-        if score > 0:
-            first[word] = score
+    counts. Only words that share a place are looked at. word → likeness in [0, 1]."""
+    index = _index(images)
+    places = _with_aspect_partners(places, index)
+    first = _alike_to(places, index, exclude)
     found = dict(first)
     if web:
         for word, score in sorted(first.items(), key=lambda item: -item[1])[:8]:
-            for other, image in images.items():
-                if other in exclude or other == word:
-                    continue
-                current = score * _WEB_DECAY * _likeness(images[word], image, idf)
+            near = _alike_to(images[word], index, set(exclude) | {word}, index.weight[word])
+            for other, likeness in near.items():
+                current = score * _WEB_DECAY * likeness
                 if current > found.get(other, 0.0):
                     found[other] = current
     return found
