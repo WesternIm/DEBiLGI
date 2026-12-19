@@ -3927,6 +3927,12 @@ class DialogueStructureLearning:
             # (4.46) a question that is read whole (who, what is said of whom) and asks only for
             # the cause: the meaning is recovered, so «о чём ты спрашиваешь?» would be untrue
             return ()
+        from debilgi.language.generative_planner import read_whole_question
+
+        if form.kind != "repair" and read_whole_question(context) is not None:
+            # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?» read whole by the thought reader: the agent
+            # knows what is asked, it only has no answer, so «о чём ты спрашиваешь?» is untrue
+            return ()
         if not await self.repair_rate_ok(event, boredom):
             return ()
         rows = await self._database.fetchall(

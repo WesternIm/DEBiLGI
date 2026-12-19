@@ -193,6 +193,28 @@ def plans_for_claim_result(result, structure) -> tuple[DerivedPlan, ...]:
     )
 
 
+def read_whole_question(context) -> ClauseThought | None:
+    """(``DEBILGI_THOUGHT_ANSWER``) The one question the thought reader reads whole in the turn
+    about a person other than the agent: the asker («Откуда я?»), someone they speak of («А
+    откуда он?», «Где живёт Петя?»), and which part is asked. None when the flag is off, when the
+    turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
+    agent itself or of a thing («Как дела?»): those have their own ways."""
+    from debilgi.config import thought_answer_enabled
+    from debilgi.language.semantic_graph import named, read_thoughts
+
+    text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
+    if not thought_answer_enabled() or not text:
+        return None
+    asked = [t for t in read_thoughts(text, perspective="user") if t.clause_kind == "question"]
+    if len(asked) != 1 or asked[0].focus_role is None:
+        return None
+    subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
+    if subject is None or subject.lemma == "я" or not (
+            subject.part_of_speech == "pronoun" or named(subject.lemma)):
+        return None
+    return asked[0]
+
+
 def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     """Bind an epistemic assertion to the unfilled query, without asserting its body."""
     from debilgi.language.semantic_graph import parse_proposition
@@ -301,6 +323,14 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             predicate_class="lexical",
             confidence=0.86,
         )
+    whole = read_whole_question(context) if goal.question_word else None
+    read_whole = whole is not None and (question is None or not any(
+        d.role == whole.focus_role for d in question.dependencies))
+    if read_whole:
+        # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?», «Кем я работаю?»: the proposition reader
+        # cannot take it whole, or loses the asked word; the thought reader holds both. What is
+        # not known is that question, retold as it reads it
+        question = whole
     condition = None
     if question is None and not goal.question_word:
         # «а если C, то P бы?»: what is unknown is the consequent under the condition,
@@ -382,6 +412,8 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     )
     if prep:
         role = "topic"
+    if read_whole:
+        role = question.focus_role  # the thought reader already holds the asked word in its place
     if goal.question_word and role and not any(d.role == role for d in question.dependencies):
         question = replace(
             question,
