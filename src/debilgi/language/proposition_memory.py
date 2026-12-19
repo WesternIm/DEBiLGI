@@ -235,13 +235,6 @@ def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, obj
         key=lambda e: e.utc_timestamp)
     if not recent:
         return None
-    reply_to = current.payload.get("reply_to_message_id")
-    question = recent[-1] if reply_to is None else next(
-        (e for e in recent if str(e.payload.get("message_id")) == str(reply_to)), None)
-    if question is None or question.actor_id == current.actor_id:
-        return None
-    if question.target_id is not None and question.target_id != current.actor_id:
-        return None
     def said(event: Event) -> str:
         words = str(event.payload.get("content", ""))
         bot_id = current.payload.get("bot_user_id")
@@ -249,10 +242,28 @@ def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, obj
             words = words.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
         return words.strip()
 
-    text = said(current)
-    heard = read_thoughts(said(question), perspective="agent")
-    if not heard or heard[-1].clause_kind != "question":
+    def asks(event: Event) -> tuple:
+        heard = read_thoughts(said(event), perspective="agent")
+        return heard if heard and heard[-1].clause_kind == "question" else ()
+
+    reply_to = current.payload.get("reply_to_message_id")
+    question = next((e for e in recent if str(e.payload.get("message_id")) == str(reply_to)),
+                    None) if reply_to is not None else None
+    heard = asks(question) if question is not None else ()
+    if not heard:
+        # the last question put by someone else; the agent's own remarks after it («Я не знаю,
+        # где я живу») do not take the person's turn away
+        question = None
+        for event in reversed(recent):
+            heard = asks(event)
+            if heard or not event.payload.get("author_is_bot"):
+                question = event
+                break
+    if question is None or not heard or question.actor_id == current.actor_id:
         return None
+    if question.target_id is not None and question.target_id != current.actor_id:
+        return None
+    text = said(current)
     answers = [t for t in read_thoughts(text, perspective="user", heard=heard)
                if any(e in {"ellipsis:answer", "ellipsis:polar"} for e in t.evidence)]
     if len(answers) != 1:

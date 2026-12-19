@@ -54,6 +54,10 @@ SCENARIOS = {
     # (fragments) a bare answer to the question just put to the speaker is the speaker's fact
     "answer_person": (_person("Ты откуда?", 1), "Из Москвы.", "Откуда я?"),
     "answer_polar": (_person("Ты замужем?", 1), "Нет.", "Я замужем?"),
+    "answer_work": (_person("Кем ты работаешь?", 1), "Учителем.", "Кем я работаю?"),
+    "answer_lives": (_person("Где ты живёшь?", 1), "В Казани.", "Где я живу?"),
+    # what one person answered stays theirs: another asks and gets nothing from it
+    "answer_other": (_person("Ты откуда?", 1), "Из Москвы.", _person("Откуда я?", 1)),
     # (Я7, with --images) a word nobody here speaks of, beside one people do: a guess to confirm
     "image_one": (_person("Взял кружку на кухне.", 1), "Я налил квас в кружку."),
     "image_web": (_person("Чайник опять сломался.", 1), "Я заварил отвар в чайнике."),

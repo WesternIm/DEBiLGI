@@ -89,3 +89,17 @@ def test_a_past_verb_without_a_subject_is_the_speakers(fragments):
         ("statement", False, "прийти", [("subject", "петя")])]
     assert answer("Сын приехал?", "Не приезжал") == []
     assert shape(read_thoughts("Много где работал"))[0][3][0] == ("subject", "ты")
+
+
+def test_the_unsaid_copula_of_an_answer_is_the_asked_predicate(language, monkeypatch):
+    from debilgi.cognition.dialogue_tasks import evaluate_task_progress, infer_dialogue_task
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_FRAGMENTS", "1")
+    task = infer_dialogue_task("Откуда я?", source_event_id="asked")
+    assert task.goal == "answer_question" and task.objective.predicate == "быть"
+    grounded = {"premises": ("kept answer",), "answer_slot": "откуда"}
+    on = evaluate_task_progress(task, "Ты из Москвы.", grounded).score
+    monkeypatch.delenv("DEBILGI_THOUGHT_FRAGMENTS")
+    off = evaluate_task_progress(task, "Ты из Москвы.", grounded).score
+    # the gate (0.45) is the arbiter's; the answer now meets it, and did not before
+    assert off < 0.45 <= on

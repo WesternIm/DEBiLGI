@@ -654,6 +654,13 @@ def evaluate_task_progress(
 
     overlap = sum(_in_lemmas(term) for term in focus) / len(focus) if focus else 0.0
     predicate_fit = float(bool(objective.predicate and _in_lemmas(objective.predicate)))
+    if not predicate_fit and objective.predicate and candidate_clause is not None:
+        from debilgi.config import thought_fragments_enabled
+
+        # (fragments) «Откуда я?» — «Ты из Москвы»: the unsaid copula of the answer is the
+        # asked predicate, as the parser reads it
+        predicate_fit = float(thought_fragments_enabled()
+                              and candidate_clause.implicit_predicate == objective.predicate)
     polar_question = bool(objective.question_word is None and objective.predicate)
     polar = float(polar_question and bool(set(words[:2]) & {"да", "нет"}))
     grounded = float(bool(metadata.get("premises") or metadata.get("reasoning_evidence")))

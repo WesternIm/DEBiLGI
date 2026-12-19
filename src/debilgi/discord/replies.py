@@ -2076,7 +2076,10 @@ class SafeMentionReplyService:
                                 "curiosity_licensed": proposal.operation == "curiosity",
                                 # (answer on records) the reader that made the answer reads the
                                 # surface back as the very thought planned
-                                "thought_read_back": proposal.operation == "infer_on_records"
+                                "thought_read_back": (
+                                    proposal.operation == "infer_on_records"
+                                    or proposal.operation == "retrieve_proposition"
+                                    and _fragments_enabled())
                                 and _reads_back(text, message.claim),
                                 "repair_licensed": proposal.operation == "repair",
                                 "report_licensed": proposal.operation == "acknowledge_report",
@@ -2801,6 +2804,15 @@ class SafeMentionReplyService:
         rendered = render_message_content(content, event.payload)
         cleaned = _WHITESPACE_RE.sub(" ", rendered).strip()
         return DEFAULT_ADDRESSING.analyze(cleaned).content_text[: self._context_character_limit]
+
+
+def _fragments_enabled() -> bool:
+    """(fragments) A fact kept from a bare answer («Кем ты работаешь?» — «Учителем») is
+    said back in full («Ты работаешь учителем»); the reader that kept it vouches for the
+    wording, as it does for an answer on records."""
+    from debilgi.config import thought_fragments_enabled
+
+    return thought_fragments_enabled()
 
 
 def _reads_back(text: str, claim) -> bool:
