@@ -114,6 +114,16 @@ def thought_fragments_enabled() -> bool:
         "DEBILGI_THOUGHT_FRAGMENTS", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_dispute_enabled() -> bool:
+    """``DEBILGI_THOUGHT_DISPUTE=1`` (with ``DEBILGI_THOUGHT_FRAGMENTS``): when a person says of
+    themselves something other than they said before («Не, я из Бишкека» after «я из Казани»),
+    the turn is marked as going against their own word, a «нет» only counts against the agent's
+    reply when it is about what that reply said, and how to answer such a turn is learned from
+    how people answer it. Off: as before. Read per call."""
+    return thought_fragments_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_DISPUTE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_wide_enabled() -> bool:
     """``DEBILGI_THOUGHT_WIDE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes more of
     what people actually write as thoughts: a zero copula before a place («я из России», «у

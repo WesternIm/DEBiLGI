@@ -1291,6 +1291,11 @@ class MeaningIntentRepository:
         outcome = feedback.kind
         effect = None
         reward = feedback.reward if feedback.is_learnable() and not nearest_turn else None
+        if (feedback.kind in {"explicit_rejection", "contextual_correction"}
+                and _puts_right_something_else(event, claim)):
+            # (dispute) «Не, я из Бишкека» after «Ты работаешь сварщиком»: the person puts right
+            # what they said of themselves, not what the reply said; the reply is not wrong
+            outcome, reward = "own_word_changed", None
         if event.event_type in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}:
             content = str(event.payload.get("content", ""))
             words = set(tokenize(content.casefold()))
@@ -1752,3 +1757,26 @@ class MeaningIntentRepository:
                 abs(float(row["estimate"])),
             ) for row in rows if row["action_json"]
         )
+
+
+def _puts_right_something_else(event: Event, claim: dict) -> bool:
+    """(``DEBILGI_THOUGHT_DISPUTE``) The person's «нет, …» says something on another verb than
+    the reply it follows: it corrects their own earlier word, not that reply."""
+    from debilgi.config import thought_dispute_enabled
+
+    if not thought_dispute_enabled() or claim.get("clause_kind") == "question":
+        return False
+    if event.event_type not in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}:
+        return False
+    from debilgi.language.canonical_claims import fact_thought
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    content = str(event.payload.get("content", ""))
+    structure = analyze_structured_utterance(content)
+    said = fact_thought(structure) if structure.corrections else None
+    thoughts = [said] if said is not None else [
+        t for t in read_thoughts(content, perspective="user") if t.clause_kind == "statement"]
+    replied = (claim.get("predicate") or {}).get("lemma")
+    return bool(thoughts) and bool(replied) and all(
+        t.predicate.lemma != replied for t in thoughts)

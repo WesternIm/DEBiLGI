@@ -900,6 +900,12 @@ def turn_features(text: str) -> frozenset[str]:
     value = lexical_valence(text)
     if value is not None:
         result.add("valence:" + ("negative" if value < 0 else "positive"))
+    from debilgi.config import thought_dispute_enabled
+
+    if thought_dispute_enabled() and structure.corrections:
+        # (dispute) «Нет, я из Бишкека»: the turn goes against a word said before it; what to
+        # answer to that is learned from how people answer it, as for any other turn
+        result.add("dispute:correction")
     return frozenset(result)
 
 
@@ -920,7 +926,7 @@ def transformation_rule(prompt: str, form: dict) -> dict:
                       and not any(marker in f for marker in
                                   (":gender:", ":number:", ":case:", ":animacy:"))
                       and (not f.startswith("slot:") or f[5:] in bindings)
-                      and (bound or f.startswith(("turn:", "tone:", "valence:"))
+                      and (bound or f.startswith(("turn:", "tone:", "valence:", "dispute:"))
                            or "turn:self_report" in features
                            and f.startswith(("person:", "tense:"))))
     target = sorted({"meaning:" + form["meaning"], "clause:" + form["clause_kind"],
