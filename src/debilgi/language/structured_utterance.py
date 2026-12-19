@@ -533,6 +533,8 @@ def _analyze_structure(
         niche_signals.append("direct_address")
 
     clauses: list[ClauseFrame] = []
+    if _fragments():
+        token_cards = _edge_unknowns_as_markers(_bare_negations_as_answers(token_cards, text))
     mutable_cards = token_cards
     clause_ranges = _clause_ranges(sentence.tokens, tuple(token_cards))
     for clause_index, (start, end) in enumerate(clause_ranges):
@@ -2034,6 +2036,62 @@ def _possessed_by_pp(cards, complements) -> bool:
     """(wide) One of the complements is «у» + owner: «у меня кот»."""
     return any(cards[c.preposition_index].lemma == "у" for c in complements
                if getattr(c, "preposition_index", None) is not None)
+
+
+def _edge_unknowns_as_markers(cards: list) -> list:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) «Я из Омска кст»: a word the dictionary does not know, at
+    the very start or end of the line, where the clause is whole without it, is a word about the
+    talk (as «кстати», «лол» are), not a part of the clause it stands next to."""
+    words = [i for i, c in enumerate(cards) if c.surface[:1].isalnum()]
+    if len(words) < 3:
+        return cards
+    out = list(cards)
+    for i in (words[0], words[-1]):
+        card = out[i]
+        if card.part_of_speech is None and card.morphology_known is False and (
+                card.entity_kind is None):
+            out[i] = replace(card, semantic_role="pragmatic_marker")
+    return out
+
+
+def _states_after(text: str, word: str) -> bool:
+    """What the line says after a bare «не»: a clause that asks nothing."""
+    at = text.casefold().find(word.casefold())
+    rest = text[at + len(word):].lstrip(" ,.!)(…") if at >= 0 else ""
+    if not rest:
+        return True  # «Не.» alone is the answer word
+    if "?" in rest:
+        return False
+    after = _cached_structure(rest)
+    return bool(after.clauses) and all(
+        c.question_target_index is None and c.clause_kind != "question" for c in after.clauses)
+
+
+def _bare_negations_as_answers(cards: list, text: str) -> list:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) «Не, я из Бишкека»: a negating particle with no word after
+    it to negate is the answer word «нет» said short, the way people say it in chat. It takes the
+    reading the dictionary gives «нет», so a correction, a polar answer and the stripped answer word
+    all see it; the written word stays as it was. Only before a statement: «не, ты чё» pushes
+    back and asks, it puts nothing right."""
+    out = list(cards)
+    for i, card in enumerate(out):
+        if card.lemma != "не" or card.part_of_speech != "particle":
+            continue
+        after = next((c for c in out[i + 1:]), None)
+        if after is not None and after.surface[:1].isalnum():
+            continue
+        before = next((c for c in reversed(out[:i]) if c.surface[:1].isalnum()), None)
+        if before is not None and not any(
+                c.surface in {",", ".", "!", "?", "…", ")", "("} for c in out[out.index(before):i]):
+            continue
+        if not _states_after(text, card.surface):
+            continue
+        answer = _cached_structure("нет").tokens[0]
+        out[i] = replace(
+            answer, index=card.index, clause_index=card.clause_index, surface=card.surface,
+            normalized=card.normalized, corrected_form=card.corrected_form,
+            confidence=card.confidence)
+    return out
 
 
 def _fragments() -> bool:

@@ -103,3 +103,48 @@ def test_the_unsaid_copula_of_an_answer_is_the_asked_predicate(language, monkeyp
     off = evaluate_task_progress(task, "Ты из Москвы.", grounded).score
     # the gate (0.45) is the arbiter's; the answer now meets it, and did not before
     assert off < 0.45 <= on
+
+
+def test_a_bare_ne_is_the_answer_word(fragments):
+    # «Не, я из Бишкека»: «не» with nothing after it to negate is «нет», a correction
+    structure = structured_utterance.analyze_structured_utterance("Не, я живу в Бишкеке")
+    assert structure.corrections and structure.tokens[0].lemma == "нет"
+    assert structure.tokens[0].surface == "не"
+    # «не» before the word it negates stays a negation
+    kept = structured_utterance.analyze_structured_utterance("Я не живу в Бишкеке")
+    assert not kept.corrections and kept.tokens[1].lemma == "не"
+
+
+def test_a_bare_ne_off_stays_a_particle(language):
+    structure = structured_utterance.analyze_structured_utterance("Не, я живу в Бишкеке")
+    assert not structure.corrections and structure.tokens[0].lemma == "не"
+
+
+def test_an_unknown_word_at_the_edge_is_about_the_talk(fragments):
+    assert shape(read_thoughts("Я живу в Омске кст", perspective="user")) == [
+        ("statement", False, "жить", [("subject", "ты"), ("location", "омск")])]
+
+
+def test_a_number_counts_the_word_after_it(fragments):
+    [thought] = read_thoughts("Я знаю 4 языка", perspective="user")
+    obj = thought.dependencies[1].argument
+    assert (obj.head.lemma, obj.head.surface, [m.lemma for m in obj.modifiers]) == (
+        "язык", "языка", ["4"])
+    [having] = read_thoughts("У меня есть 3 брата", perspective="user")
+    assert shape([having]) == [
+        ("statement", False, "быть", [("subject", "брат"), ("topic", "ты")])]
+
+
+def test_numbers_off_are_not_read(language):
+    assert read_thoughts("Я знаю 4 языка", perspective="user") == ()
+
+
+def test_my_brother_is_one_person(fragments):
+    from debilgi.language.semantic_graph import moves_on_records
+
+    records = tuple(read_thoughts("Мой брат Петя живёт в Туле", perspective="user"))
+    [question] = read_thoughts("Где живёт мой брат?", perspective="user")
+    kind, answer = moves_on_records(question, records)[0]
+    assert kind == "answer"
+    assert [(d.role, d.argument.head.lemma) for d in answer.dependencies] == [
+        ("subject", "брат"), ("location", "тула")]

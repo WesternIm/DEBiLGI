@@ -143,6 +143,25 @@ def _written(event: Event) -> str:
     return render_message_content(str(event.payload.get("content") or ""), event.payload).strip()
 
 
+def _fragments_on() -> bool:
+    from debilgi.config import thought_fragments_enabled
+
+    return thought_fragments_enabled()
+
+
+def _of_speaker(thought) -> bool:
+    """A thought whose subject is the one who said it (read from the user's side, «ты»)."""
+    return any(d.role == "subject" and d.argument.head.lemma == "ты" and not d.argument.modifiers
+               for d in thought.dependencies)
+
+
+def _of_named(thought) -> bool:
+    """A thought whose subject is a person named by name («Петя»)."""
+    from debilgi.language.semantic_graph import named
+
+    return any(d.role == "subject" and named(d.argument.head.lemma) for d in thought.dependencies)
+
+
 def _named_inside(text: str) -> bool:
     """A capital past the first word: the one sign of a name that the lower-cased reading of the
     turn loses, and the only reason to read the turn again as written."""
@@ -1083,7 +1102,7 @@ class PropositionMemory:
             return
         thoughts = []
         structure = event.meaning
-        thought = fact_thought(structure)
+        thought = whole = fact_thought(structure)
         from debilgi.config import thought_answer_enabled
 
         if (not structure.corrections and thought_answer_enabled()
@@ -1096,9 +1115,19 @@ class PropositionMemory:
                     if t.clause_kind == "statement" and t.predicate_class == "copular"]
             if len(read) == 1:
                 thought = read[0]
+        if whole is None and _fragments_on():
+            # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
+            # whole line is not one fact, the thought reader reads it clause by clause; what is
+            # said of the speaker or of someone named is kept, a clause about anything else
+            # («народу было тьма») waits for a line of its own
+            read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
+                    if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t))]
+            if read:
+                thoughts.extend(read)
+                thought = None
         if thought:
             thoughts.append(thought)
-        elif not structure.corrections:
+        elif not structure.corrections and not thoughts:
             # Preserve the conservative sentence adapter for multi-sentence inputs.
             for sentence in proposition_sentences(structure.text):
                 if sentence == structure.text:

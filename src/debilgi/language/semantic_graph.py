@@ -1109,12 +1109,62 @@ def own_answer(
     return max(seen, key=lambda item: item[0])[1] if seen else None
 
 
+def _counted(token, tokens, dependencies) -> list | None:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) «Я знаю 4 языка»: a number written before a word that
+    fills a role tells how many of it; it goes with that word as its count, and the word keeps
+    the form it was said in («языка»), so it can be said back the same way."""
+    from debilgi.config import thought_fragments_enabled
+
+    if not thought_fragments_enabled() or token.part_of_speech != "number":
+        return None
+    after = next((t for t in tokens if t.index > token.index and t.surface[:1].isalnum()), None)
+    if after is None:
+        return None
+    for i, dep in enumerate(dependencies):
+        head = dep.argument.head
+        if head.surface == after.surface and head.lemma == after.lemma and not any(
+                m.part_of_speech == "number" for m in dep.argument.modifiers):
+            count = ConceptLexeme(token.surface, token.surface, "number")
+            kept = replace(head, features=tuple(sorted(
+                {**dict(head.features), "count": token.surface}.items())))
+            out = list(dependencies)
+            out[i] = replace(dep, argument=replace(
+                dep.argument, head=kept, modifiers=(count, *dep.argument.modifiers)))
+            return out
+    return None
+
+
+def _counted_subject(tokens, held) -> list:
+    """The one noun right after a number (``DEBILGI_THOUGHT_FRAGMENTS``), as the subject."""
+    from debilgi.config import thought_fragments_enabled
+
+    if not thought_fragments_enabled():
+        return []
+    found = [t for t in tokens if t.part_of_speech == "noun" and t.index not in held
+             and t.index > 0 and tokens[t.index - 1].part_of_speech == "number"]
+    return found if len(found) == 1 else []
+
+
 def _one_named(argument: ConceptArgument) -> bool:
     """An argument that names one person or thing: a name, or a noun with its possessor («брат
     Оли»). «Петя — врач» says what Петя is, not who «врач» is: it is no identity."""
     head = argument.head
     return head.part_of_speech in {"noun", "proper_noun"} and (
-        bool(argument.postmodifiers) or bool(head.entity_kind) or named(head.lemma))
+        bool(argument.postmodifiers) or bool(head.entity_kind) or named(head.lemma)
+        or _owned_by_speaker(argument))
+
+
+_SPEAKER_OWNERS = frozenset({"мой", "твой", "наш", "ваш"})
+
+
+def _owned_by_speaker(argument: ConceptArgument) -> bool:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) «мой брат»: one person too, the one of whoever speaks. A
+    record of it is only ever read against the same speaker's words, so «твой брат» in it and in
+    their question is the same one."""
+    from debilgi.config import thought_fragments_enabled
+
+    return thought_fragments_enabled() and any(
+        m.lemma in _SPEAKER_OWNERS for m in argument.modifiers)
 
 
 def named(lemma: str) -> bool:
@@ -2444,6 +2494,10 @@ def parse_proposition(
             and dict(t.grammatical_features).get("case") == "nominative"
             and t.lemma not in {"это", "что", "кто"} and t.index not in held
         ]
+    if language and not subjects:
+        # (fragments) «у меня есть 3 брата», «мне 27 лет»: a word counted by a number before it
+        # takes the case the number asks for, never the nominative; it is still the subject
+        subjects = _counted_subject(tokens, held)
     if possessors and not subjects and person_source is not None and dict(
             person_source.grammatical_features).get("person") == "third":
         # (inference) «Где живёт мать Кости?», «Что любит дочь Вани?»: with no subject, the one
@@ -2778,6 +2832,8 @@ def parse_proposition(
             )
         elif token.lemma == "не" or token.semantic_role in {"function_word", "pragmatic_marker"}:
             continue
+        elif (counted := _counted(token, tokens, dependencies)) is not None:
+            dependencies = counted
         else:
             return None
     if tree and action_index is not None:

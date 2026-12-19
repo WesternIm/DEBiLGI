@@ -53,7 +53,8 @@ def show(rows, turns) -> None:
                     print(f"  кандидат: {score.get('text')!r} | {verdict} | "
                           f"балл {round(score.get('total', 0), 2)}")
         print("  ответил:", repr(row["sent_text"]) if row.get("sent_text")
-              else f"молчит ({row.get('failure_reason')})")
+              else f"молчит ({row.get('failure_reason')})",
+              f"[{row.get('source')}]" if row.get("source") else "")
 
 
 def main() -> None:

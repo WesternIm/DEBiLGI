@@ -139,3 +139,19 @@ async def test_off_nothing_new_is_kept(tmp_path, monkeypatch):
         assert await database.fetchall("SELECT 1 FROM language_dialogue_reports") == []
     finally:
         await database.close()
+
+
+async def test_the_speakers_clauses_of_a_longer_line_are_kept(tmp_path, flags):
+    database, _ = await remembered(tmp_path, (
+        turn("a", 3, "Работаю сварщиком, уже лет 5", 60),
+        turn("b", 3, "Мой брат Петя живёт в Туле", 50),
+        turn("c", 3, "Ходил на концерт, народу была тьма", 40),
+    ))
+    try:
+        rows = await database.fetchall(
+            "SELECT source_event_id, predicate FROM meaning_claims ORDER BY source_event_id, "
+            "predicate")
+        # «народу была тьма» says nothing of the speaker or of anyone named
+        assert [tuple(r) for r in rows] == [("a", "работать"), ("b", "быть"), ("b", "жить")]
+    finally:
+        await database.close()
