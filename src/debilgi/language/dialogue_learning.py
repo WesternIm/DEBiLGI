@@ -4803,7 +4803,7 @@ class DialogueStructureLearning:
         if known is None:
             texts = tuple(dict.fromkeys(r["content"] or "" for r in rows))
             known = await asyncio.to_thread(
-                lambda: frozenset(k for t in texts for k in verb_slots(t)))
+                lambda: frozenset(k for t in texts for k in heard_slots(t)))
             self._islands = {key: known}
         return known
 
@@ -5599,7 +5599,23 @@ def verb_slots(text: str) -> tuple[tuple, ...]:
         if clause.predicate_index is None or tokens[clause.predicate_index].part_of_speech != (
                 "verb"):
             continue
-        verb = tokens[clause.predicate_index].lemma
+        anchor = clause.predicate_index
+        verb = tokens[anchor].lemma
+        after = anchor + 1
+        if after < len(tokens) and tokens[after].part_of_speech == "verb" and not dict(
+                tokens[after].grammatical_features).get("mood"):
+            # «на кого будешь поступать?», «хочу работать врачом»: the words are the infinitive's,
+            # the finite verb before it only carries the person and the tense
+            anchor, verb = after, tokens[after].lemma
+        subjects = [*clause.subject_indices]
+        if clause.question_target_index is not None:
+            subjects.append(clause.question_target_index)
+        for index in subjects:
+            # «кто не любит?», «я люблю»: who does the verb, with the number the verb takes
+            slot = _subject_slot(tokens[index], tokens[clause.predicate_index]) if index < len(
+                tokens) else None
+            if slot is not None:
+                found.append((tokens[clause.predicate_index].lemma, *slot))
         parts = [(c.preposition_index, i) for c in clause.complements for i in c.object_indices]
         parts += [(None, i) for i in (*clause.direct_object_indices,
                                       *clause.indirect_object_indices,
@@ -5615,9 +5631,9 @@ def verb_slots(text: str) -> tuple[tuple, ...]:
             parts.append((before, index))
         for before, index in parts:
             if index >= len(tokens) or any(
-                    t.part_of_speech == "verb" for t in tokens[min(index, clause.predicate_index)
-                                                               + 1:max(index,
-                                                                       clause.predicate_index)]):
+                    t.part_of_speech == "verb" for t in tokens[min(index, anchor)
+                                                               + 1:max(index, anchor)]
+                    if t is not tokens[clause.predicate_index]):
                 continue  # another verb stands between: the word is that verb's, not this one's
             if before is None:
                 # «живу с мамой»: the preposition the reader left out of the link, read off the
@@ -5638,11 +5654,48 @@ def _slot_of(token, preposition) -> tuple | None:
     case = dict(token.grammatical_features).get("case")
     if token.part_of_speech not in {"noun", "pronoun"} or case in {None, "nominative"}:
         return None
+    if token.part_of_speech == "noun" and any(
+            "Fixd" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(token.surface)[:1]):
+        # «на Мане была»: a word that never changes its ending shows no case at all, so the
+        # case the reader gave it says nothing of how people use the verb
+        return None
     if token.lemma in {"кто", "что"}:
         animate = token.lemma == "кто"
     else:
         animate = dict(token.grammatical_features).get("animacy") == "animate"
     return (preposition, case, animate)
+
+
+_PERSONAL = {"я", "ты", "мы", "вы", "он", "она", "они"}
+
+
+def _subject_slot(token, verb) -> tuple | None:
+    """(None, «nominative <number>», animate) for a word that does the verb: «кто» and «я»
+    with «любит», «люблю»; the verb's number keeps «кто не зовут?» apart from «кто не любит?»,
+    since people say «зовут» with no one doing it."""
+    features = dict(token.grammatical_features)
+    if token.part_of_speech not in {"noun", "pronoun"} or features.get("case") != "nominative":
+        return None
+    if token.lemma in {"кто", "что"}:
+        animate = token.lemma == "кто"
+    elif token.lemma in _PERSONAL:
+        animate = True
+    elif token.part_of_speech == "noun" and features.get("animacy"):
+        animate = features.get("animacy") == "animate"
+    else:
+        return None
+    number = dict(verb.grammatical_features).get("number")
+    if number and features.get("number") and features["number"] != number:
+        # «меня зовут Женя»: a word that does not agree with the verb is not who does it;
+        # such a doer is never heard, so a reply that asks one («кто не зовут?») stays apart
+        return (None, "nominative unagreed", animate)
+    return (None, f"nominative {number}" if number else "nominative", animate)
+
+
+def heard_slots(text: str) -> tuple[tuple, ...]:
+    """The slots a line of people attests: ``verb_slots`` without the words that do not agree
+    with their verb, since those are not who does it."""
+    return tuple(k for k in verb_slots(text) if k[2] != "nominative unagreed")
 
 
 def unattested_slots(text: str, islands, bound_verbs) -> list[tuple]:
@@ -5656,6 +5709,10 @@ def unattested_slots(text: str, islands, bound_verbs) -> list[tuple]:
                        == "preposition" else None) for i in asked}
     shapes |= {(None, "asked", tokens[i].lemma) for i in asked
                if tokens[i].part_of_speech not in {"noun", "pronoun", "adjective"}}
+    shapes |= {_subject_slot(tokens[c.question_target_index], tokens[c.predicate_index])
+               for c in structure.clauses
+               if c.question_target_index is not None and c.predicate_index is not None
+               and c.question_target_index < len(tokens)}
     return [slot for slot in verb_slots(text) if slot[0] in bound_verbs and slot not in islands
             and slot[1:] in shapes]
 
@@ -5771,7 +5828,7 @@ def reverse_reaction_check(plan, parts, prompt: str, text: str,
                        if slot["binding"] == "prompt" and slot["part"] == "verb"
                        for t in reaction_slot_tokens(source, slot)}
         # the person's own line counts too: they have just used the verb so
-        heard = set(islands) | set(verb_slots(prompt))
+        heard = set(islands) | set(heard_slots(prompt))
         if bound_verbs and (unattested_slots(text, heard, bound_verbs)
                             or form_asked_slots(core.slots, bound_verbs) - heard):
             issues.append("unattested_word_slot")

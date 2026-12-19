@@ -2,11 +2,11 @@
 learned reply only as people of the server were heard to use that verb (or the person just
 did). The slots are read by the reader from human lines; nothing is listed by hand."""
 
-from debilgi.language.dialogue_learning import unattested_slots, verb_slots
+from debilgi.language.dialogue_learning import heard_slots, unattested_slots, verb_slots
 
 
 def heard(*lines):
-    return {slot for line in lines for slot in verb_slots(line)}
+    return {slot for line in lines for slot in heard_slots(line)}
 
 
 def test_slots_people_use_with_a_verb():
@@ -34,3 +34,20 @@ def test_a_verb_goes_only_where_people_put_it():
 def test_only_the_verbs_taken_from_the_person():
     # a reply learned whole from people is not checked: its verb was not put there
     assert not unattested_slots("кем живёшь?", set(), set())
+
+
+def test_who_does_the_verb():
+    # «кто не любит?» asks who does it, as people say «я люблю»
+    islands = heard("я люблю кошек", "Привет, меня зовут Женя", "Как зовут твоего кота?",
+                    "На работе парни всегда звали меня буржуем")
+    verbs = {"любить", "звать"}
+    assert not unattested_slots("да, конечно, кто не любит?)", islands, verbs)
+    # «меня зовут Женя»: Женя does not agree with «зовут», so it is not who does it,
+    # and no one does «зовут» as «кто» does it
+    assert ("звать", None, "nominative unagreed", True) not in islands
+    assert unattested_slots("да, конечно, кто не зовут?)", islands, verbs)
+
+
+def test_words_after_an_infinitive_are_the_infinitive_s():
+    assert verb_slots("На кого будешь поступать ?") == (("поступать", "на", "accusative", True),)
+    assert ("работать", None, "instrumental", True) in verb_slots("хочу работать врачом")
