@@ -2030,7 +2030,73 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                         "infer_on_records", premises, goal.question_word),)
 
 
+def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_DISPUTE``) «Не, я в Бишкеке живу» from someone whose record says
+    «живу в Москве»: what they said before, held up against what they say now, made from that
+    record alone («Я помню, что ты живёшь в Москве»). It is one more thing the agent can say;
+    whether it says it, or just takes the new word, is chosen as any reply is, and how the person
+    takes it moves that choice. Nothing is made when no record of theirs says otherwise."""
+    from debilgi.config import thought_dispute_enabled
+    from debilgi.language.semantic_graph import read_thoughts
+
+    if not thought_dispute_enabled():
+        return ()
+    said = [t for t in read_thoughts(context.written_prompt or context.prompt, perspective="user")
+            if t.clause_kind == "statement" and _of_hearer(t)]
+    if not said:
+        return ()
+    held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions
+            if t.clause_kind == "statement" and _of_hearer(t)]
+    putting_right = bool(context.structure.corrections)
+    for now in said:
+        before = [(r, t) for r, t in held if _says_otherwise(now, t, putting_right)]
+        if not before:
+            continue
+        record, then = before[0]
+        remembering = ClauseThought(
+            ConceptLexeme("помнить", "помню", "verb",
+                          (("number", "singular"), ("person", "first"), ("tense", "present"))),
+            (SemanticDependency("subject", ConceptArgument(ConceptLexeme(
+                "я", "я", "pronoun", (("case", "nominative"), ("number", "singular"),
+                                      ("person", "first"))), grammatical_case="nominative")),),
+            confidence=then.confidence or 0.8, evidence=(record.source_event_id,))
+        premise = SemanticEvidence(record.meaning_id, "learned_fact", record.text,
+                                   replace(then, evidence=(record.source_event_id,)))
+        plan = MessagePlan(goal, remembering, recalled=replace(then, clause_kind="statement"))
+        return (DerivedPlan(plan, "recall_own_word", (premise,), None),)
+    return ()
+
+
+def _of_hearer(thought: ClauseThought) -> bool:
+    return any(d.role == "subject" and d.argument.head.lemma == "ты"
+               and not d.argument.modifiers for d in thought.dependencies)
+
+
+def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool = False) -> bool:
+    """Two words of one person on the same verb, at the same time, that cannot both hold: the
+    same thing said once with «не» and once without, or, when the person says «нет, …», the same
+    place filled by another thing («Нет, я в Бишкеке живу» after «живу в Москве»). Without their
+    «нет» another thing in the same place is just one more («читал книгу», «читал журнал»)."""
+    if now.predicate.lemma != then.predicate.lemma:
+        return False
+    if (dict(now.predicate.features).get("tense", "present")
+            != dict(then.predicate.features).get("tense", "present")):
+        return False
+    a = {d.role: d.argument for d in now.dependencies if d.role != "subject"}
+    b = {d.role: d.argument for d in then.dependencies if d.role != "subject"}
+    shared = set(a) & set(b)
+    if not shared:
+        return False
+    differ = [r for r in shared if a[r].head.lemma != b[r].head.lemma]
+    if differ:
+        return putting_right and now.negated == then.negated and len(differ) == len(shared)
+    return now.negated != then.negated
+
+
 def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    recall = _plan_recall(context, goal)
+    if recall:
+        return recall
     inferred = _plan_on_records(context, goal)
     if inferred:
         return inferred

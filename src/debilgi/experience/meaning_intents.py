@@ -1291,6 +1291,11 @@ class MeaningIntentRepository:
         outcome = feedback.kind
         effect = None
         reward = feedback.reward if feedback.is_learnable() and not nearest_turn else None
+        if (feedback.kind == "conversation_continued" and prior["operation"] == "recall_own_word"
+                and _asks_back_bare(event)):
+            # (dispute) «чё?» to «Я помню, что ты живёшь в Москве»: the reminder did not land;
+            # that is what the person did with it, and it counts against saying it again
+            outcome, reward = "recall_not_understood", -0.5
         if (feedback.kind in {"explicit_rejection", "contextual_correction"}
                 and _puts_right_something_else(event, claim)):
             # (dispute) «Не, я из Бишкека» after «Ты работаешь сварщиком»: the person puts right
@@ -1780,3 +1785,19 @@ def _puts_right_something_else(event: Event, claim: dict) -> bool:
     replied = (claim.get("predicate") or {}).get("lemma")
     return bool(thoughts) and bool(replied) and all(
         t.predicate.lemma != replied for t in thoughts)
+
+
+def _asks_back_bare(event: Event) -> bool:
+    """(``DEBILGI_THOUGHT_DISPUTE``) A question that says nothing of its own («чё?», «в смысле?»):
+    the reply it answers was not understood."""
+    from debilgi.config import thought_dispute_enabled
+
+    if not thought_dispute_enabled():
+        return False
+    content = str(event.payload.get("content", ""))
+    if "?" not in content:
+        return False
+    from debilgi.language.semantic_graph import read_thoughts
+
+    return not any(t.clause_kind == "statement" or t.dependencies
+                   for t in read_thoughts(content, perspective="user"))

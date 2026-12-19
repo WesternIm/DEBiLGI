@@ -170,6 +170,9 @@ class MessagePlan:
     known_slots: tuple[tuple[str, str, str], ...] = ()
     hypothesis: tuple[tuple[str, str], ...] = ()
     deliberation: dict = field(default_factory=dict, compare=False)
+    # (dispute) what the person said before, held up against what they say now: «Я помню, что
+    # ты живёшь в Москве»; the claim is the remembering, this is what is remembered
+    recalled: ClauseThought | None = None
 
     @property
     def review(self):
@@ -198,8 +201,8 @@ class MessagePlan:
         data = identity_graph(self)
         data.pop("deliberation", None)  # choice state is not propositional identity
         # Additive optional acts must not orphan existing learned plan keys.
-        for name in ("knowledge_limit", "speech_act", "clarification"):
-            if data[name] is None:
+        for name in ("knowledge_limit", "speech_act", "clarification", "recalled"):
+            if data.get(name, ...) is None:
                 data.pop(name)
         for name in ("mixture", "known_slots", "hypothesis"):
             if not data[name]:
@@ -898,6 +901,10 @@ class ResponseComposer:
                 record["status"] = "unrealized_knowledge_subject"
                 return ()
         reason = realize_thought(plan.reason, limit=1) if plan.reason else ()
+        recalled = realize_thought(plan.recalled, limit=1) if plan.recalled else ()
+        if plan.recalled and not recalled:
+            record["status"] = "unrealized_recalled"
+            return ()
         condition = realize_thought(plan.condition, limit=1) if plan.condition else ()
         follow_up = realize_thought(plan.follow_up, limit=1) if plan.follow_up else ()
         extras = tuple(realize_thought(t, limit=1) for t in plan.additional_claims)
@@ -920,6 +927,8 @@ class ResponseComposer:
                 checked.append((question, embedded[0]))
             if reason:
                 checked.append((plan.reason, reason[0]))
+            if recalled:
+                checked.append((plan.recalled, recalled[0]))
             if condition:
                 checked.append((plan.condition, condition[0]))
             if follow_up:
@@ -953,6 +962,16 @@ class ResponseComposer:
                     claim.role_order,
                     claim.confidence,
                     "knowledge_limit",
+                    None,
+                )
+            if recalled:
+                # «Я помню» + what is remembered, as the clause it was said in
+                r = recalled[0].text.rstrip(".?!")
+                surface = ProductiveSurface(
+                    claim.text.rstrip(".?!") + ", что " + r[:1].lower() + r[1:] + ".",
+                    tuple(dict.fromkeys(role for _, part in checked for role in part.role_order)),
+                    min(part.confidence for _, part in checked),
+                    "message_plan",
                     None,
                 )
             if reason or condition or follow_up or extras:

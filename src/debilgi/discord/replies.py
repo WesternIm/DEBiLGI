@@ -1663,6 +1663,17 @@ class SafeMentionReplyService:
                     checked_surfaces[proposal.plan.key] = surfaces
                     plan_decisions[proposal.plan.key] = option
             proposals = tuple(plans)
+            for recall in (p for p in planning.proposals if p.operation == "recall_own_word"):
+                # (dispute) what the person said before stands beside the learned reactions to
+                # their new word; which one is said is the policy's choice like any other
+                surfaces = composer.compose(
+                    recall.plan, (*recall.patterns, *context.dependency_patterns))
+                examined.append({"plan_key": recall.plan.key, "meaning": "recall_own_word",
+                                 "activation": recall.plan.claim.confidence,
+                                 "passed": bool(surfaces)})
+                if surfaces:
+                    proposals = (*proposals, recall)
+                    checked_surfaces[recall.plan.key] = surfaces
             if boredom is not None and proposals and self._meaning_intents is not None:
                 # What this person pressed again after this operation (4.41) meets alternatives:
                 # the honest limit about the very request, else a question about it (4.40).

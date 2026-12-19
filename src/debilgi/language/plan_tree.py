@@ -168,6 +168,7 @@ def thought_to_tree(plan) -> dict:
     for extra in plan.additional_claims:
         add(extra, "coordination")
     add(plan.follow_up, "coordination")
+    add(getattr(plan, "recalled", None), "complement")
     limit = plan.knowledge_limit
     if limit is not None and limit.question is not None:
         add(limit.question, "embedded_wh" if limit.question_word else "embedded_polar")
