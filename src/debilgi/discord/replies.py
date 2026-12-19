@@ -1613,6 +1613,8 @@ class SafeMentionReplyService:
             # (islands, flag only) how people here use each verb
             composer.word_islands = await (
                 self._semantic_assimilation.dialogue_learning.word_islands(event))
+            if composer.word_islands is not None and self._meaning_intents is not None:
+                composer.guess_experience = await self._meaning_intents.guess_experience(event)
         source_answers = (
             await learning.source_answers(event)
             if mode_decision.mode == "free_form" and observed_forms
@@ -2301,6 +2303,11 @@ class SafeMentionReplyService:
                     final_proposal,
                     decision=mode_decision,
                     pattern_id=decision.winner.metadata.get("exchange_pattern_id"),
+                    island_guess=(
+                        (decision.winner.metadata.get("reverse_check") or {}).get(
+                            "island_strength")
+                        if (decision.winner.metadata.get("reverse_check") or {}).get(
+                            "island_guess") else None),
                     basis=delivered_basis(
                         final_proposal.premises, decision.winner.metadata
                     ) if (decision.winner.metadata.get("fantasy")
@@ -2618,6 +2625,9 @@ class SafeMentionReplyService:
             if learning is not None:
                 # (islands, flag only) how people here use each verb
                 composer.word_islands = await learning.word_islands(event)
+                if composer.word_islands is not None and self._meaning_intents is not None:
+                    composer.guess_experience = await self._meaning_intents.guess_experience(
+                        event)
             surfaces = await asyncio.to_thread(
                 composer.compose, proposal.plan,
                 (*proposal.patterns, *context.dependency_patterns),

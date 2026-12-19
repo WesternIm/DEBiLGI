@@ -997,7 +997,7 @@ class MeaningIntentRepository:
         }
 
     async def finalize_selection(self, selection, proposal, *, decision=None, pattern_id=None,
-                                 basis=None):
+                                 basis=None, island_guess=None):
         """The arbiter commits the actually realizable meaning before delivery.
 
         Preserve the intention identity used by candidate metadata/receipts;
@@ -1050,7 +1050,10 @@ class MeaningIntentRepository:
                                           "choice": choice,
                                           "response_decision": response_behavior(decision),
                                           "exchange_pattern_id": pattern_id,
-                                          "basis": basis}),
+                                          "basis": basis,
+                                          # (islands, flag only) the wording was a guess
+                                          **({"island_guess": island_guess}
+                                             if island_guess is not None else {})}),
              selection.intention_id))
         return replace(selection, proposal=proposal, expected_reward=option["expected_reward"],
                        expected_outcome=option["expected_outcome"],
@@ -1255,6 +1258,20 @@ class MeaningIntentRepository:
             return None  # only the first message after the turn reads as the reaction to it
         return int(latest["response_message_id"])
 
+    async def guess_experience(self, event: Event) -> tuple[int, int]:
+        """(``DEBILGI_THOUGHT_ISLANDS``) How this person took the agent's guessed wordings so
+        far: (understood, not understood). A guess met with «чё?» did not land; one met with
+        anything else did. Only this person: a guess that lands with one may not with another."""
+        rows = await self._database.fetchall(
+            """SELECT c.outcome_type FROM language_meaning_intentions i
+               JOIN language_meaning_consequences c ON c.intention_id = i.intention_id
+               WHERE i.guild_id = ? AND i.user_id = ? AND i.sent_at < ?
+                 AND json_extract(i.selection_json, '$.island_guess') IS NOT NULL
+               ORDER BY i.sent_at DESC LIMIT 64""",
+            (event.guild_id, event.actor_id, event.utc_timestamp.isoformat()))
+        missed = sum(1 for r in rows if r["outcome_type"] == "guess_not_understood")
+        return len(rows) - missed, missed
+
     async def observe(self, event: Event) -> bool:
         if event.payload.get("author_is_bot") or event.actor_id is None:
             return False
@@ -1275,7 +1292,8 @@ class MeaningIntentRepository:
             # Removing a reaction does not mean endorsing its opposite.
             return False
         prior = await self._database.fetchone(
-            """SELECT intention_id, prompt_event_id, plan_json, response_text, operation
+            """SELECT intention_id, prompt_event_id, plan_json, response_text, operation,
+                      selection_json
                FROM language_meaning_intentions
                WHERE guild_id = ? AND channel_id = ? AND user_id = ?
                  AND response_message_id = ? AND status = 'sent'
@@ -1360,6 +1378,11 @@ class MeaningIntentRepository:
         if (event.event_type in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
                 and outcome in {"conversation_continued", "requested_information_received"}):
             outcome = await self._observe_answer(event, prior, plan, outcome)  # (4.44, flag only)
+        if (event.event_type in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
+                and "island_guess" in json.loads(prior["selection_json"] or "{}")
+                and _asks_back_bare(event, islands=True)):
+            # (islands) «чё?» to a guessed wording: the guess did not land with this person
+            outcome = "guess_not_understood"
         await self._database.execute(
             """INSERT OR IGNORE INTO language_meaning_consequences (
                 intention_id, event_id, outcome_type, semantic_effect_json,
@@ -1792,12 +1815,12 @@ def _puts_right_something_else(event: Event, claim: dict) -> bool:
         t.predicate.lemma != replied for t in thoughts)
 
 
-def _asks_back_bare(event: Event) -> bool:
+def _asks_back_bare(event: Event, islands: bool = False) -> bool:
     """(``DEBILGI_THOUGHT_DISPUTE``) A question that says nothing of its own («чё?», «в смысле?»):
     the reply it answers was not understood."""
-    from debilgi.config import thought_dispute_enabled
+    from debilgi.config import thought_dispute_enabled, thought_islands_enabled
 
-    if not thought_dispute_enabled():
+    if not (thought_islands_enabled() if islands else thought_dispute_enabled()):
         return False
     content = str(event.payload.get("content", ""))
     if "?" not in content:

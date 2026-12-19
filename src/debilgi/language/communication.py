@@ -1127,6 +1127,10 @@ class ResponseComposer:
                         {**DEBILGI_GENOME.traits(), **plan.review["personality"]},
                         plan.review.get("affect", {}), plan.review.get("relation", {}))
                 daring = drives.get("curiosity", 0.0) - drives.get("caution", 0.0)
+                # how this person took its guesses so far: trust in its own guessing, counted
+                # from an even start (a «чё?» lowers it, an answer raises it)
+                landed, missed = getattr(self, "guess_experience", (0, 0))
+                daring += (landed + 1) / (landed + missed + 2) - 0.5
                 if not drives or daring <= 0.0:
                     record["surface_checks"].append({
                         "text": surface.text, "issues": ["island_guess_declined"],

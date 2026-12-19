@@ -76,3 +76,16 @@ def test_a_like_verb_lends_its_slot_as_a_weaker_guess():
         ("переболеть", None, "instrumental", False))
     # a verb filled with nothing alike lends nothing
     assert islands.strength(("сидеть", None, "instrumental", False)) == 0.0
+
+
+def test_a_bare_question_after_a_guess_reads_as_not_understood(monkeypatch):
+    from types import SimpleNamespace
+
+    from debilgi.experience.meaning_intents import _asks_back_bare
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ISLANDS", "1")
+    monkeypatch.delenv("DEBILGI_THOUGHT_DISPUTE", raising=False)
+    said = lambda text: SimpleNamespace(payload={"content": text})  # noqa: E731
+    assert _asks_back_bare(said("чё?"), islands=True)
+    assert not _asks_back_bare(said("гриппом, весь день лежал"), islands=True)
+    assert not _asks_back_bare(said("чё?"))  # the dispute reading keeps its own flag
