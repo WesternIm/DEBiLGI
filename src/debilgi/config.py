@@ -124,6 +124,16 @@ def thought_dispute_enabled() -> bool:
         "DEBILGI_THOUGHT_DISPUTE", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_islands_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ISLANDS=1``: the agent puts a word of the person into a reply it learned
+    from people only where people of this server were heard to use that word so: a verb takes
+    an asked slot («кем ...?», «на кого ...?») only with the preposition and case people used
+    with that verb («работаю врачом» lets «кем работаешь?» through, nothing lets «кем
+    живёшь?»). Off: as before. Read per call."""
+    return os.environ.get("DEBILGI_THOUGHT_ISLANDS", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_wide_enabled() -> bool:
     """``DEBILGI_THOUGHT_WIDE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes more of
     what people actually write as thoughts: a zero copula before a place («я из России», «у

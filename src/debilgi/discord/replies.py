@@ -1609,6 +1609,10 @@ class SafeMentionReplyService:
             if curious and (limit or asks_on_statement):
                 proposals = (*proposals, *curious)
         composer = ResponseComposer(context.structure)
+        if self._semantic_assimilation is not None:
+            # (islands, flag only) how people here use each verb
+            composer.word_islands = await (
+                self._semantic_assimilation.dialogue_learning.word_islands(event))
         source_answers = (
             await learning.source_answers(event)
             if mode_decision.mode == "free_form" and observed_forms
@@ -2611,6 +2615,9 @@ class SafeMentionReplyService:
             if proposal.plan.key not in examined:
                 examined.append(proposal.plan.key)
             composer = ResponseComposer(context.structure)
+            if learning is not None:
+                # (islands, flag only) how people here use each verb
+                composer.word_islands = await learning.word_islands(event)
             surfaces = await asyncio.to_thread(
                 composer.compose, proposal.plan,
                 (*proposal.patterns, *context.dependency_patterns),

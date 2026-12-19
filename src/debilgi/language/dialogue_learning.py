@@ -1869,6 +1869,7 @@ class DialogueStructureLearning:
         self._warm_task = None
         self._analysis_load_lock = asyncio.Lock()
         self._projection_jobs = {}
+        self._islands: dict = {}
 
     def start_analysis_warmup(self):
         if self._warm_task is None or self._warm_task.done():
@@ -4779,6 +4780,33 @@ class DialogueStructureLearning:
         return tuple((r["response_text"], r["pattern"], bool(r["question"]))
                      for r in rows if r["response_text"])
 
+    async def word_islands(self, event: Event) -> frozenset[tuple] | None:
+        """(``DEBILGI_THOUGHT_ISLANDS``) How people of this server use each verb: the slots,
+        by preposition and case, they were heard to fill or ask with it (``verb_slots``), from
+        the human lines of the exchanges the agent learned its replies from. None when off."""
+        from debilgi.config import thought_islands_enabled
+
+        if not thought_islands_enabled() or event.guild_id is None:
+            return None
+        rows = await self._cached_rows("island_lines", event,
+            """SELECT d.content FROM language_observed_exchanges x
+               JOIN language_discourse_turns d
+                 ON d.source_id IN (x.prompt_event_id, x.answer_event_id)
+               JOIN events e ON e.event_id = d.source_id
+               WHERE x.guild_id = ? AND x.observed_at < ?
+                 AND COALESCE(json_extract(e.payload_json, '$.author_is_bot'), 0) = 0
+               ORDER BY x.observed_at DESC LIMIT 32768""",
+            (event.guild_id, event.utc_timestamp.isoformat()),
+        )
+        key = (event.guild_id, len(rows), rows[0]["content"] if rows else "")
+        known = self._islands.get(key)
+        if known is None:
+            texts = tuple(dict.fromkeys(r["content"] or "" for r in rows))
+            known = await asyncio.to_thread(
+                lambda: frozenset(k for t in texts for k in verb_slots(t)))
+            self._islands = {key: known}
+        return known
+
     async def source_answers(self, event: Event) -> frozenset[str]:
         rows = await self._cached_rows("answers", event,
             """SELECT a.content FROM language_discourse_turns a
@@ -5559,7 +5587,102 @@ def own_turn_plan(context, decision):
     ), "почему" if goal.question_word == "почему" else None)
 
 
-def reverse_reaction_check(plan, parts, prompt: str, text: str) -> dict:
+def verb_slots(text: str) -> tuple[tuple, ...]:
+    """(``DEBILGI_THOUGHT_ISLANDS``) The slots each verb of the line fills or asks, as the reader
+    links them to it: (verb, preposition, case, animate) for each object, complement or asked
+    word («живу в Москве»: жить, в, prepositional, False; «кем работаешь?»: работать, —,
+    instrumental, True; «на что живёшь?»: жить, на, accusative, False)."""
+    structure = exchange_analysis(text)[0]
+    tokens = structure.tokens
+    found = []
+    for clause in structure.clauses:
+        if clause.predicate_index is None or tokens[clause.predicate_index].part_of_speech != (
+                "verb"):
+            continue
+        verb = tokens[clause.predicate_index].lemma
+        parts = [(c.preposition_index, i) for c in clause.complements for i in c.object_indices]
+        parts += [(None, i) for i in (*clause.direct_object_indices,
+                                      *clause.indirect_object_indices,
+                                      *clause.predicate_complement_indices)]
+        if clause.question_target_index is not None:
+            index = clause.question_target_index
+            if index < len(tokens) and tokens[index].part_of_speech not in {
+                    "noun", "pronoun", "adjective"}:
+                # «где живёшь?», «куда болел?»: an asked word without a case is its own slot
+                found.append((verb, None, "asked", tokens[index].lemma))
+            before = index - 1 if index and tokens[index - 1].part_of_speech == (
+                "preposition") else None
+            parts.append((before, index))
+        for before, index in parts:
+            if index >= len(tokens) or any(
+                    t.part_of_speech == "verb" for t in tokens[min(index, clause.predicate_index)
+                                                               + 1:max(index,
+                                                                       clause.predicate_index)]):
+                continue  # another verb stands between: the word is that verb's, not this one's
+            if before is None:
+                # «живу с мамой»: the preposition the reader left out of the link, read off the
+                # words right before the noun (its adjectives and possessives aside)
+                left = index - 1
+                while left >= 0 and tokens[left].part_of_speech in {"adjective", "pronoun"} and (
+                        tokens[left].lemma not in {"кто", "что"}):
+                    left -= 1
+                if left >= 0 and tokens[left].part_of_speech == "preposition":
+                    before = left
+            slot = _slot_of(tokens[index], tokens[before].lemma if before is not None else None)
+            if slot is not None:
+                found.append((verb, *slot))
+    return tuple(found)
+
+
+def _slot_of(token, preposition) -> tuple | None:
+    case = dict(token.grammatical_features).get("case")
+    if token.part_of_speech not in {"noun", "pronoun"} or case in {None, "nominative"}:
+        return None
+    if token.lemma in {"кто", "что"}:
+        animate = token.lemma == "кто"
+    else:
+        animate = dict(token.grammatical_features).get("animacy") == "animate"
+    return (preposition, case, animate)
+
+
+def unattested_slots(text: str, islands, bound_verbs) -> list[tuple]:
+    """The slots the reply asks with a verb it took from the person («кем живёшь?» after «Я
+    живу в Москве») that people of this server never used with that verb."""
+    structure = exchange_analysis(text)[0]
+    tokens = structure.tokens
+    asked = [i for c in structure.clauses
+             if (i := c.question_target_index) is not None and i < len(tokens)]
+    shapes = {_slot_of(tokens[i], tokens[i - 1].lemma if i and tokens[i - 1].part_of_speech
+                       == "preposition" else None) for i in asked}
+    shapes |= {(None, "asked", tokens[i].lemma) for i in asked
+               if tokens[i].part_of_speech not in {"noun", "pronoun", "adjective"}}
+    return [slot for slot in verb_slots(text) if slot[0] in bound_verbs and slot not in islands
+            and slot[1:] in shapes]
+
+
+def form_asked_slots(slots, bound_verbs) -> set[tuple]:
+    """The slots a learned form asks with its fixed words («чем ...?», «на кого ...?»), each
+    as (verb, preposition, case) for every verb it takes from the person; read from the form
+    itself, since a reply read back can take «чем» after «и» for a conjunction."""
+    asked, preposition = set(), None
+    for slot in slots:
+        if slot.get("part") == "preposition" and slot.get("binding") != "prompt":
+            preposition = slot.get("lemma")
+            continue
+        case = (slot.get("features") or {}).get("case")
+        if (slot.get("binding") != "prompt" and slot.get("lemma") in {"кто", "что"}
+                and case and case != "nominative"):
+            asked |= {(verb, preposition, case, slot["lemma"] == "кто") for verb in bound_verbs}
+        elif (slot.get("binding") != "prompt" and slot.get("role") == "question_target"
+              and slot.get("part") not in {"noun", "pronoun", "adjective"}
+              and slot.get("lemma")):
+            asked |= {(verb, None, "asked", slot["lemma"]) for verb in bound_verbs}
+        preposition = None
+    return asked
+
+
+def reverse_reaction_check(plan, parts, prompt: str, text: str,
+                           islands=None) -> dict:
     """Reparse the produced utterance, not a reconstruction of its source parts."""
     core = next(p for p in parts if p.component == "core")
     structure = exchange_analysis(text)[0]
@@ -5642,6 +5765,16 @@ def reverse_reaction_check(plan, parts, prompt: str, text: str) -> dict:
                 if not any(all(r.features().get(k) == v for k, v in agreement.items())
                            for r in DEFAULT_MORPHOLOGY.parse_word(output[0].surface)):
                     issues.append("agreement_mismatch")
+    if islands is not None:
+        # (``DEBILGI_THOUGHT_ISLANDS``) a verb put into an asked slot people never used it with
+        bound_verbs = {t.lemma for slot in core.slots
+                       if slot["binding"] == "prompt" and slot["part"] == "verb"
+                       for t in reaction_slot_tokens(source, slot)}
+        # the person's own line counts too: they have just used the verb so
+        heard = set(islands) | set(verb_slots(prompt))
+        if bound_verbs and (unattested_slots(text, heard, bound_verbs)
+                            or form_asked_slots(core.slots, bound_verbs) - heard):
+            issues.append("unattested_word_slot")
     return {"passed": not issues, "target": target, "observed": sorted(meanings),
             "question": question, "issues": sorted(set(issues)),
             "features": sorted(turn_features(text))}

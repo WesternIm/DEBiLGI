@@ -1104,7 +1104,9 @@ class ResponseComposer:
                 continue
             from debilgi.language.dialogue_learning import reverse_reaction_check
 
-            reverse_check = reverse_reaction_check(plan, parts, self.structure.text, surface.text)
+            reverse_check = reverse_reaction_check(
+                plan, parts, self.structure.text, surface.text,
+                islands=getattr(self, "word_islands", None))
             if not reverse_check["passed"]:
                 record["surface_checks"].append(
                     {"text": surface.text, "issues": reverse_check["issues"]}
