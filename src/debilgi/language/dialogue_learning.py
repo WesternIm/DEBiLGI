@@ -171,6 +171,13 @@ def _parser_fingerprint():
     for name in ("pymorphy3", "pymorphy3-dicts-ru"):
         with suppress(importlib.metadata.PackageNotFoundError):
             digest.update(importlib.metadata.version(name).encode())
+    # the reading flags change what the parser returns: an analysis stored under other flags is
+    # another analysis
+    import os
+
+    reading = ("DEBILGI_THOUGHT", "DEBILGI_THINKING")
+    for key in sorted(k for k in os.environ if k.startswith(reading)):
+        digest.update(f"{key}={os.environ[key]}".encode())
     return digest.hexdigest()
 
 
