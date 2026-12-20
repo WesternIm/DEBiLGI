@@ -134,6 +134,14 @@ def thought_islands_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_roles_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ROLES=1``: before answering, the agent asks itself of the line «кто?
+    что делает? кого? кому? где? откуда? когда? сколько?» from its own reading, and from the
+    questions people of this server answered with such words; a line where «ты» does something
+    («пока ты спал») is not taken for an opinion of the addressee. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_ROLES", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were

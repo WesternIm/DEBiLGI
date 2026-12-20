@@ -784,16 +784,164 @@ def evaluation_tone_forms(prompt, rows, *, reaction="evaluation", recovery=False
     return tuple(result)
 
 
+_QUESTION_WORDS = frozenset({"когда", "где", "куда", "откуда", "кому", "кого", "кем", "чем",
+                             "сколько", "почему", "зачем", "кто", "что", "как"})
+# The agent's own role labels, with the parser roles that carry them in Russian and the
+# Russian question that asks for them. The labels are the thought; the questions and cases
+# are one language's way of saying it.
+_ROLES = (
+    (("subject", "experiencer"), "agent", "кто?"),
+    (("predicate",), "action", "что делает?"),
+    (("predicate_complement",), "quality", "какой?"),
+    (("direct_object",), "patient", "кого? что?"),
+    (("indirect_object",), "recipient", "кому?"),
+    (("location",), "place", "где?"),
+    (("destination",), "goal", "куда?"),
+    (("source",), "origin", "откуда?"),
+    (("time", "deictic_time"), "time", "когда?"),
+    (("duration",), "duration", "сколько времени?"),
+)
+_ASKED = {"кто?": "agent", "что?": "patient", "кого?": "patient", "кому?": "recipient",
+          "где?": "place", "куда?": "goal", "откуда?": "origin", "когда?": "time",
+          "сколько?": "quantity", "как?": "manner", "чем?": "means", "кем?": "quality",
+          "почему?": "cause", "зачем?": "purpose"}
+_ROLE_SAID = {role: question for _, role, question in _ROLES} | {
+    role: question for question, role in _ASKED.items() if role not in {
+        r for _, r, _ in _ROLES}}
+
+
+def _asked_key(structure, token) -> str | None:
+    """What a word is, for asking it: a noun by its preposition and case, any other word by
+    itself (a number by its kind)."""
+    if token.part_of_speech == "noun":
+        prep = next((t.lemma for t in structure.tokens if t.index == token.index - 1
+                     and t.part_of_speech == "preposition"), "")
+        return f"{prep}+{dict(token.grammatical_features).get('case', '')}"
+    if token.part_of_speech == "number":
+        return "number"
+    if token.part_of_speech in {"adverb", "adjective"}:
+        return f"{token.part_of_speech}:{token.lemma}"
+    return None
+
+
+@dataclass(frozen=True)
+class AskedWords:
+    """(``DEBILGI_THOUGHT_ROLES``) Which question people of this server answered with a kind of
+    word: «из Москвы» after «откуда?», a number after «сколько?», «хорошо» after «как?», when at
+    least three people did and four in five of its answers went to that question; and the words that
+    people's lines put in the past («вчера», «недавно») as answers to «когда?»."""
+
+    asked: tuple[tuple[str, str], ...] = ()
+
+    def question(self, structure, token) -> str | None:
+        key = _asked_key(structure, token)
+        return dict(self.asked).get(key) if key else None
+
+    @classmethod
+    def heard(cls, exchanges, lines) -> "AskedWords":
+        """``exchanges``: (question, answer, answerer); ``lines``: (text, speaker)."""
+        seen: dict[str, dict[str, set]] = {}
+        for prompt, answer, who in exchanges:
+            question = exchange_analysis(prompt)[0]
+            if not any(c.clause_kind == "question" for c in question.clauses):
+                continue
+            words = [t.surface.casefold() for t in question.tokens
+                     if t.surface.casefold() in _QUESTION_WORDS]
+            if len(words) != 1:
+                continue
+            reply = exchange_analysis(answer)[0]
+            tokens = [t for t in reply.tokens if t.semantic_role != "punctuation"]
+            if len(tokens) > 5:
+                continue
+            asked = {t.lemma for t in question.tokens}
+            for token in tokens:
+                if token.lemma in asked:
+                    continue
+                key = _asked_key(reply, token)
+                if key:
+                    seen.setdefault(key, {}).setdefault(words[0] + "?", set()).add(who)
+        result = {}
+        for key, by in seen.items():
+            total = sum(len(v) for v in by.values())
+            question, people = max(by.items(), key=lambda item: (len(item[1]), item[0]))
+            if len(people) >= 3 and len(people) / total >= 0.8:
+                result[key] = question
+        tense: dict[str, dict[str, set]] = {}
+        base: Counter = Counter()
+        for text, who in lines:
+            structure = exchange_analysis(text)[0]
+            starts = [c.token_start for c in structure.clauses] + [len(structure.tokens)]
+            for index, clause in enumerate(structure.clauses):
+                if clause.predicate_index is None:
+                    continue
+                predicate = structure.tokens[clause.predicate_index]
+                when = dict(predicate.grammatical_features).get("tense")
+                if predicate.part_of_speech != "verb" or not when or predicate.lemma == "быть":
+                    continue
+                base[when] += 1
+                for token in structure.tokens[clause.token_start:starts[index + 1]]:
+                    if token.part_of_speech == "adverb" and token.semantic_role in {
+                            "unassigned_content", "function_word"}:
+                        tense.setdefault(token.lemma, {}).setdefault(when, set()).add(who)
+        total = sum(base.values())
+        for lemma, by in tense.items():
+            count = sum(len(v) for v in by.values())
+            when, people = max(by.items(), key=lambda item: (len(item[1]), item[0]))
+            if (count >= 8 and len(people) >= 3 and len(people) / count >= 0.8
+                    and len(people) / count >= 1.5 * base[when] / total):
+                result.setdefault(f"adverb:{lemma}", "когда?")
+        return cls(tuple(sorted(result.items())))
+
+
+def role_answers(structure, asked: AskedWords | None = None) -> tuple[tuple[str, tuple], ...]:
+    """(``DEBILGI_THOUGHT_ROLES``) The agent's own questions to a line, by its own role labels
+    (``_ROLES``), and the words that answer them, from its reading of the line and from the
+    questions people answered with such words. A clause told as the time of another («пока ты
+    спал, …») answers «time» as a whole."""
+    answers: dict[str, list[str]] = {}
+    for token in structure.tokens:
+        role = token.semantic_role
+        if role == "complement:source":
+            role = "source"
+        elif role.startswith("complement:") and "location" in role:
+            # one role read for both; the case tells «где?» from «куда?»
+            case = dict(token.grammatical_features).get("case")
+            role = "destination" if case == "accusative" else "location"
+        label = next((r for roles, r, _ in _ROLES if role in roles
+                      and (role != "predicate" or token.part_of_speech == "verb")), None)
+        learned = asked.question(structure, token) if asked is not None and role in {
+            "unassigned_content", "function_word", "direct_object", "time"} else None
+        label = _ASKED.get(learned, label) if learned else label
+        if label:
+            answers.setdefault(label, []).append(token.surface)
+    for link in getattr(structure, "clause_links", ()):
+        if link.relation == "advcl:time":
+            child = structure.clauses[link.child_clause_index]
+            end = next((c.token_start for c in structure.clauses
+                        if c.token_start > child.token_start), len(structure.tokens))
+            words = [t.surface for t in structure.tokens[child.token_start:end]
+                     if t.semantic_role != "punctuation"]
+            answers.setdefault("time", []).append(" ".join(words))
+    return tuple((r, tuple(dict.fromkeys(w))) for r, w in answers.items())
+
+
 def _line_words(text: str) -> tuple[str, ...]:
     return tuple(w.casefold().replace("ё", "е") for w in re.findall(r"[^\W\d_]+", text))
 
 
-def same_line_forms(prompt, rows, reaction):
+def same_line_forms(prompt, rows, reaction, after_question: bool | None = None):
     """(``DEBILGI_THOUGHT_SAME_LINE``) A short line with no known use is answered as people of
     this server answered that very line («пока» → «пока»): what each of them said back, read
     into the usual reaction forms, or their echo of the line itself. A form counts once two
     people answered with it (one person is one voice); the line's last sentence stands in for a
-    longer line («Ясно. Пока!») only when nobody answered the whole of it."""
+    longer line («Ясно. Пока!») only when nobody answered the whole of it.
+
+    ``after_question`` (``DEBILGI_THOUGHT_ROLES``): the line's role by the line before it. Said
+    after a question, «пока» answers it («ты закончил?» — «пока»); said otherwise, it may close
+    the talk. Only people's lines in the same place count: their line answered a question too,
+    or did not."""
+    answered = ({r["answer_event_id"]: r["prompt"] for r in rows}
+                if after_question is not None else {})
     sentences = [s for s in re.split(r"[.!?…]+", prompt) if _line_words(s)]
     keys = [_line_words(prompt)] + ([_line_words(sentences[-1])] if len(sentences) > 1 else [])
     for key in keys:
@@ -803,6 +951,10 @@ def same_line_forms(prompt, rows, reaction):
         for row in rows:
             if _line_words(row["prompt"]) != key:
                 continue
+            if after_question is not None:
+                before = answered.get(row["prompt_event_id"])
+                if (before is not None and "?" in before) != after_question:
+                    continue
             for form in cached_response_forms(row["prompt"], row["answer"])[0]:
                 echo = (not form.get("meaning") and form.get("clause_kind") == "fragment"
                         and any(s["binding"] == "prompt" for s in form["slots"])
@@ -1123,6 +1275,12 @@ def reactive_act(text: str) -> str | None:
     structure, kind, _ = exchange_analysis(text)
     if kind == "greeting" or form.kind in {"call", "greeting"}:
         return "greeting"
+    from debilgi.language.dialogue_acts import addressee_does
+
+    if form.kind == "evaluation" and addressee_does(text):
+        # (``DEBILGI_THOUGHT_ROLES``) the form reads «ты» + words as an opinion; asked «кто?
+        # что делает?», the line tells of the addressee's doing («пока ты спал»)
+        return "fragment"
     if (len(structure.clauses) == 1 and structure.clauses[0].construction == "state_inquiry"
             and not any(t.lemma not in {"ты", "вы"} and t.part_of_speech == "pronoun"
                         for t in structure.tokens)):
@@ -4861,6 +5019,34 @@ class DialogueStructureLearning:
         return tuple((r["response_text"], r["pattern"], bool(r["question"]))
                      for r in rows if r["response_text"])
 
+    async def asked_words(self, event: Event) -> AskedWords | None:
+        """(``DEBILGI_THOUGHT_ROLES``) Which question people of this server answered with which
+        kind of word (``AskedWords``). None when off."""
+        from debilgi.config import thought_roles_enabled
+
+        if not thought_roles_enabled() or event.guild_id is None:
+            return None
+        rows = await self._cached_rows("asked_words", event,
+            """SELECT p.content AS prompt, a.content AS answer, a.actor_id AS answerer,
+                      p.actor_id AS asker
+               FROM language_observed_exchanges x
+               JOIN language_discourse_turns p ON p.source_id = x.prompt_event_id
+               JOIN language_discourse_turns a ON a.source_id = x.answer_event_id
+               WHERE x.guild_id = ? AND x.observed_at < ?
+               ORDER BY x.observed_at DESC LIMIT 16384""",
+            (event.guild_id, event.utc_timestamp.isoformat()),
+        )
+        key = (event.guild_id, len(rows), rows[0]["answer"] if rows else "")
+        known = getattr(self, "_asked", {}).get(key)
+        if known is None:
+            exchanges = tuple((r["prompt"] or "", r["answer"] or "", r["answerer"]) for r in rows)
+            lines = tuple(dict.fromkeys(
+                [(r["prompt"] or "", r["asker"]) for r in rows]
+                + [(r["answer"] or "", r["answerer"]) for r in rows]))
+            known = await asyncio.to_thread(lambda: AskedWords.heard(exchanges, lines))
+            self._asked = {key: known}
+        return known
+
     async def word_islands(self, event: Event) -> WordIslands | None:
         """(``DEBILGI_THOUGHT_ISLANDS``) How people of this server use each verb: the slots,
         by preposition and case, they were heard to fill or ask with it (``verb_slots``), from
@@ -4960,7 +5146,12 @@ class DialogueStructureLearning:
         from debilgi.config import thought_same_line_enabled
 
         if thought_same_line_enabled() and reaction == "fragment":
-            specialized += same_line_forms(prompt, rows, reaction)
+            from debilgi.config import thought_roles_enabled
+
+            specialized += same_line_forms(
+                prompt, rows, reaction,
+                after_question=((await self.turn_form_for(event)).prior_bot_move == "question"
+                                if thought_roles_enabled() else None))
         inhibiting = inhibiting_forms(specialized, question_admissible)
         late = question_admissible is not None  # the late-inhibition flag is on
         derived = False

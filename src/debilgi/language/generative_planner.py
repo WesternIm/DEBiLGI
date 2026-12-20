@@ -869,8 +869,11 @@ def compatible_response_decisions(decision, forms, *, hypothesis_allowed=True, l
             return
 
 
-def response_self_questions(context, forms=(), proposals=()):
-    """Inspect missing variables using existing graph/state/receipt evidence only."""
+def response_self_questions(context, forms=(), proposals=(), roles=()):
+    """Inspect missing variables using existing graph/state/receipt evidence only.
+
+    ``roles`` (``DEBILGI_THOUGHT_ROLES``): the agent's own «кто? что делает? когда?» to the
+    line and the words that answer them, kept beside the other self-questions."""
     from debilgi.language.dialogue_learning import ellipsis_variable
 
     decision = context.response_decision
@@ -943,6 +946,13 @@ def response_self_questions(context, forms=(), proposals=()):
             "source_ids": (context.source_event_id,),
         },
     ]
+    # Level 1 of the agent's questions to itself (grammatical relations); causes, «what if»
+    # and its own reasons are later levels asked over these answers, not a fixed list.
+    from debilgi.language.dialogue_learning import _ROLE_SAID
+
+    values.extend({"slot": role, "asked_as": _ROLE_SAID.get(role), "answer": words,
+                   "source_ids": (context.source_event_id,), "asked_of": "line",
+                   "level": "grammar"} for role, words in roles)
     if variable:
         bound = prior and not any(p.operation == "ask_unbound_variable" for p in proposals)
         values.append(

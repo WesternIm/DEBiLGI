@@ -1622,8 +1622,15 @@ class SafeMentionReplyService:
         )
         checked_surfaces, plan_decisions = ({}, {})
         deliberation_started = perf_counter()
+        roles = ()
+        if self._semantic_assimilation is not None:
+            asked = await self._semantic_assimilation.dialogue_learning.asked_words(event)
+            if asked is not None:
+                from debilgi.language.dialogue_learning import role_answers
+
+                roles = role_answers(context.structure, asked)
         questions = (
-            response_self_questions(context, observed_forms, proposals)
+            response_self_questions(context, observed_forms, proposals, roles)
             if self._response_deliberation_enabled
             else ()
         )

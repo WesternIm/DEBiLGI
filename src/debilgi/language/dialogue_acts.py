@@ -94,6 +94,27 @@ class TurnForm:
     tone_change: tuple[str, ...] = ()
 
 
+def addressee_does(text: str) -> bool:
+    """(``DEBILGI_THOUGHT_ROLES``) Asked «кто? что делает?», the line answers «ты» and a verb
+    («пока ты спал»): it tells of the addressee's doing, not of what the addressee is."""
+    from debilgi.config import thought_roles_enabled
+
+    if not thought_roles_enabled():
+        return False
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    structure = analyze_structured_utterance(text)
+    if any(t.lemma == "я" for t in structure.tokens):
+        return False  # «ты меня бесишь»: asked «кого?», it answers «меня», of the two of them
+    return any(
+        c.predicate_index is not None
+        and structure.tokens[c.predicate_index].part_of_speech == "verb"
+        and structure.tokens[c.predicate_index].lemma != "быть"
+        and structure.tokens[c.predicate_index].morphology_known  # not a guess at a new word
+        and any(structure.tokens[i].lemma in {"ты", "вы"} for i in c.subject_indices)
+        for c in structure.clauses)
+
+
 def analyze_turn_form(
     text: str, *, addressed: bool = False, address_evidence: tuple[str, ...] = (),
     follows_bot: bool = False, previous_bot_text: str = "",
