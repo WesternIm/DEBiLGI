@@ -952,7 +952,14 @@ def response_self_questions(context, forms=(), proposals=(), roles=()):
 
     values.extend({"slot": role, "asked_as": _ROLE_SAID.get(role), "answer": words,
                    "source_ids": (context.source_event_id,), "asked_of": "line",
-                   "level": "grammar"} for role, words in roles)
+                   "level": "cause" if role in {"cause_clause", "condition", "concession"}
+                   else "grammar"} for role, words in roles)
+    if roles and any(r == "action" for r, _ in roles) and not any(
+            r == "cause_clause" for r, _ in roles):
+        # Level two: «почему?» is asked of what was done; the line does not tell it
+        values.append({"slot": "cause_clause", "asked_as": _ROLE_SAID["cause_clause"],
+                       "answer": None, "source_ids": (context.source_event_id,),
+                       "asked_of": "line", "level": "cause"})
     if variable:
         bound = prior and not any(p.operation == "ask_unbound_variable" for p in proposals)
         values.append(

@@ -92,3 +92,32 @@ def test_a_line_that_is_only_an_opened_part_is_unfinished():
     assert unfinished_part(exchange_analysis("потому что ты опоздал")[0], asked) == "cause"
     assert unfinished_part(exchange_analysis("пока ты спал, я поел")[0], asked) is None
     assert unfinished_part(exchange_analysis("если придёшь")[0], AskedWords()) is None
+
+
+def _asked_why_rows():
+    rows = []
+    for who, (prompt, answer) in enumerate([("я не работаю", "Почему?"),
+                                            ("мне не нравится кино", "Почему?"),
+                                            ("я люблю чай", "ого")]):
+        rows.append({"prompt": prompt, "answer": answer, "answer_actor_id": who,
+                     "prompt_event_id": f"p{who}", "answer_event_id": f"a{who}"})
+    return rows
+
+
+def test_people_s_why_is_asked_where_they_asked_it():
+    from debilgi.language.dialogue_learning import cause_question_forms
+
+    forms = cause_question_forms("я не люблю кошек", _asked_why_rows(), AskedWords(),
+                                 "self_report")
+    assert [(f.meaning, [s["lemma"] for s in f.slots]) for f in forms] == [
+        ("ask_cause", ["почему"])]
+    assert cause_question_forms("я люблю кошек", _asked_why_rows(), AskedWords(),
+                                "self_report") == ()
+    assert cause_question_forms("я не люблю кошек, потому что они царапаются",
+                                _asked_why_rows(), AskedWords(), "self_report") == ()
+    assert cause_question_forms("я не люблю кошек", _asked_why_rows()[:1], AskedWords(),
+                                "self_report") == ()
+
+
+def test_the_cause_a_line_tells_answers_why():
+    assert _roles("я устал, потому что работал")["cause_clause"] == ("потому что работал",)

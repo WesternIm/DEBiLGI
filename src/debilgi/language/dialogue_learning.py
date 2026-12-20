@@ -809,7 +809,8 @@ _ASKED = {"кто?": "agent", "что?": "patient", "кого?": "patient", "к�
           "где?": "place", "куда?": "goal", "откуда?": "origin", "когда?": "time",
           "сколько?": "quantity", "как?": "manner", "чем?": "means", "кем?": "quality",
           "почему?": "cause", "зачем?": "purpose"}
-_ROLE_SAID = {role: question for _, role, question in _ROLES} | {
+_ROLE_SAID = {"cause_clause": "почему?", "condition": "при каком условии?",
+              "concession": "вопреки чему?"} | {role: question for _, role, question in _ROLES} | {
     role: question for question, role in _ASKED.items() if role not in {
         r for _, r, _ in _ROLES}}
 
@@ -839,6 +840,8 @@ class AskedWords:
     # the words people of this server opened a clause with that tells the time, the condition
     # or the cause of another («пока ты спал, я поел»): lemma → that clause's role
     markers: tuple[tuple[str, str], ...] = ()
+    # the question words people answered with a cause («почему?» — «потому что …»)
+    why: tuple[str, ...] = ()
 
     def question(self, structure, token) -> str | None:
         key = _asked_key(structure, token)
@@ -848,6 +851,7 @@ class AskedWords:
     def heard(cls, exchanges, lines) -> "AskedWords":
         """``exchanges``: (question, answer, answerer); ``lines``: (text, speaker)."""
         seen: dict[str, dict[str, set]] = {}
+        opened_by: dict[str, set] = {}
         for prompt, answer, who in exchanges:
             question = exchange_analysis(prompt)[0]
             if not any(c.clause_kind == "question" for c in question.clauses):
@@ -857,6 +861,9 @@ class AskedWords:
             if len(words) != 1:
                 continue
             reply = exchange_analysis(answer)[0]
+            first = next((t for t in reply.tokens if t.semantic_role != "punctuation"), None)
+            if first is not None:
+                opened_by.setdefault(words[0], set()).add((first.lemma, who))
             tokens = [t for t in reply.tokens if t.semantic_role != "punctuation"]
             if len(tokens) > 5:
                 continue
@@ -904,7 +911,10 @@ class AskedWords:
                 result.setdefault(f"adverb:{lemma}", "когда?")
         markers = {lemma: role for (lemma, role), people in sorted(opened.items())
                    if len(people) >= 3}
-        return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())))
+        causes = {lemma for lemma, role in markers.items() if role.startswith("cause")}
+        why = tuple(sorted(word for word, pairs in opened_by.items()
+                           if len({who for lemma, who in pairs if lemma in causes}) >= 3))
+        return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())), why)
 
 
 def unfinished_part(structure, asked: AskedWords | None):
@@ -944,13 +954,14 @@ def role_answers(structure, asked: AskedWords | None = None) -> tuple[tuple[str,
         if label:
             answers.setdefault(label, []).append(token.surface)
     for link in getattr(structure, "clause_links", ()):
-        if link.relation == "advcl:time":
+        if link.relation.startswith("advcl:"):
+            relation = link.relation.split(":", 1)[1]
             child = structure.clauses[link.child_clause_index]
             end = next((c.token_start for c in structure.clauses
                         if c.token_start > child.token_start), len(structure.tokens))
             words = [t.surface for t in structure.tokens[child.token_start:end]
                      if t.semantic_role != "punctuation"]
-            answers.setdefault("time", []).append(" ".join(words))
+            answers.setdefault(_OPENED_ROLE.get(relation, relation), []).append(" ".join(words))
     return tuple((r, tuple(dict.fromkeys(w))) for r, w in answers.items())
 
 
@@ -1044,6 +1055,75 @@ def same_line_forms(prompt, rows, reaction, after_question: bool | None = None):
         if result:
             return tuple(result)
     return ()
+
+
+def cause_question_forms(prompt, rows, asked: AskedWords | None, reaction):
+    """(``DEBILGI_THOUGHT_ROLES``, level two: causes) The agent asks of itself «почему?» about
+    what a person tells of themselves; when the line gives no cause, it may ask it back, the way
+    people of this server asked «а почему?» after such lines: with their words, after the kind
+    of line they asked it after (what they said negated, when most of their asking followed
+    that), once two of them did. The why-word is the one the reader takes as asking a cause,
+    or one people answered with a cause."""
+    if asked is None or reaction != "self_report":
+        return ()
+    structure = exchange_analysis(prompt)[0]
+    if any(link.relation.startswith("advcl:") for link in structure.clause_links):
+        return ()  # the line tells its own cause (or condition, or time)
+    from debilgi.language.semantic_graph import _ASKED_ADVERB_ROLE
+
+    # the words the reader takes as asking a cause, and those people answered with one
+    why = {w for w, role in _ASKED_ADVERB_ROLE.items() if role == "cause"} | set(asked.why)
+    asked_after, told = [], []
+    for row in rows:
+        if reactive_act(row["prompt"]) != "self_report":
+            continue
+        negated = any(c.negated for c in exchange_analysis(row["prompt"])[0].clauses)
+        told.append(negated)
+        answer = row["answer"]
+        if "?" not in answer or not why & set(_line_words(answer)):
+            continue
+        asked_after.append((row, negated))
+    if not asked_after or not told:
+        return ()
+    share = sum(n for _, n in asked_after) / len(asked_after)
+    if share >= 1.5 * sum(told) / len(told) and not any(c.negated for c in structure.clauses):
+        return ()  # people asked it after what was said negated, and this line is not
+    groups: dict[str, list] = {}
+    for row, _ in asked_after:
+        for form in cached_response_forms(row["prompt"], row["answer"])[0]:
+            if (form.get("meaning") or form.get("clause_kind") != "question"
+                    or not form["slots"]
+                    or not all(s["binding"] == "grammar" and s.get("surface") for s in form["slots"])
+                    or not why & {s["lemma"] for s in form["slots"]}):
+                continue
+            groups.setdefault(json.dumps(form["slots"], sort_keys=True), []).append((row, form))
+    result = []
+    for key, witnesses in sorted(groups.items()):
+        people = {r.get("answer_actor_id") for r, _ in witnesses} - {None}
+        if len(people) < 2:
+            continue
+        form = witnesses[0][1]
+        shape = ("core", "question", tuple((s["binding"], s["part"], None, None, ()) for s in
+                                           form["slots"]))
+        construction = "exchange-syntax:" + hashlib.sha256(
+            json.dumps(shape, sort_keys=True).encode()).hexdigest()[:24]
+        sources = tuple(dict.fromkeys(s for r, _ in witnesses
+                                      for s in (r["prompt_event_id"], r["answer_event_id"])))
+        identifier = "exchange-rule:" + hashlib.sha256(
+            ("ask_cause:" + key).encode()).hexdigest()[:24]
+        result.append(ObservedDialogueForm(
+            tuple(form["slots"]), "question", reaction, "question", sources, len(witnesses),
+            0.3, reactive_act=reaction, meaning="ask_cause",
+            pattern_id=identifier.replace("exchange-rule:", "exchange-part:"),
+            construction_id=construction,
+            construction_roles=tuple(f"act:{i}" for i in range(len(form["slots"]))),
+            rule_id=identifier, rule_weight=0.7,
+            activation=0.41 * len(people) / (len(people) + 1) * 1.5,
+            input_features=tuple(sorted(turn_features(prompt))),
+            target_features=("meaning:ask_cause", "clause:question"),
+            activation_source_ids=sources, mixture=(("reaction", 1.0),),
+        ))
+    return tuple(result)
 
 
 def heard_question_forms(event, prompt, rows):
@@ -5255,6 +5335,11 @@ class DialogueStructureLearning:
             specialized += heard_question_forms(event, prompt, rows)
         from debilgi.config import thought_same_line_enabled
 
+        from debilgi.config import thought_roles_enabled as _roles_on
+
+        if _roles_on() and reaction == "self_report":
+            specialized += cause_question_forms(prompt, rows, await self.asked_words(event),
+                                                reaction)
         if thought_same_line_enabled() and reaction == "fragment":
             from debilgi.config import thought_roles_enabled
 
@@ -6247,6 +6332,11 @@ def reverse_reaction_check(plan, parts, prompt: str, text: str,
         from debilgi.cognition.dialogue_tasks import contact_response_binding
 
         meanings = {target} if contact_response_binding(text) >= 0.8 else set()
+    if target == "ask_cause":
+        # (``DEBILGI_THOUGHT_ROLES``) read back as people's own «а почему?»: their words, asked
+        said = set(_line_words(text))
+        meanings = {target} if "?" in text and {
+            s["lemma"].casefold() for s in core.slots} <= said else set()
     if target == "mirror_line":
         # (``DEBILGI_THOUGHT_SAME_LINE``) read back as an echo: the line's own words, said back
         said, heard = set(_line_words(text)), set(_line_words(prompt))

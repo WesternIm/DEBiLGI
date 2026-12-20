@@ -1149,7 +1149,7 @@ class ResponseComposer:
                                   * reverse_check["island_strength"])
             normalized = normalized_response(surface.text)
             atomic_act = (
-                core.meaning in {"return_greeting", "mirror_amusement", "mirror_line"}
+                core.meaning in {"return_greeting", "mirror_amusement", "mirror_line", "ask_cause"}
                 and len(core.slots) <= 2
                 or core.meaning == "acknowledge"
                 and all(s["part"] == "interjection" for s in core.slots)
@@ -1342,7 +1342,8 @@ class ResponseComposer:
 
             if not question_surface_preserved(cores[0], prompt, surface.text):
                 return None
-        elif _reaction_form(prompt, surface.text) is None:
+        elif cores[0].meaning != "ask_cause" and _reaction_form(prompt, surface.text) is None:
+            # (an «а почему?» people asked is read back by its own check: their words, asked)
             return None
         from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
