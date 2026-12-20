@@ -1,3 +1,5 @@
+import pytest
+
 from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.self_state_reasoning import (
     analyze_self_state,
@@ -5,6 +7,13 @@ from debilgi.language.self_state_reasoning import (
 )
 from debilgi.language.sentence_understanding import UtteranceUnderstanding
 from debilgi.language.structured_utterance import analyze_structured_utterance
+
+
+@pytest.fixture(autouse=True)
+def _ready_self_view(monkeypatch):
+    # these are the agent's ready views of itself, which ``DEBILGI_THOUGHT_SELF`` takes away
+    # (tests/integration/test_thought_self.py); here they are checked with it off
+    monkeypatch.delenv("DEBILGI_THOUGHT_SELF", raising=False)
 
 
 def _understanding(*known: str) -> UtteranceUnderstanding:
