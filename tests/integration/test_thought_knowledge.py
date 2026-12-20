@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from debilgi.events.models import Event, EventType
-from debilgi.events.repository import EventRepository
 from debilgi.events.normalizer import normalize_message_deleted
+from debilgi.events.repository import EventRepository
 from debilgi.language.generative_planner import standing_records
 from debilgi.language.proposition_memory import PropositionMemory
 from debilgi.language.semantic_graph import _record, extract_meanings
