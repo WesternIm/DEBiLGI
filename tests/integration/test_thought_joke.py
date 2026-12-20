@@ -97,3 +97,18 @@ async def test_a_question_between_says_nothing(tmp_path, monkeypatch):
     held = await places(tmp_path, ((3, "Я живу в Москве"), (3, "Нет, я живу в Бишкеке"),
                                    (3, "Где я живу?"), (3, "Да шучу я, в Москве живу)")))
     assert held == [(3, "москва")]
+
+
+
+async def test_naming_the_earlier_word_again_goes_back_on_the_change(tmp_path, monkeypatch):
+    # «прикалываюсь» is in no list: the person shows what it does by giving «Казань» back
+    _flags(monkeypatch)
+    lines = [(3, "Я живу в Казани"), (3, "Нет, я живу в Уфе"), (3, "да прикалываюсь, казань)")]
+    assert await places(tmp_path, lines) == [(3, "казань")]
+
+
+async def test_a_walk_in_the_earlier_place_goes_back_on_nothing(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    lines = [(3, "Я живу в Казани"), (3, "Нет, я живу в Уфе"), (3, "я в Казани гулял вчера")]
+    # Уфа still holds (the correction itself is kept in meaning_supersedes, not here)
+    assert (3, "уфа") in await places(tmp_path, lines)

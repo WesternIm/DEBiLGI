@@ -1471,6 +1471,8 @@ class PropositionMemory:
                 await self._link_updates(connection, event, subject_ref, thought.predicate.lemma)
             if _takes_back(event):
                 await self._take_back_last(connection, event)
+            else:
+                await self._return_to_earlier(connection, event)
             cursor = await connection.execute(
                 "SELECT DISTINCT meaning_key FROM meaning_evidence "
                 "WHERE source_event_id=? AND voter=1",
@@ -1504,6 +1506,69 @@ class PropositionMemory:
                AND (valid_to IS NULL OR valid_to > ?)""",
             (now, before["event_id"], event.actor_id, now),
         )
+
+    async def _return_to_earlier(self, connection, event: Event) -> None:
+        """(``DEBILGI_THOUGHT_DISPUTE``) «да прикалываюсь, казань)» after «я из Казани», «не, я с
+        Уфы»: the person names again what they said of a place before their latest line changed
+        it, in a line that says nothing of that place itself. They go back on the change: the
+        latest word stops holding and the earlier one holds again. Whatever verb they wrap it
+        in («прикалываюсь», «угораю») is theirs; it is not looked up in any list."""
+        from debilgi.config import thought_dispute_enabled
+
+        if not thought_dispute_enabled() or event.actor_id is None:
+            return
+        tokens = event.meaning.tokens
+        # named bare, as a word given back («казань)»), not placed by a preposition into another
+        # thought («я в Москве гулял» tells of a walk, it goes back on nothing)
+        named = {t.lemma for i, t in enumerate(tokens) if t.part_of_speech in {"noun", "adjective"}
+                 and not (i and tokens[i - 1].part_of_speech == "preposition")}
+        if not named or not any(t.part_of_speech == "verb" and dict(t.grammatical_features).get(
+                "person") == "first" for t in tokens):
+            return
+        cursor = await connection.execute(
+            """SELECT source_event_id FROM meaning_claims
+               WHERE guild_id IS ? AND channel_id = ? AND speaker_id = ? AND source_time < ?
+               AND source_kind = 'self_report' AND source_event_id != ?
+               ORDER BY source_time DESC, source_event_id DESC LIMIT 1""",
+            (event.guild_id, event.channel_id, event.actor_id,
+             event.utc_timestamp.isoformat(), event.event_id))
+        latest = await cursor.fetchone()
+        if latest is None:
+            return
+        cursor = await connection.execute(
+            """SELECT * FROM meaning_claims WHERE guild_id IS ? AND channel_id = ?
+               AND speaker_id = ? AND source_kind = 'self_report' AND polarity = 1
+               AND source_time < ? ORDER BY source_time DESC, source_event_id DESC LIMIT 256""",
+            (event.guild_id, event.channel_id, event.actor_id, event.utc_timestamp.isoformat()))
+        rows = list(await cursor.fetchall())
+        here = {(r["predicate"], d.role) for r in rows if r["source_event_id"] == event.event_id
+                for d in thought_from_data(json.loads(r["thought_json"])).dependencies}
+        now = event.utc_timestamp.isoformat()
+        for last in (r for r in rows if r["source_event_id"] == latest["source_event_id"]):
+            for d in thought_from_data(json.loads(last["thought_json"])).dependencies:
+                if d.role == "subject" or (last["predicate"], d.role) in here:
+                    continue
+                earlier = next((
+                    r for r in rows if r["source_time"] < last["source_time"]
+                    and r["predicate"] == last["predicate"]
+                    and any(e.role == d.role and e.argument.head.lemma != d.argument.head.lemma
+                            for e in thought_from_data(json.loads(r["thought_json"])).dependencies)
+                ), None)
+                if earlier is None:
+                    continue
+                before = next(e.argument.head.lemma for e in thought_from_data(
+                    json.loads(earlier["thought_json"])).dependencies if e.role == d.role)
+                if before not in named:
+                    continue
+                await connection.execute(
+                    "UPDATE meaning_claims SET valid_to = ? WHERE claim_id = ?",
+                    (now, last["claim_id"]))
+                await connection.execute(
+                    "UPDATE meaning_claims SET valid_to = NULL WHERE claim_id = ?",
+                    (earlier["claim_id"],))
+                await connection.execute(
+                    "DELETE FROM meaning_supersedes WHERE claim_id = ? AND previous_claim_id = ?",
+                    (last["claim_id"], earlier["claim_id"]))
 
     async def _link_updates(self, connection, event: Event, subject: str, predicate: str) -> None:
         """Reconcile a topic chronologically, even when replay arrives out of order."""
