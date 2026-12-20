@@ -177,6 +177,15 @@ def thought_surprise_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_satiation_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SATIATION=1``: tired of a way of saying a thing, the agent turns to
+    another way people here used, never to a wording people never used so (a guess of the word
+    islands): neither the tiredness nor its own taste ranks such a guess above an attested
+    reply. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SATIATION", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were
