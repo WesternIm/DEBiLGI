@@ -27,8 +27,9 @@ def test_a_group_and_its_named_kind_are_found_in_any_words(bench):
 
 
 def test_the_same_on_concept_numbers(bench):
-    kind, alike, carried = bench.without_words(bench.WORLD)
+    kind, alike, carried, members = bench.without_words(bench.WORLD)
     assert kind == "зверь" and alike == ("моф", "феп", "хлуп") and carried
+    assert members == ("кеп", "моф", "феп", "хлуп")
 
 
 def test_what_the_like_ones_do_is_carried_over_as_a_guess(bench):
@@ -52,8 +53,24 @@ def test_what_the_like_ones_do_is_carried_over_as_a_guess(bench):
     assert kind == "answer" and answer.negated
 
 
-def test_an_unnamed_group_is_not_held_yet(bench):
-    assert not bench.checks(bench.WORLD)["безымянное понятие"]
+def test_a_group_nobody_named_is_held_as_a_concept_of_its_own(bench):
+    from debilgi.language.semantic_graph import concept_around, unnamed_concepts, word_images
+
+    images = word_images(bench._read(bench.WORLD["lines"]))
+    (concept,) = unnamed_concepts(images)
+    assert concept.members == ("кеп", "моф", "феп", "хлуп") and "гук" not in concept.members
+    assert concept.concept_id.startswith("понятие:") and len(concept.core) >= 2
+    # what it is, is the places all its members hold, not any word for it
+    assert ("subject", "of", "жить") in concept.core
+    assert ("subject", "of", "синеть") not in concept.core  # «кепы» were never seen at it
+    assert concept_around("гук", images) is None
+    found = bench.checks(bench.WORLD)
+    assert found["безымянное понятие"] and found["название группы"]
+
+
+def test_without_concepts_one_name_is_not_the_group_s(bench, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_CONCEPTS", "0")
+    assert not bench.checks(bench.WORLD)["название группы"]
 
 
 def test_off_nothing_is_carried(bench, monkeypatch):

@@ -8,6 +8,7 @@ bench asks, with the agent's own mechanisms and nothing written for it:
 1. группа — does it see «кепы» as like «фепы», «зоры», «типы» and not «гуки»;
 2. вид — when people said what the three are, does it guess that of «кепы» too;
 3. безымянное понятие — with no such word said, does it hold the group as a concept anyway;
+   and when one member only is named, does the name go to the whole group («название группы»);
 4. свойство — does it expect of «кепы» what the group does and «кепы» were never seen doing;
 5. объяснение — can it say what a guess rests on;
 6. исключение — when «кепы» turn out otherwise, does the guess give way;
@@ -36,6 +37,7 @@ from debilgi.language.semantic_graph import (  # noqa: E402
     moves_on_records,
     read_thoughts,
     thought_kinds,
+    unnamed_concepts,
     word_images,
 )
 
@@ -99,8 +101,13 @@ def checks(world):
     found["вид"] = guess is not None and guess.kind == lemma_of(
         _read(world["kinds"][:1]), world["kind"]) or (
         guess is not None and guess.kind.startswith(world["kind"][:3]))
-    found["безымянное понятие"] = image_guess(
-        images.get(new, Counter()), images, {}, exclude={new}) is not None
+    concepts = [c for c in unnamed_concepts(images) if new in c.members]
+    found["безымянное понятие"] = bool(concepts) and set(concepts[0].members) == {
+        new, *group} and other not in concepts[0].members
+    one = thought_kinds(_read(world["kinds"][:1]))
+    named = image_guess(images.get(new, Counter()), images, one, exclude={new})
+    found["название группы"] = named is not None and named.kind.startswith(world["kind"][:3])
+    found["_concept"] = concepts[0].concept_id if concepts else None
     asked = next(t for t in read_thoughts(world["ask"], perspective="other"))
     moves = moves_on_records(asked, thoughts)
     expected = [t for kind, t in moves if kind in {"answer", "guess"} and not t.negated]
@@ -141,11 +148,14 @@ def without_words(world):
         alike = alike_words(images.get(new, Counter()), images, exclude={new})
         asked = bench.to_concepts(read_thoughts(world["ask"], perspective="other")[0], bindings)
         carried = [t for kind, t in moves_on_records(asked, mine) if kind == "guess"]
+        held = [c.members for c in unnamed_concepts(images) if new in c.members]
         return (guess.kind if guess else None,
-                tuple(sorted(alike, key=lambda w: -alike[w])[:3]), bool(carried))
-    kind, alike, carried = bench._on_concepts(run, None, bindings)
+                tuple(sorted(alike, key=lambda w: -alike[w])[:3]), bool(carried),
+                held[0] if held else ())
+    kind, alike, carried, members = bench._on_concepts(run, None, bindings)
     return (bindings.word.get(kind, kind), tuple(sorted(bindings.word.get(a, a)
-                                                        for a in alike)), carried)
+                                                        for a in alike)), carried,
+            tuple(sorted(bindings.word.get(m, m) for m in members)))
 
 
 def main() -> int:
@@ -157,11 +167,13 @@ def main() -> int:
         print(f"{name}: {mark} (в других словах {same})")
     print(f"догадка о виде: {first['_guess']}; похожие: {first['_alike']}")
     print(f"простая память, свойство: {'да' if plain_memory(WORLD)['свойство'] else 'нет'}")
-    kind, alike, carried = without_words(WORLD)
+    kind, alike, carried, members = without_words(WORLD)
     plain_alike = tuple(sorted(first["_alike"][:3]))
-    same = kind == first["_guess"] and alike == plain_alike and carried == first["свойство"]
-    print(f"без слов: вид {kind}, похожие {alike}, свойство {'да' if carried else 'нет'}; "
-          f"{'так же' if same else 'ИНАЧЕ'}")
+    same = (kind == first["_guess"] and alike == plain_alike and carried == first["свойство"]
+            and bool(members) == first["безымянное понятие"])
+    print(f"без слов: вид {kind}, похожие {alike}, свойство {'да' if carried else 'нет'}, "
+          f"понятие {members}; {'так же' if same else 'ИНАЧЕ'}")
+    print(f"своё понятие: {first['_concept']}")
     print(f"итого: {sum(bool(first[n]) for n in names)} из {len(names)}")
     return 0
 

@@ -2445,7 +2445,102 @@ def image_guess(places: Counter, images: dict, kinds: dict, *, exclude=(),
 
     if not thought_image_enabled() or not places:
         return None
-    return _vote(places, images, kinds, frozenset(exclude), web=web, bridges=web)
+    found = _vote(places, images, kinds, frozenset(exclude), web=web, bridges=web)
+    if found is None and _concepts():
+        # (Я8) no vote holds, but the word is one of a group the agent holds as its own concept,
+        # and people named that group by one of its members: the name is the group's
+        found = _group_kind(places, images, kinds, frozenset(exclude))
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class UnnamedConcept:
+    """A concept of the agent's own, with no word for it (Я8): words that stand in the same
+    places as one another, all of them. ``places``: each place with how many members hold it;
+    ``core``: the places every member holds, which is what the concept is; ``concept_id``:
+    named by that structure, not by any word."""
+
+    concept_id: str
+    members: tuple[str, ...]
+    core: tuple
+    places: tuple
+
+
+def _near(word: str, images: dict) -> set:
+    """The words alike to ``word`` at least half as much as the most alike one (first hop): a
+    word that shares most places is near, one that shares a stray place is not, however few
+    other words there are to average over."""
+    alike = alike_words(images[word], images, exclude={word}, web=False)
+    if not alike:
+        return set()
+    best = max(alike.values())
+    return {w for w, score in alike.items() if score >= best / 2}
+
+
+def _concept_of(members, images) -> UnnamedConcept | None:
+    held = Counter(place for m in members for place in set(images[m]))
+    core = tuple(sorted(p for p, n in held.items() if n == len(members)))
+    if len(core) < 2:
+        return None
+    concept_id = "понятие:" + hashlib.sha256(repr(core).encode()).hexdigest()[:8]
+    return UnnamedConcept(concept_id, tuple(sorted(members)), core,
+                          tuple(sorted(held.items(), key=lambda i: (-i[1], i[0]))))
+
+
+def concept_around(word: str, images: dict, *, least: int = 3) -> UnnamedConcept | None:
+    """The concept of its own the agent holds ``word`` in (Я8), or ``None``: the words near it
+    that are near it back and near one another, at least ``least`` with it, sharing two places
+    at least. Read only around the word, so it costs a few lookups, not the whole vocabulary."""
+    if word not in images:
+        return None
+    near = {word: _near(word, images)}
+    for other in near[word]:
+        near[other] = _near(other, images)
+    group = {word}
+    for other in sorted(near[word], key=lambda o: (-len(near[o]), o)):
+        if word in near[other] and all(other in near[m] and m in near[other]
+                                       for m in group if m != word):
+            group.add(other)
+    return _concept_of(group, images) if len(group) >= least else None
+
+
+def unnamed_concepts(images: dict, *, least: int = 3) -> tuple[UnnamedConcept, ...]:
+    """The groups of words the agent holds as concepts of its own (Я8), named or not.
+
+    Two words are near when each is, for the other, more alike than the average word alike to
+    it (``alike_words``, first hop only). A group is a set of at least ``least`` words all near
+    one another and sharing two places at least: a word alike to only some of them (a «гук»
+    that lives in no burrow) is not in it. Nothing is written: the groups are read from the
+    images each time, and grow or split as the images do. Reads the whole vocabulary: for one
+    word, ``concept_around``."""
+    found: dict = {}
+    for word in sorted(images):
+        concept = concept_around(word, images, least=least)
+        if concept is not None and not any(set(concept.members) <= set(c.members)
+                                           for c in found.values()):
+            found = {k: c for k, c in found.items()
+                     if not set(c.members) <= set(concept.members)}
+            found[concept.concept_id] = concept
+    return tuple(found.values())
+
+
+def _group_kind(places, images, kinds, exclude) -> ImageGuess | None:
+    """The kind people gave the members of the one group the word belongs to, when they gave
+    one and only one kind and no member of the group is said to be something else."""
+    word = next((w for w, image in images.items() if image == places and w in exclude), None)
+    if word is None:
+        return None
+    concept = concept_around(word, images)
+    if concept is not None:
+        said = Counter()
+        for member in concept.members:
+            if member != word:
+                said.update(kinds.get(member, Counter()))
+        if len(said) == 1:
+            kind = next(iter(said))
+            told = tuple(m for m in concept.members if kind in kinds.get(m, ()))
+            return ImageGuess(kind, round(len(told) / len(concept.members), 3), told)
+    return None
 
 
 def _vote(places, images, kinds, exclude, *, web, bridges) -> ImageGuess | None:
