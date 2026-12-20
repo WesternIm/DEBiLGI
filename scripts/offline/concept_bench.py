@@ -31,7 +31,8 @@ from debilgi.language.semantic_graph import (  # noqa: E402
 
 
 class Bindings:
-    """Word ↔ concept number: the only place the agent's words live in this run."""
+    """Word ↔ concept number: the only place the agent's words live in this run. Thinking asks
+    it what only words know (``same_family``, ``kindred``, ``means``), by concept number."""
 
     def __init__(self):
         self.of: dict[str, str] = {}
@@ -42,6 +43,33 @@ class Bindings:
             number = f"c{len(self.of) + 1}"
             self.of[word], self.word[number] = number, word
         return self.of[word]
+
+    def _words(self, a, b):
+        return self.word.get(a), self.word.get(b)
+
+    def same_family(self, a, b):
+        from debilgi.language.lexical_matching import verb_family
+        left, right = self._words(a, b)
+        return left is not None and right is not None and verb_family(left, right)
+
+    def kindred(self, a, b):
+        from debilgi.language.lexical_matching import root_family
+        left, right = self._words(a, b)
+        return left is not None and right is not None and root_family(left, right)
+
+    def means(self, concept, primitive):
+        from debilgi.language.semantic_graph import _PRIMITIVES
+        return self.word.get(concept) in _PRIMITIVES[primitive]
+
+
+def _on_concepts(run, inputs, bindings):
+    """Run thinking with the binding between it and the words."""
+    from debilgi.language.semantic_graph import install_binding
+    before = install_binding(bindings)
+    try:
+        return run(inputs)
+    finally:
+        install_binding(before)
 
 
 def _map(value, lexeme):
@@ -69,7 +97,8 @@ def to_concepts(value, bindings: Bindings):
         number = bindings.concept(x.lemma)
         kind = x.entity_kind or ("name" if x.part_of_speech in {"noun", "proper_noun"}
                                  and named(x.lemma) else None)
-        return replace(x, lemma=number, surface=number, entity_kind=kind)
+        return replace(x, lemma=number, surface=f"{number}:{bindings.concept(x.surface)}",
+                       entity_kind=kind)
     return _map(value, lexeme)
 
 
@@ -77,8 +106,8 @@ def to_words(value, bindings: Bindings):
     def lexeme(x):
         word = bindings.word.get(x.lemma, x.lemma)
         kind = None if x.entity_kind == "name" else x.entity_kind
-        return replace(x, lemma=word, entity_kind=kind,
-                       surface=word if x.surface in bindings.word else x.surface)
+        said = x.surface.split(":", 1)[1] if ":" in (x.surface or "") else x.surface
+        return replace(x, lemma=word, entity_kind=kind, surface=bindings.word.get(said, said))
     return _map(value, lexeme)
 
 
@@ -230,6 +259,18 @@ def case_images():
     return run, thoughts, "plain"
 
 
+def case_had_one():
+    lines = ("У Оли есть брат Петя", "Петя живёт в Алматы")
+
+    def one(line):
+        return read_thoughts(line, perspective="other")[0]
+
+    def run(inputs):
+        question, facts = inputs
+        return tuple(t for _, t in moves_on_records(question, facts))
+    return run, (one("Где живёт брат Оли?"), tuple(one(x) for x in lines))
+
+
 COFFEE = ("мне не нравится моя работа, потому что я не высыпаюсь",
           "я не высыпаюсь, потому что не могу уснуть",
           "я не могу уснуть, потому что пью кофе")
@@ -246,6 +287,8 @@ CASES = {
     "спор о себе": case_dispute,
     "граф мыслей": case_images,
     "догадка по корню": case_kin,
+    "семья глаголов": lambda: case_what_if(COFFEE, "а если бы я не выпил кофе?"),
+    "у Оли есть брат": case_had_one,
 }
 
 
@@ -261,11 +304,13 @@ def main() -> int:
                 thoughts, places = inputs
                 moved = (to_concepts(thoughts, bindings),
                          frozenset((bindings.concept(v), r, t) for v, r, t in places))
-                thought = to_words(run(moved), bindings)
+                thought = to_words(_on_concepts(run, moved, bindings), bindings)
             elif how == "plain":
-                thought = _strings_back(run(to_concepts(inputs, bindings)), bindings)
+                thought = _strings_back(
+                    _on_concepts(run, to_concepts(inputs, bindings), bindings), bindings)
             else:
-                thought = to_words(run(to_concepts(inputs, bindings)), bindings)
+                thought = to_words(
+                    _on_concepts(run, to_concepts(inputs, bindings), bindings), bindings)
         except Exception:  # noqa: BLE001 - the bench reports every failure
             print(f"{name}: ошибка\n" + traceback.format_exc(limit=3))
             continue

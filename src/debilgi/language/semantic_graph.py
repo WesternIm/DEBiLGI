@@ -1178,6 +1178,51 @@ def _owned_by_speaker(argument: ConceptArgument) -> bool:
         m.lemma in _SPEAKER_OWNERS for m in argument.modifiers)
 
 
+# (Я8) The interface between words and the agent's own concepts. Thinking asks it about what
+# only words know (are two verbs one verb in two aspects, are they of one root, which concept is
+# the language's «быть»), never the words themselves. Unset: the concepts are named by the
+# Russian lemmas, and the answers come from Russian morphology, as before.
+_BINDING = None
+# the few inner primitives a language names with a word of its own, and the Russian word for each
+_PRIMITIVES = {"being": frozenset({"быть"})}
+
+
+def install_binding(binding):
+    """Put a binding of words to concepts between thinking and language; returns the one that
+    was there. A binding answers ``same_family(a, b)``, ``kindred(a, b)`` and
+    ``means(concept, primitive)`` of its own concepts."""
+    global _BINDING
+    before, _BINDING = _BINDING, binding
+    return before
+
+
+def same_family(a: str, b: str) -> bool:
+    """One concept of doing, said with two verbs («уснуть» / «засыпать»)."""
+    if a == b:
+        return True
+    if _BINDING is not None:
+        return _BINDING.same_family(a, b)
+    from debilgi.language.lexical_matching import verb_family
+
+    return verb_family(a, b)
+
+
+def kindred(a: str, b: str) -> bool:
+    """Two concepts whose words share a root: only a guess at kinship («высыпаться» / «спать»)."""
+    if _BINDING is not None:
+        return _BINDING.kindred(a, b)
+    from debilgi.language.lexical_matching import root_family
+
+    return root_family(a, b)
+
+
+def means(concept: str, primitive: str) -> bool:
+    """The concept is the language's word for an inner primitive («быть»: ``being``)."""
+    if _BINDING is not None:
+        return _BINDING.means(concept, primitive)
+    return concept in _PRIMITIVES[primitive]
+
+
 def _concepts() -> bool:
     from debilgi.config import thought_concepts_enabled
 
@@ -1246,7 +1291,7 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
 def _had_one(thought: ClauseThought) -> ClauseThought:
     """(inference) «У Оли есть брат Петя»: the one had, named beside what he is to the one who
     has him, is that one's own: the thought «Петя — брат Оли». Any other thought stays."""
-    if (thought.predicate.lemma != "быть" or thought.predicate_class != "lexical"
+    if (not means(thought.predicate.lemma, "being") or thought.predicate_class != "lexical"
             or thought.negated or thought.clause_kind != "statement"):
         return thought
     roles = {d.role: d.argument for d in thought.dependencies}
