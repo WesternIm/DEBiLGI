@@ -2365,6 +2365,81 @@ def _same_state(a: ClauseThought, b: ClauseThought) -> bool:
                                                                  b.predicate.lemma)
 
 
+def _same_said_state(a: ClauseThought, b: ClauseThought, speaker=None) -> bool:
+    """The same state said of the same person, whatever words only qualify it («пью кофе» /
+    «теперь не пью кофе»), whether the person is kept as «ты» or as their account: the sign is
+    compared apart. Both thoughts are of one speaker's own words."""
+    from debilgi.language.lexical_matching import verb_family
+
+    def roles(t):
+        found = []
+        for d in t.dependencies:
+            if d.argument.head.part_of_speech == "adverb" or d.role in {
+                    "manner", "time", "frequency", "degree"}:
+                continue
+            ref = argument_ref(d.argument)
+            if ref in {f"discord:user:{speaker}", "concept:ты", "concept:я"}:
+                ref = "person"
+            found.append((d.role, ref))
+        return sorted(found)
+
+    if roles(a) != roles(b):
+        return False
+    return a.predicate.lemma == b.predicate.lemma or verb_family(a.predicate.lemma,
+                                                                 b.predicate.lemma)
+
+
+def standing_records(records, times=None, deleted=frozenset(), said=(), speaker=None):
+    """(``DEBILGI_THOUGHT_KNOWLEDGE``) The records of meaning that stand now, each on what it
+    came from. A record from a message its writer deleted is forgotten, and so is a record that
+    rests on it (``rests_on``: the records the agent's own guess was built from), unless the same
+    meaning stands on its own elsewhere. A cause the person told, or said yes to, whose state
+    they have since said otherwise of («я теперь не пью кофе» after «…, потому что пью кофе»)
+    is the past, not the present: it leaves what holds now. A yes to a supposition («без кофе я
+    бы уснул») is about an imagined world, and what they say now does not make it the past.
+    ``times``: meaning id → when it was said; ``deleted``: source events their writers removed;
+    ``said``: (when, thought, source event) of what the person said of themselves, current or
+    not; ``speaker``: whose words these are, so that their account and «ты» are one person.
+    Returns the records that stand, in their order."""
+    times = times or {}
+    if not deleted and not times:
+        return tuple(records)
+
+    def identity(record):
+        return (record.kind,
+                tuple(proposition_key(t) for t in record.premises),
+                tuple(proposition_key(t) for t in record.conclusions))
+
+    gone = {r.meaning_id for r in records if r.source_event_id in deleted}
+    changed = True
+    while changed:  # what rested on a forgotten record goes with it, unless it stands alone too
+        changed = False
+        for record in records:
+            if record.meaning_id in gone or not set(record.rests_on) & gone:
+                continue
+            if not any(r.meaning_id not in gone and r.meaning_id != record.meaning_id
+                       and not set(r.rests_on) & gone and identity(r) == identity(record)
+                       for r in records):
+                gone.add(record.meaning_id)
+                changed = True
+    heard = [(times.get(r.meaning_id, ""), t) for r in records if r.meaning_id not in gone
+            and r.kind in {"fact", "cause"} and r.origin != "supposed"
+            for t in (*r.premises, *r.conclusions)]
+    words = [(when, t) for when, t, source in said if source not in deleted]
+    past = set()
+    for record in records:
+        if (record.meaning_id in gone or record.kind != "cause" or record.origin == "supposed"
+                or record.meaning_id not in times):
+            continue
+        at = times[record.meaning_id]
+        if any(when > at and other.negated != t.negated
+               and _same_said_state(t, other, speaker)
+               for t in (*record.premises, *record.conclusions)
+               for when, other in (*heard, *words)):
+            past.add(record.meaning_id)
+    return tuple(r for r in records if r.meaning_id not in gone | past)
+
+
 def _what_if(meanings, assumption: ClauseThought):
     """(``DEBILGI_THOUGHT_ROLES``, level three: «а если бы») Suppose the opposite of a cause the
     person told («если бы я не пил кофе» against «я пью кофе»). Each effect that cause carried,
@@ -2526,7 +2601,8 @@ def _plan_what_if(goal, query, meanings, hedges=()):
         "then": [("не " if t.negated else "") + t.predicate.lemma for t, _ in turned[:steps]],
         # what the person's yes or no to this supposition is about
         "check": {"assumption": asdict(replace(assumption, evidence=())),
-                  "effect": asdict(replace(effect, evidence=(), confidence=0.86))}},
+                  "effect": asdict(replace(effect, evidence=(), confidence=0.86)),
+                  "rests_on": [m for _, m in turned[:steps]]}},
         # only the causes the person told are in the imagined world: one they never told would
         # keep the effect, and the agent cannot know of it
         "grounds": judgment_grounds("supposed", (m for _, m in turned[:steps]), steps,
