@@ -60,7 +60,10 @@ RENAME = {"феп": "брюм", "моф": "чеп", "хлуп": "дрым", "г�
 
 def renamed(world):
     def swap(text):
-        return " ".join(RENAME.get(w, w) for w in text.split())
+        def one(word):
+            bare = word.rstrip("?.!")
+            return RENAME.get(bare, bare) + word[len(bare):]
+        return " ".join(one(w) for w in text.split())
     return {**world, "group": tuple(RENAME[w] for w in world["group"]),
             "other": RENAME[world["other"]], "new": RENAME[world["new"]],
             "lines": tuple(swap(x) for x in world["lines"]),
@@ -136,11 +139,13 @@ def without_words(world):
         guess = image_guess(images.get(new, Counter()), images, thought_kinds(my_kinds),
                             exclude={new})
         alike = alike_words(images.get(new, Counter()), images, exclude={new})
+        asked = bench.to_concepts(read_thoughts(world["ask"], perspective="other")[0], bindings)
+        carried = [t for kind, t in moves_on_records(asked, mine) if kind == "guess"]
         return (guess.kind if guess else None,
-                tuple(sorted(alike, key=lambda w: -alike[w])[:3]))
-    kind, alike = bench._on_concepts(run, None, bindings)
+                tuple(sorted(alike, key=lambda w: -alike[w])[:3]), bool(carried))
+    kind, alike, carried = bench._on_concepts(run, None, bindings)
     return (bindings.word.get(kind, kind), tuple(sorted(bindings.word.get(a, a)
-                                                        for a in alike)))
+                                                        for a in alike)), carried)
 
 
 def main() -> int:
@@ -152,10 +157,11 @@ def main() -> int:
         print(f"{name}: {mark} (в других словах {same})")
     print(f"догадка о виде: {first['_guess']}; похожие: {first['_alike']}")
     print(f"простая память, свойство: {'да' if plain_memory(WORLD)['свойство'] else 'нет'}")
-    kind, alike = without_words(WORLD)
+    kind, alike, carried = without_words(WORLD)
     plain_alike = tuple(sorted(first["_alike"][:3]))
-    print(f"без слов: вид {kind}, похожие {alike}; "
-          f"{'так же' if kind == first['_guess'] and alike == plain_alike else 'ИНАЧЕ'}")
+    same = kind == first["_guess"] and alike == plain_alike and carried == first["свойство"]
+    print(f"без слов: вид {kind}, похожие {alike}, свойство {'да' if carried else 'нет'}; "
+          f"{'так же' if same else 'ИНАЧЕ'}")
     print(f"итого: {sum(bool(first[n]) for n in names)} из {len(names)}")
     return 0
 

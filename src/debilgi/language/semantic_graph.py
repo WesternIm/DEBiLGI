@@ -1788,11 +1788,73 @@ def moves_on_records(
     if ranked and (len(ranked) == 1 or ranked[0][0].confidence > ranked[1][0].confidence):
         answer, used = ranked[0]
         return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
+    carried = _carried_over(question, facts)
+    if carried is not None:
+        answer, used, like = carried
+        return (("guess", replace(made(answer, used, "guess", *(
+            f"carried_from:{w}" for w in like)), confidence=answer.confidence)),)
     if asks:
         ask, used = min(asks, key=lambda item: (sum(
             len(_chain(d.argument)) for d in item[0].dependencies), -len(item[1])))
         return ("ask", ask), *steps(used)
     return (("unknown", replace(question, evidence=(*question.evidence, "unknown:records"))),)
+
+
+def _carried_over(question: ClauseThought, facts: tuple[ClauseThought, ...]):
+    """(``DEBILGI_THOUGHT_IMAGE``) Nothing told of the thing asked about, but the things it is
+    like hold the answer: what they do, it may do too («кепы синеют?» when «фепы», «мофы»,
+    «хлупы», which «кепы» are like in where they stand, all «синеют»). Likeness is the image of
+    the words in the records (``alike_words``); only words more alike than the average vote,
+    each with its likeness, for the answer the records give of it with it in the thing's place.
+    An answer is carried only when at least two words give it and it holds more than half of
+    all the votes, those that say nothing among them: one word alike is chance. What is told of
+    the thing itself always comes first: this is asked only when nothing answers. Returns (the
+    answer, the records it rests on, the words it came from) or ``None``."""
+    from debilgi.config import thought_image_enabled
+
+    if not thought_image_enabled() or question.clause_kind != "question":
+        return None
+    images = word_images(facts)
+    for dependency in question.dependencies:
+        thing = dependency.argument.head
+        if dependency.role == question.focus_role or not _thing(thing) or thing.lemma not in (
+                images):
+            continue
+        alike = alike_words(images[thing.lemma], images, exclude={thing.lemma})
+        if not alike:
+            continue
+        floor = sum(alike.values()) / len(alike)
+        voters = {w: score for w, score in alike.items() if score > floor}
+        votes: Counter = Counter()
+        given: dict = {}
+        for word, score in voters.items():
+            head = next((d.argument.head for f in facts for d in f.dependencies
+                         if d.argument.head.lemma == word), None)
+            if head is None:
+                continue
+            asked = replace(question, dependencies=tuple(
+                replace(d, argument=replace(d.argument, head=head)) if d is dependency else d
+                for d in question.dependencies))
+            for fact in facts:
+                if _answered_by(asked, fact) is None:
+                    continue
+                answer = replace(_filled(question, fact), confidence=1.0)
+                key = proposition_key(answer)
+                votes[key] += score
+                given.setdefault(key, (answer, [], []))
+                given[key][1].append(fact)
+                given[key][2].append(word)
+                break
+        if not votes:
+            continue
+        key, best = votes.most_common(1)[0]
+        answer, used, words = given[key]
+        if len(words) < 2 or best <= sum(voters.values()) / 2:
+            continue
+        share = best / sum(voters.values())
+        return (replace(answer, confidence=round(0.5 * share, 3)), tuple(used),
+                tuple(sorted(words)))
+    return None
 
 
 def answer_on_records(
