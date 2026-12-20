@@ -52,3 +52,33 @@ def test_an_echo_comes_only_from_lines_in_the_same_place():
               "prompt_event_id": "q", "answer_event_id": "p1"}]
     assert same_line_forms("пока", rows, "fragment", after_question=False)
     assert same_line_forms("пока", rows, "fragment", after_question=True) == ()
+
+
+def test_people_s_clause_openers_are_learned():
+    lines = [(f"пока ты {verb}, я поел", who)
+             for who, verb in enumerate(["спал", "гулял", "читал"])]
+    assert dict(AskedWords.heard((), lines).markers).get("пока") == "time"
+    assert "пока" not in dict(AskedWords.heard((), lines[:2]).markers)
+
+
+def test_the_time_of_a_clause_is_said_before_it(monkeypatch):
+    from debilgi.language.productive_nlg import (
+        ClauseThought,
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
+        realize_thought,
+    )
+
+    thought = ClauseThought(
+        ConceptLexeme("спать", "спал", "verb", (("tense", "past"), ("number", "singular"),
+                                                 ("gender", "masculine"))),
+        (SemanticDependency("time", ConceptArgument(ConceptLexeme("пока", "пока", "adverb"))),
+         SemanticDependency("subject", ConceptArgument(ConceptLexeme(
+             "я", "я", "pronoun", (("number", "singular"), ("person", "first"))))),
+         SemanticDependency("topic", ConceptArgument(ConceptLexeme("что", "что", "pronoun")))),
+        clause_kind="question", focus_role="topic", confidence=0.6, evidence=("x",))
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    assert realize_thought(thought, limit=1)[0].text == "Что пока я спал?"
+    monkeypatch.delenv("DEBILGI_THOUGHT_ROLES")
+    assert "пока" not in realize_thought(thought, limit=1)[0].text.casefold()

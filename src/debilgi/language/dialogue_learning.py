@@ -832,6 +832,9 @@ class AskedWords:
     people's lines put in the past («вчера», «недавно») as answers to «когда?»."""
 
     asked: tuple[tuple[str, str], ...] = ()
+    # the words people of this server opened a clause with that tells the time, the condition
+    # or the cause of another («пока ты спал, я поел»): lemma → that clause's role
+    markers: tuple[tuple[str, str], ...] = ()
 
     def question(self, structure, token) -> str | None:
         key = _asked_key(structure, token)
@@ -868,8 +871,13 @@ class AskedWords:
                 result[key] = question
         tense: dict[str, dict[str, set]] = {}
         base: Counter = Counter()
+        opened: dict[tuple[str, str], set] = {}
         for text, who in lines:
             structure = exchange_analysis(text)[0]
+            for link in structure.clause_links:
+                if link.relation.startswith("advcl:"):
+                    opened.setdefault((structure.tokens[link.marker_index].lemma,
+                                       link.relation.split(":", 1)[1]), set()).add(who)
             starts = [c.token_start for c in structure.clauses] + [len(structure.tokens)]
             for index, clause in enumerate(structure.clauses):
                 if clause.predicate_index is None:
@@ -890,7 +898,9 @@ class AskedWords:
             if (count >= 8 and len(people) >= 3 and len(people) / count >= 0.8
                     and len(people) / count >= 1.5 * base[when] / total):
                 result.setdefault(f"adverb:{lemma}", "когда?")
-        return cls(tuple(sorted(result.items())))
+        markers = {lemma: role for (lemma, role), people in sorted(opened.items())
+                   if len(people) >= 3}
+        return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())))
 
 
 def role_answers(structure, asked: AskedWords | None = None) -> tuple[tuple[str, tuple], ...]:
@@ -4143,6 +4153,10 @@ class DialogueStructureLearning:
         from debilgi.config import thought_content_enabled
 
         form = context.turn_form
+        unfinished = await self._unfinished_clause_plan(
+            event, context, reason, allowed=allowed, irritation=irritation, boredom=boredom)
+        if unfinished:
+            return unfinished
         if (not thought_content_enabled() or not allowed or boredom is None
                 or event.actor_id is None or event.channel_id is None or form is None
                 or not form.addressed or form.kind not in {"question", "repair"}
@@ -4223,6 +4237,66 @@ class DialogueStructureLearning:
                            mixture=(("reaction", 1.0),))
         return (DerivedPlan(plan, "repair", (
             SemanticEvidence(source[0], "human_question_grammar", kind, thought),
+            SemanticEvidence(event.event_id, "inner_failure", reason, thought)), "что"),)
+
+    async def _unfinished_clause_plan(self, event, context, reason, *, allowed, irritation,
+                                      boredom) -> tuple:
+        """(``DEBILGI_THOUGHT_ROLES``) A line that is only the time of something left unsaid
+        («пока ты спал»): asked of itself, it answers «когда?» and nothing answers «что?». It is
+        opened by a word people of this server open such a clause with, and has no clause of
+        its own besides. The agent asks the missing part back in the person's words, turned to
+        itself: «что пока я спал?»."""
+        from debilgi.config import thought_roles_enabled
+
+        form = context.turn_form
+        if (not thought_roles_enabled() or not allowed or boredom is None or form is None
+                or not form.addressed or event.guild_id is None
+                or (irritation is not None
+                    and (irritation.hostile or irritation.value > irritation.sensitivity))):
+            return ()
+        structure = context.structure
+        words = [t for t in structure.tokens if t.semantic_role != "punctuation"]
+        if (len(structure.clauses) != 1 or structure.clauses[0].clause_kind == "question"
+                or not words or structure.clauses[0].predicate_index is None):
+            return ()
+        verb = structure.tokens[structure.clauses[0].predicate_index]
+        asked = await self.asked_words(event)
+        if (asked is None or dict(asked.markers).get(words[0].lemma) != "time"
+                or verb.part_of_speech != "verb" or not verb.morphology_known):
+            return ()
+        turned = {"ты": ("я", "first"), "я": ("ты", "second")}
+        subject = next((structure.tokens[i] for i in structure.clauses[0].subject_indices), None)
+        if subject is None or subject.lemma not in turned:
+            return ()
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
+        from debilgi.language.productive_nlg import (
+            ClauseThought,
+            ConceptArgument,
+            ConceptLexeme,
+            SemanticDependency,
+        )
+
+        source = await self._words_seen(event, "что", "что")
+        if source is None:
+            return ()
+        pronoun, person = turned[subject.lemma]
+        features = dict(verb.grammatical_features)
+        if "person" in features:
+            features["person"] = person
+        thought = ClauseThought(
+            ConceptLexeme(verb.lemma, verb.surface, "verb", tuple(features.items())),
+            (SemanticDependency("time", ConceptArgument(ConceptLexeme(
+                words[0].lemma, words[0].surface.casefold(), words[0].part_of_speech or "adverb"))),
+             SemanticDependency("subject", ConceptArgument(ConceptLexeme(
+                 pronoun, pronoun, "pronoun", (("number", "singular"), ("person", person))))),
+             SemanticDependency("topic", ConceptArgument(ConceptLexeme("что", "что", "pronoun")))),
+            clause_kind="question", focus_role="topic", confidence=0.78 ** 2,
+            evidence=(source, event.event_id))
+        plan = MessagePlan(reader_goal(structure), thought, speech_act="question",
+                           mixture=(("reaction", 1.0),))
+        return (DerivedPlan(plan, "repair", (
+            SemanticEvidence(source, "human_question_grammar", "missing_main", thought),
             SemanticEvidence(event.event_id, "inner_failure", reason, thought)), "что"),)
 
     @staticmethod
