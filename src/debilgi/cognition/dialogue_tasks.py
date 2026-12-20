@@ -568,6 +568,13 @@ def evaluate_task_progress(
         # person just said of themselves, held up against their own earlier one; the two need
         # share no word («Казань», «Уфа») to be about the same thing
         return TaskProgress(0.6, ("holds_up_own_earlier_word",))
+    if (metadata.get("reader_checked")
+            and "guess_kin_cause" in {metadata.get("derivation"),
+                                      metadata.get("semantic_operation")}):
+        # (``DEBILGI_THOUGHT_ROLES``, causes) «почему я не высыпаюсь?» answered with «ты не
+        # высыпаешься, потому что ты не можешь уснуть?»: the person's own cause of a state of the
+        # same root, offered for them to confirm; it answers the why as far as memory allows
+        return TaskProgress(0.55, ("asks_whether_a_kindred_cause_holds",))
     words = _normalized_words(text)
     lemmas = set(content_lemmas(text))
     objective = task.objective

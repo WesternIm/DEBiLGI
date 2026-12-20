@@ -1146,6 +1146,7 @@ class PropositionMemory:
 
     async def _observe_meanings(self, event: Event, text: str) -> None:
         records = extract_meanings(text, event.event_id, structure=event.meaning)
+        records = (*records, *await self._kin_cause_answer(event, text))
         if not records:
             return
         async with self._database.transaction() as connection:
@@ -1165,6 +1166,49 @@ class PropositionMemory:
                     for r in records
                 ),
             )
+
+    async def _kin_cause_answer(self, event: Event, text: str) -> tuple:
+        """(``DEBILGI_THOUGHT_ROLES``, causes) The agent asked whether the person's own cause of
+        one state is the cause of a state of the same root («Ты не высыпаешься, потому что ты не
+        можешь уснуть?»). Their bare yes makes it their cause, as if they had said it; their bare
+        no refutes it, kept so that the same guess is not put to them again. Only the person's
+        own answer to the agent's own question counts."""
+        from debilgi.config import thought_roles_enabled
+
+        if (not thought_roles_enabled() or event.channel_id is None or event.actor_id is None
+                or event.payload.get("author_is_bot")):
+            return ()
+        from debilgi.language.tokenizer import tokenize
+        from debilgi.social.signals import AFFIRMATION, REFUSAL
+
+        words = [w for w in tokenize(text.casefold()) if w.isalpha()]
+        if not words or len(words) > 3:
+            return ()
+        yes = all(w in AFFIRMATION for w in words)
+        no = words[0] in REFUSAL - {"не"} and not any(w in AFFIRMATION for w in words)
+        if not (yes or no):
+            return ()
+        row = await self._database.fetchone(
+            "SELECT plan_json FROM language_meaning_intentions WHERE guild_id=? AND channel_id=? "
+            "AND user_id=? AND response_message_id IS NOT NULL AND sent_at<? AND sent_at>=? "
+            "ORDER BY sent_at DESC LIMIT 1",
+            (event.guild_id, event.channel_id, event.actor_id, event.utc_timestamp.isoformat(),
+             (event.utc_timestamp - timedelta(minutes=10)).isoformat()))
+        if not row:
+            return ()
+        plan = json.loads(row["plan_json"])
+        if not (plan.get("deliberation") or {}).get("kin_cause") or not plan.get("reason"):
+            return ()
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.semantic_graph import _record
+
+        try:
+            reason, claim = thought_from_data(plan["reason"]), thought_from_data(plan["claim"])
+        except (KeyError, TypeError, ValueError):
+            return ()
+        claim = replace(claim, confidence=0.86, evidence=())
+        return (_record(event.event_id, text, "cause" if yes else "refuted", (reason,),
+                        (claim,)),)
 
     async def backfill_claims(self, batch_size: int = 256) -> None:
         """Drain versioned source receipts in bounded pages, including redacted legacy DBs.

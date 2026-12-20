@@ -174,3 +174,39 @@ def test_a_circle_of_causes_is_told_once(monkeypatch):
     story = _cause_story(records, parse_proposition("я не сплю"))
     assert [t.predicate.lemma for t in story["story"]] == ["пить", "мочь", "спать"]
     assert story["beginning"] == "circle"
+
+
+def test_one_root_is_only_a_guess_at_kinship():
+    from debilgi.language.lexical_matching import root_family
+
+    assert root_family("высыпаться", "спать") and root_family("выспаться", "спать")
+    assert not root_family("спать", "сыпать")  # two bare verbs that only look alike
+    assert not root_family("спать", "спасти") and not root_family("уснуть", "спать")
+
+
+def test_a_kindred_cause_is_asked_not_told(monkeypatch):
+    from debilgi.language.communication import ResponseComposer, plan_issues, reader_goal
+    from debilgi.language.generative_planner import _kin_cause_guess
+    from debilgi.language.semantic_graph import _record, meaning_query
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    records = _causes("я не сплю, потому что не могу уснуть")
+    structure = analyze_structured_utterance("почему я не высыпаюсь?")
+    asked = meaning_query("почему я не высыпаюсь?").proposition
+    guess = _kin_cause_guess(reader_goal(structure), asked, records)
+    assert guess is not None and not plan_issues(guess.plan)
+    assert [s.text for s in ResponseComposer(structure).compose(guess.plan, ())] == [
+        "Ты не высыпаешься, потому что ты не можешь уснуть?"]
+    cause = next(r for r in records if r.kind == "cause")
+    refuted = _record("no", "нет", "refuted", cause.premises, (asked,))
+    assert _kin_cause_guess(reader_goal(structure), asked, (*records, refuted)) is None
+
+
+def test_a_refuted_guess_is_no_rule():
+    from debilgi.language.semantic_graph import _record, infer_meanings, parse_proposition
+
+    told = _causes("я не могу уснуть")
+    refuted = _record("no", "нет", "refuted", (parse_proposition("я не могу уснуть"),),
+                      (parse_proposition("я не высыпаюсь"),))
+    assert {p.thought.predicate.lemma for p in infer_meanings((*told, refuted))} == {"мочь"}

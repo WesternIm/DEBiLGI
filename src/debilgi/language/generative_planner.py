@@ -2172,6 +2172,53 @@ def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool
     return now.negated != then.negated
 
 
+def _kin_cause_guess(goal, asked: ClauseThought, meanings):
+    """(``DEBILGI_THOUGHT_ROLES``, causes) Memory holds no cause of what is asked, but it holds
+    one of a state named by a verb of the same root («не высыпаешься» / «не спишь»). The kinship
+    is only a guess (one root can carry another meaning), so the cause is not said as known: it is
+    asked back as a question, and the person's answer confirms or refutes it."""
+    from debilgi.language.communication import ClarificationNeed
+    from debilgi.language.lexical_matching import root_family, verb_family
+
+    def subject(t):
+        return next((argument_ref(d.argument) for d in t.dependencies if d.role == "subject"),
+                    None)
+
+    refuted = {(proposition_key(r.premises[0], signed=True), proposition_key(
+        r.conclusions[0], signed=False)) for r in meanings
+        if r.kind == "refuted" and r.premises and r.conclusions}
+    for record in meanings:
+        if record.kind != "cause" or len(record.premises) != 1 or not record.conclusions:
+            continue
+        if (proposition_key(record.premises[0], signed=True),
+                proposition_key(asked, signed=False)) in refuted:
+            continue  # the person said no to this very guess
+        told = record.conclusions[0]
+        if (told.negated != asked.negated or subject(told) != subject(asked)
+                or told.predicate.lemma == asked.predicate.lemma
+                or not (verb_family(told.predicate.lemma, asked.predicate.lemma)
+                        or root_family(told.predicate.lemma, asked.predicate.lemma))):
+            continue
+        confidence = 0.5  # a kinship of root, neither known nor refuted
+        claim = replace(asked, clause_kind="statement", confidence=confidence,
+                        evidence=(record.source_event_id,))
+        # asking it settles one of two: the told cause is this one's too, or it is not
+        gain = -sum(p * log2(p) for p in (confidence, 1 - confidence))
+        return DerivedPlan(
+            MessagePlan(goal, claim, reason=record.premises[0],
+                        clarification=ClarificationNeed(
+                            "cause", (told.predicate.lemma, asked.predicate.lemma), gain),
+                        deliberation={"kin_cause": {
+                            "asked": asked.predicate.lemma, "told": told.predicate.lemma,
+                            "record": record.meaning_id}}),
+            "guess_kin_cause",
+            (SemanticEvidence(record.meaning_id, "learned_cause", record.text,
+                              replace(told, evidence=(record.source_event_id,))),),
+            "почему",
+        )
+    return None
+
+
 def _cause_story(meanings, thought: ClauseThought) -> dict:
     """(``DEBILGI_THOUGHT_ROLES``, causes) The whole story a cause belongs to, as remembered:
     from its beginning (a cause memory holds no cause of) through the middle to its end (an
@@ -2707,4 +2754,8 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     "почему" if query.kind == "cause" else "polarity",
                 ),
             )
+        if thought_roles_enabled() and query.kind == "cause" and not stepped_back:
+            guess = _kin_cause_guess(goal, query.proposition, meanings)
+            if guess is not None:
+                return (guess,)
     return ()

@@ -2092,7 +2092,10 @@ class SafeMentionReplyService:
                                     proposal_decision.expected_information_gain
                                 ),
                                 "genuine_clarification": mode_decision.mode == "clarification"
-                                or proposal.operation in {"ask_unbound_variable", "repair"},
+                                or proposal.operation in {"ask_unbound_variable", "repair"}
+                                # (roles) the kindred cause is asked, with its real gain
+                                or (thought_roles_enabled()
+                                    and proposal.operation == "guess_kin_cause"),
                                 "response_move": proposal_decision.act,
                                 "epistemic_query": proposal.plan.knowledge_limit,
                                 "unresolved_requirement": "explain_reason"

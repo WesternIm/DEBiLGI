@@ -5862,6 +5862,12 @@ def projected_slot_features(structure, slot, token=None):
     return features
 
 
+def _roles_on_now() -> bool:
+    from debilgi.config import thought_roles_enabled
+
+    return thought_roles_enabled()
+
+
 async def own_turn_history(database, guild_id: int, actor_id: int, before, limit: int = 64):
     """The agent's own delivered turns to one person on one server, newest first, no window.
 
@@ -5889,6 +5895,8 @@ async def own_turn_history(database, guild_id: int, actor_id: int, before, limit
             "text": row["response_text"] or "",
             "claim": claim if claim.get("clause_kind") == "statement"
             and not plan.get("knowledge_limit")
+            # (roles) a guess put to the person to confirm («…, потому что …?») is no position
+            and not (plan.get("clarification") and _roles_on_now())
             and not (basis_of(row) or {}).get("fantasy") else None,
             "basis": basis_of(row) or {}})
     hypotheses = await database.fetchall(

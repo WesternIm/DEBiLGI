@@ -199,3 +199,41 @@ def aspect_pair(left: str, right: str) -> bool:
             if shared >= 3 and shared * 2 >= min(len(first), len(second)):
                 return True
     return False
+
+
+_VOWELS = set("аеёиоуыэюя")
+
+
+@lru_cache(maxsize=8192)
+def root_family(left: str, right: str) -> bool:
+    """(``DEBILGI_THOUGHT_ROLES``) Two known verbs of one root, only a guess at kinship.
+
+    One verb is the other's root with a verbal prefix, a reflexive particle and an aspect suffix
+    around it («спать» → «вы-сп-а-ть-ся», «вы-сып-а-ть-ся»): with the infinitive ending, the
+    particle and one prefix peeled, and the root's vowels left out (the fleeting vowel of
+    «сп»/«сып»), the consonants of the bare verb's root are those of the derived one. Two bare
+    verbs that only look alike («спать», «сыпать») are not paired: a prefix must show the
+    derivation. Homonyms pass («высыпаться» also pours out), so the kinship is never a fact;
+    the person confirms or refutes it.
+    """
+    if left == right or not (_verb_aspects(left) and _verb_aspects(right)):
+        return False
+
+    def peeled(lemma):
+        stem = _verb_stem(lemma)
+        stem = _verb_stem(stem) if stem.endswith(("ся", "сь")) else stem
+        roots = set()
+        for prefix in ("", *_VERBAL_PREFIXES):
+            if prefix and not stem.startswith(prefix):
+                continue
+            rest = stem[len(prefix):]
+            for suffix in ("ыва", "ива", "ва", "а", "я", "е", "и", ""):
+                if rest.endswith(suffix) and len(rest) - len(suffix) >= 1:
+                    core = rest[: len(rest) - len(suffix)] if suffix else rest
+                    skeleton = "".join(c for c in core if c not in _VOWELS)
+                    if len(skeleton) >= 2:
+                        roots.add((bool(prefix), skeleton))
+        return roots
+
+    a, b = peeled(left), peeled(right)
+    return any(sa == sb and (pa != pb) for pa, sa in a for pb, sb in b)

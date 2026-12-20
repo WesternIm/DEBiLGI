@@ -3393,6 +3393,8 @@ def infer_meanings(
     proofs: dict[tuple, MeaningProof] = {}
     rules = []
     for record in records:
+        if record.kind == "refuted":
+            continue  # (roles) a guess the person refuted is no rule
         if record.kind == "fact":
             for thought in record.conclusions:
                 proofs.setdefault(
