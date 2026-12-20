@@ -2354,22 +2354,21 @@ def _said_back(t):
 def _same_state(a: ClauseThought, b: ClauseThought) -> bool:
     """The same state whatever its tense, mood and aspect («пью кофе» / «не пил бы кофе» /
     «не буду пить кофе»): the sign is compared apart."""
-    from debilgi.language.lexical_matching import verb_family
+    from debilgi.language.semantic_graph import same_family
 
     def roles(t):  # who and what, without the words that only qualify them
         return sorted((d.role, argument_ref(d.argument)) for d in t.dependencies)
 
     if roles(a) != roles(b):
         return False
-    return a.predicate.lemma == b.predicate.lemma or verb_family(a.predicate.lemma,
-                                                                 b.predicate.lemma)
+    return same_family(a.predicate.lemma, b.predicate.lemma)
 
 
 def _same_said_state(a: ClauseThought, b: ClauseThought, speaker=None) -> bool:
     """The same state said of the same person, whatever words only qualify it («пью кофе» /
     «теперь не пью кофе»), whether the person is kept as «ты» or as their account: the sign is
     compared apart. Both thoughts are of one speaker's own words."""
-    from debilgi.language.lexical_matching import verb_family
+    from debilgi.language.semantic_graph import same_family
 
     def roles(t):
         found = []
@@ -2385,8 +2384,7 @@ def _same_said_state(a: ClauseThought, b: ClauseThought, speaker=None) -> bool:
 
     if roles(a) != roles(b):
         return False
-    return a.predicate.lemma == b.predicate.lemma or verb_family(a.predicate.lemma,
-                                                                 b.predicate.lemma)
+    return same_family(a.predicate.lemma, b.predicate.lemma)
 
 
 def standing_records(records, times=None, deleted=frozenset(), said=(), speaker=None):
@@ -2620,7 +2618,7 @@ def _kin_cause_guess(goal, asked: ClauseThought, meanings):
     is only a guess (one root can carry another meaning), so the cause is not said as known: it is
     asked back as a question, and the person's answer confirms or refutes it."""
     from debilgi.language.communication import ClarificationNeed
-    from debilgi.language.lexical_matching import root_family, verb_family
+    from debilgi.language.semantic_graph import kindred, same_family
 
     def subject(t):
         return next((argument_ref(d.argument) for d in t.dependencies if d.role == "subject"),
@@ -2638,8 +2636,8 @@ def _kin_cause_guess(goal, asked: ClauseThought, meanings):
         told = record.conclusions[0]
         if (told.negated != asked.negated or subject(told) != subject(asked)
                 or told.predicate.lemma == asked.predicate.lemma
-                or not (verb_family(told.predicate.lemma, asked.predicate.lemma)
-                        or root_family(told.predicate.lemma, asked.predicate.lemma))):
+                or not (same_family(told.predicate.lemma, asked.predicate.lemma)
+                        or kindred(told.predicate.lemma, asked.predicate.lemma))):
             continue
         confidence = 0.5  # a kinship of root, neither known nor refuted
         claim = replace(asked, clause_kind="statement", confidence=confidence,
