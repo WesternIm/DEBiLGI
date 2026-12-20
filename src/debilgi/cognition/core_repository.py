@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections import OrderedDict
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -382,6 +383,25 @@ class CognitiveRepository:
         assert result is not None
         return result
 
+    async def record_bot_action_response(
+        self, guild_id: int, user_id: int, sample: float, rate: float
+    ) -> EntityModel | None:
+        """How this person answers the agent's actions (4.42, flag only): the moving average of
+        the sign of their reactions to the agent's moves, 0 cold, 0.5 neutral, 1 warm. The model
+        of the person is the only place it lives (the cache is kept in step)."""
+        old = await self.entity_model(guild_id, EntityType.USER, user_id)
+        if old is None:
+            return None
+        value = _ema(old.bot_action_response, sample, rate)
+        await self._database.execute(
+            """UPDATE cognition_entity_models SET bot_action_response = ?
+               WHERE guild_id = ? AND entity_type = ? AND entity_id = ?""",
+            (value, guild_id, EntityType.USER.value, user_id),
+        )
+        model = replace(old, bot_action_response=value)
+        self._cache_model(model)
+        return model
+
     async def entity_model(
         self, guild_id: int, entity_type: EntityType, entity_id: int
     ) -> EntityModel | None:
@@ -592,35 +612,10 @@ class CognitiveRepository:
         )
 
     async def evaluate_prior_intents(self, event: Event, limit: int = 20) -> int:
-        rows = await self._database.fetchall(
-            """
-            SELECT intent_id FROM cognition_action_intents
-            WHERE guild_id = ? AND evaluated_at IS NULL AND created_at < ?
-              AND expires_at >= ? AND (channel_id = ? OR channel_id IS NULL)
-            ORDER BY created_at DESC LIMIT ?
-            """,
-            (
-                event.guild_id,
-                event.utc_timestamp.isoformat(),
-                event.utc_timestamp.isoformat(),
-                event.channel_id,
-                max(1, min(limit, 100)),
-            ),
-        )
-        for row in rows:
-            await self._database.execute(
-                """
-                UPDATE cognition_action_intents
-                SET actual_outcome = ?, evaluated_at = ?
-                WHERE intent_id = ? AND evaluated_at IS NULL
-                """,
-                (
-                    event.event_type.value,
-                    event.utc_timestamp.isoformat(),
-                    str(row["intent_id"]),
-                ),
-            )
-        return len(rows)
+        # These proposals are strictly shadow-only (see ActionIntent). A next
+        # channel event is not evidence that an unexecuted action had an effect.
+        # Actual speech actions learn in MeaningIntentRepository after sending.
+        return 0
 
     async def recent_intents(self, guild_id: int, limit: int = 10) -> list[ActionIntent]:
         rows = await self._database.fetchall(

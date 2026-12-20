@@ -1,122 +1,718 @@
-import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-import debilgi.discord.replies as reply_module
 from debilgi.autonomy.models import InitiativeDecision
+from debilgi.cognition.dialogue_tasks import DialogueTaskRepository
 from debilgi.cognition.models import ActionIntent, ActionType
+from debilgi.dataset.self_dataset import SelfDatasetRepository
 from debilgi.discord.replies import SafeMentionReplyService, _stable_response_seed
 from debilgi.events.models import Event, EventType
-from debilgi.experience.models import PreparedReply
-from debilgi.language.arbitration import ArbitrationProfile
-from debilgi.language.causal_reasoning import infer_compositional_consequence
-from debilgi.language.conversation import ResponsePlan
-from debilgi.language.lexicon import ConfidenceProfile, UnknownKind, WordAnalysis
-from debilgi.language.memory_based import MemoryPhraseGenerator
-from debilgi.language.open_questions import ExplanationResolution
-from debilgi.language.productive_nlg import realize_thought
-from debilgi.language.russian_reference import RemoteLexeme
-from debilgi.language.semantic_consultant import ConsultationResult
-from debilgi.language.sentence_understanding import UtteranceUnderstanding
+from debilgi.events.repository import EventRepository
 from debilgi.personality.expression import PersonalityExpressionEngine
 from debilgi.personality.genome import DEBILGI_GENOME
+from debilgi.storage.database import Database
 
 NOW = datetime(2026, 7, 17, 12, 0, tzinfo=UTC)
 
 
-def test_research_surface_gate_separates_answers_from_dictionary_metadata() -> None:
-    agent_question = SimpleNamespace(
-        subject="addressee",
-        response_obligation="answer_question",
-        complete=True,
-    )
-    world_question = SimpleNamespace(
-        subject=None,
-        response_obligation="answer_question",
-        complete=True,
-    )
+async def test_observed_social_exchange_enables_meaning_first_without_a_script(tmp_path):
+    from debilgi.language.discourse import DiscourseMemoryRepository
+    from debilgi.language.semantic_assimilation import SemanticAssimilationService
 
-    assert reply_module._looks_like_lexical_definition("Хотеть — глагол, обозначающий желание.")
-    assert not reply_module._looks_like_lexical_definition("У осьминога три сердца.")
-    assert not reply_module._research_facts_may_surface(
-        dialogue_act=agent_question,
-        structure=None,
-        explicit_lookup=False,
-    )
-    assert reply_module._research_facts_may_surface(
-        dialogue_act=world_question,
-        structure=None,
-        explicit_lookup=False,
-    )
-    assert reply_module._research_facts_may_surface(
-        dialogue_act=agent_question,
-        structure=None,
-        explicit_lookup=True,
-    )
-    assert not reply_module._research_fact_bound_to_prompt(
-        "А я сейчас вам покажу, откуда на Беларусь готовилось нападение.",
-        "У тебя сейчас какая раскладка языка стоит?",
-    )
-    assert reply_module._research_fact_bound_to_prompt(
-        "Русская раскладка использует кириллицу.",
-        "Какая русская раскладка используется?",
-    )
-    layout_question = reply_module.analyze_structured_utterance(
-        "У тебя сейчас какая раскладка языка стоит?"
-    )
-    assert reply_module._question_addresses_agent(
-        reply_module.analyze_dialogue_act(layout_question),
-        layout_question,
-    )
-
-
-def test_epistemic_recovery_is_not_a_global_question_mode() -> None:
-    self_question = reply_module.analyze_structured_utterance("Ты герой что ли?")
-    world_question = reply_module.analyze_structured_utterance("Где лежит ключ?")
-
-    assert not reply_module._allows_epistemic_recovery(
-        reply_module.analyze_dialogue_act(
-            self_question,
-            self_state=reply_module.analyze_self_state(self_question),
-        ),
-        self_question,
-    )
-    assert reply_module._allows_epistemic_recovery(
-        reply_module.analyze_dialogue_act(world_question),
-        world_question,
-    )
-
-
-def test_preference_thought_only_answers_polar_or_explicit_opinion_requests() -> None:
-    understanding = UtteranceUnderstanding(
-        content_terms=("почему", "любить", "небо"),
-        known_terms=("любить", "небо"),
-        unknown_terms=(),
-        relations=(),
-        context_links=(),
-        comprehension_score=1.0,
-        sufficient=True,
-    )
-
-    assert (
-        reply_module._preference_question_thought("Почему ты не любишь небо?", understanding)
-        is None
-    )
-    assert (
-        reply_module._preference_question_thought(
-            "Изучи, что такое небо, и скажи своё мнение", understanding
+    database = Database(tmp_path / "observed-social.sqlite3", Path("migrations"))
+    await database.initialize()
+    try:
+        assimilation = SemanticAssimilationService(database, SelfDatasetRepository(database))
+        generator = Mock()
+        repository = FakeRepository(intent())
+        repository.intent_for_event = AsyncMock(return_value=intent())
+        service = SafeMentionReplyService(
+            repository, FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+            enabled=True,
+            semantic_assimilation=assimilation,
+            dialogue_tasks=DialogueTaskRepository(database),
         )
-        is not None
+        query = event(mentioned=True, content="ку бро", event_id="query:empty")
+        await EventRepository(database).append(query)
+        assert await service.prepare_guaranteed_reply(query) is None
+        for index, (actor, text) in enumerate((
+            (100, "Привет!"), (200, "Здравствуй!"), (100, "привет"), (200, "ну привет!!!"),
+        )):
+            observed = replace(
+                event(mentioned=False, actor_id=actor, content=text,
+                      event_id=f"observed:{index}"),
+                timestamp=NOW - timedelta(minutes=2) + timedelta(seconds=index),
+            )
+            observed = replace(observed, payload={**observed.payload, "message_id": index + 1})
+            await EventRepository(database).append(observed)
+            await DiscourseMemoryRepository(database).observe(observed)
+            await assimilation.dialogue_learning.observe(observed)
+        query = replace(query, event_id="query:learned", timestamp=NOW + timedelta(seconds=5))
+        await EventRepository(database).append(query)
+        prepared = await service.prepare_guaranteed_reply(query)
+        assert prepared is not None
+        assert "здравствуй" in prepared.text or "привет" in prepared.text
+        assert "здорово" not in prepared.text.casefold()  # avoid praise/greeting ambiguity
+        assert prepared.response_source == "arbitrated:learned_dialogue_structure"
+        generator.generate.assert_not_called()
+    finally:
+        await database.close()
+
+
+async def test_clear_question_does_not_use_a_learned_lexical_repair(tmp_path):
+    from debilgi.experience.meaning_intents import MeaningIntentRepository
+    from debilgi.language.discourse import DiscourseMemoryRepository
+    from debilgi.language.semantic_assimilation import SemanticAssimilationService
+
+    database = Database(tmp_path / "intent-repair.sqlite3", Path("migrations"))
+    await database.initialize()
+    try:
+        assimilation = SemanticAssimilationService(database, SelfDatasetRepository(database))
+        meanings = MeaningIntentRepository(database)
+        repository = FakeRepository(intent())
+        repository.intent_for_event = AsyncMock(return_value=intent())
+        generator = Mock()
+        generator.generate.side_effect = AssertionError("script generator must not run")
+        service = SafeMentionReplyService(
+            repository, FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+            enabled=True,
+            semantic_assimilation=assimilation, meaning_intents=meanings,
+            dialogue_tasks=DialogueTaskRepository(database),
+        )
+        for index, (actor, text) in enumerate((
+            (100, "Я читаю книгу."), (200, "В смысле, читаешь или пишешь?"),
+        )):
+            observed = replace(
+                event(mentioned=False, actor_id=actor, content=text,
+                      event_id=f"observed:{index}"),
+                timestamp=NOW - timedelta(minutes=2) + timedelta(seconds=index),
+            )
+            observed = replace(observed, payload={**observed.payload, "message_id": index + 1})
+            await EventRepository(database).append(observed)
+            await DiscourseMemoryRepository(database).observe(observed)
+            await assimilation.dialogue_learning.observe(observed)
+        query = event(mentioned=True, content="Ты любишь собак?", event_id="query:repair")
+        await EventRepository(database).append(query)
+        prepared = await service.prepare_guaranteed_reply(query)
+        # Low interlocutor confidence does not make a clear question ambiguous.
+        # These observations teach only a lexical echo; they supply no own fact
+        # and no grammatical epistemic construction for this minimal service.
+        assert prepared is None
+        for actor in (100, 200):
+            bot_turn = event(mentioned=True, content="В смысле?", actor_id=actor,
+                             author_is_bot=True)
+            assert await service.prepare_guaranteed_reply(bot_turn) is None
+            assert await service.prepare_initiative(bot_turn) is None
+        generator.generate.assert_not_called()
+    finally:
+        await database.close()
+
+
+async def test_disabled_reply_service_records_a_withheld_reason(tmp_path):
+    from debilgi.language.response_trace import ResponseTraceRepository
+
+    database = Database(tmp_path / "disabled.sqlite3", Path("migrations"))
+    await database.initialize()
+    try:
+        current = event(mentioned=True, content="привет")
+        await EventRepository(database).append(current)
+        traces = ResponseTraceRepository(database)
+        service = SafeMentionReplyService(
+            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+            enabled=False, response_traces=traces,
+        )
+        assert await service.prepare_guaranteed_reply(current) is None
+        steps = await traces.steps_for_event(current.event_id)
+        assert steps[-1]["status"] == "withheld"
+        assert steps[-1]["details"]["reason"] == "replies_disabled"
+    finally:
+        await database.close()
+
+
+async def test_dialogue_task_executes_open_ended_requested_utterance_without_script(tmp_path):
+    from debilgi.experience.consolidation import ExperienceConsolidator
+    from debilgi.experience.repository import ExperienceRepository
+
+    database = Database(
+        tmp_path / "dialogue-task-reply.sqlite3",
+        Path(__file__).resolve().parents[2] / "migrations",
     )
-    reason = reply_module._preference_reason(
-        "Почему ты не любишь небо?",
-        understanding,
-        facts=("Небо связано с панорамой пространства и космосом.",),
+    await database.initialize()
+    try:
+        prompt = event(mentioned=True, content="скажи да")
+        await EventRepository(database).append(prompt)
+        generator = Mock()
+        generator.generate.side_effect = AssertionError("script generator must not run")
+        tasks = DialogueTaskRepository(database)
+        service = SafeMentionReplyService(
+            FakeRepository(intent()),
+            FakeMemory(),
+            FakeArchiveRepository(),
+            EXPRESSION_ENGINE,
+            ExperienceConsolidator(ExperienceRepository(database)),
+            INITIATIVE,
+
+            dialogue_tasks=tasks,
+            enabled=True,
+        )
+        prepared = await service.prepare_guaranteed_reply(prompt)
+        assert prepared is not None
+        assert prepared.text == "Да."
+        assert prepared.response_source == "arbitrated:dialogue_task"
+        assert prepared.dialogue_task_id is not None
+        await service.record_sent(
+            prompt,
+            response_message_id=999,
+            reply=prepared,
+            created_at=NOW + timedelta(seconds=1),
+        )
+        task = await tasks.task(prepared.dialogue_task_id)
+        assert task is not None and task.status == "completed"
+        generator.generate.assert_not_called()
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("valued", [False, True])
+async def test_preference_answers_require_feedback_on_a_real_sent_action(tmp_path, valued):
+    from debilgi.experience.consolidation import ExperienceConsolidator
+    from debilgi.experience.meaning_intents import MeaningIntentRepository
+    from debilgi.experience.repository import ExperienceRepository
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    database = Database(
+        tmp_path / "intent-replies.sqlite3", Path(__file__).resolve().parents[2] / "migrations",
     )
-    assert reason is not None
-    assert realize_thought(reason)[0].text.startswith("Нет, ")
+    await database.initialize()
+    try:
+        events = EventRepository(database)
+        memory = PropositionMemory(database)
+        learned = MeaningIntentRepository(database, exploration_rate=0)
+        definition = replace(event(mentioned=True, event_id="definition", content=(
+            "Быть выключенным для тебя, это когда ты не можешь отвечать мне, "
+            "даже думать ты не можешь")), timestamp=NOW - timedelta(days=1))
+        await events.append(definition)
+        await memory.observe(definition)
+        generator = Mock()
+        generator.generate.side_effect = AssertionError("script generator must not run")
+        consultant = SimpleNamespace(
+            autonomous_planning=True, should_consult=Mock(), consult=AsyncMock(),
+            plan_response=AsyncMock(),
+        )
+        service = SafeMentionReplyService(
+            SimpleNamespace(intent_for_event=AsyncMock(return_value=intent())),
+            FakeMemory(), FakeArchiveRepository(), EXPRESSION_ENGINE,
+            ExperienceConsolidator(ExperienceRepository(database)), INITIATIVE,
+             proposition_memory=memory, meaning_intents=learned,
+            enabled=True,
+        )
+        prompt = replace(event(mentioned=True, event_id="factual-request",
+                               content="Что значит быть выключенным?"),
+                         timestamp=NOW - timedelta(minutes=1))
+        await events.append(prompt)
+        prepared = await service.prepare_guaranteed_reply(prompt)
+        assert prepared and prepared.meaning_intention_id
+        assert "не могу отвечать тебе" in prepared.text
+        row = await database.fetchone("SELECT * FROM language_meaning_intentions")
+        assert row["status"] == "prepared"
+        assert not await learned.learned_goals(event(mentioned=True))
+        if valued:
+            await service.record_sent(
+                prompt, response_message_id=999, reply=prepared,
+                created_at=NOW - timedelta(seconds=50),
+            )
+            feedback = replace(event(mentioned=False, event_id="feedback"),
+                timestamp=NOW - timedelta(seconds=40), event_type=EventType.REACTION_ADDED,
+                payload={"message_id": 999, "emoji": "👍"})
+            await events.append(feedback)
+            assert await learned.observe(feedback)
+        desire_prompt = event(mentioned=True, event_id="desire-query",
+                              content="Ты хочешь быть выключенным?")
+        await events.append(desire_prompt)
+        reply = await service.prepare_guaranteed_reply(desire_prompt)
+        # One approval cannot supply a desire or a dislike of being shut down.
+        assert reply is None or reply.text == "Я не знаю, хочу ли я быть выключенным."
+        assert not await learned.learned_goals(desire_prompt)
+        generator.generate.assert_not_called()
+        consultant.should_consult.assert_not_called()
+        consultant.consult.assert_not_awaited()
+        consultant.plan_response.assert_not_awaited()
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("Что значит быть выключенным?", "Если я выключен"),
+    ("Что будет, если ты выключен?", "Если я выключен"),
+    ("Кто тупой?", "Гигик тупой."),
+])
+async def test_learned_semantic_relations_reach_delivery_without_scripts_or_llm(
+    tmp_path, prompt, expected,
+):
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    database = Database(
+        tmp_path / "meanings.sqlite3", Path(__file__).resolve().parents[2] / "migrations",
+    )
+    await database.initialize()
+    try:
+        previous = replace(event(mentioned=True, event_id="definition", content=(
+            "Быть выключенным для тебя, это когда ты не можешь отвечать мне, "
+            "даже думать ты не можешь")), timestamp=NOW - timedelta(days=1))
+        await EventRepository(database).append(previous)
+        memory = PropositionMemory(database)
+        await memory.observe(previous)
+        actor_report = replace(
+            event(mentioned=True, event_id="actor-property", content="Гигик тупой."),
+            timestamp=NOW - timedelta(minutes=1),
+        )
+        await EventRepository(database).append(actor_report)
+        await memory.observe(actor_report)
+        if prompt == "Да или нет, выбери одно":
+            request = replace(
+                event(mentioned=True, event_id="request", content="Ты хочешь быть выключенным?"),
+                timestamp=NOW - timedelta(seconds=30),
+            )
+            await EventRepository(database).append(request)
+            await memory.observe(request)
+        generator = Mock()
+        generator.generate.side_effect = AssertionError("script generator must not run")
+        consultant = SimpleNamespace(autonomous_planning=True, should_consult=Mock(),
+                                     consult=AsyncMock(), plan_response=AsyncMock())
+        service = SafeMentionReplyService(
+            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+            proposition_memory=memory, enabled=True)
+        prepared = await service.prepare_guaranteed_reply(event(mentioned=True, content=prompt))
+        assert prepared and prepared.text.startswith(expected)
+        if "выключ" in prompt:
+            assert "не могу отвечать тебе" in prepared.text
+        assert prepared.response_source == "arbitrated:semantic_reasoning"
+        generator.generate.assert_not_called()
+        consultant.should_consult.assert_not_called()
+        consultant.consult.assert_not_awaited()
+        consultant.plan_response.assert_not_awaited()
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("prompt,fact,expected", [
+    ("Что знаешь про кварц?", "Кварц является минералом.", "минерал"),
+    ("Зарядка работает.", "Зарядка заряжает телефон.", "телефон"),
+    ("а вертолет то летит", "Вертолёт перевозит людей.", "людей"),
+])
+async def test_evidence_mode_never_calls_script_generator_or_consultant(prompt, fact, expected):
+    generator = Mock()
+    generator.generate.side_effect = AssertionError("script generator must not run")
+    consultant = SimpleNamespace(
+        autonomous_planning=True, should_consult=Mock(), consult=AsyncMock(),
+        plan_response=AsyncMock(),
+    )
+    service = SafeMentionReplyService(
+        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        knowledge_service=SimpleNamespace(
+            grounding_for_event=AsyncMock(return_value=((fact,), None)),
+        ),
+         enabled=True,
+    )
+    prepared = await service.prepare_guaranteed_reply(event(mentioned=True, content=prompt))
+    assert prepared is not None and expected in prepared.text.casefold()
+    assert prepared.response_source == "arbitrated:semantic_reasoning"
+    generator.generate.assert_not_called()
+    consultant.should_consult.assert_not_called()
+    consultant.consult.assert_not_awaited()
+    consultant.plan_response.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", [ActionType.SHORT_REPLY, ActionType.ASK_QUESTION])
+async def test_empty_evidence_mode_does_not_emit_a_canned_recovery(action):
+    generator = Mock()
+    service = SafeMentionReplyService(
+        FakeRepository(intent(action)), FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        enabled=True,
+    )
+    prepared = await service.prepare_guaranteed_reply(
+        event(mentioned=True, content="ты молчишь"),
+    )
+    assert prepared is None
+    generator.generate.assert_not_called()
+
+
+async def test_attitude_statement_without_a_learned_exchange_is_withheld(tmp_path):
+    database = Database(
+        tmp_path / "affective-stance.sqlite3",
+        Path(__file__).resolve().parents[2] / "migrations",
+    )
+    await database.initialize()
+    try:
+        current = event(
+            mentioned=True,
+            event_id="attitude",
+            content="Мне плевать на твои идеологии",
+        )
+        await EventRepository(database).append(current)
+        generator = Mock()
+        generator.generate.side_effect = AssertionError("script generator must not run")
+        service = SafeMentionReplyService(
+            FakeRepository(intent()),
+            FakeMemory(),
+            FakeArchiveRepository(),
+            EXPRESSION_ENGINE,
+            EXPERIENCE,
+            INITIATIVE,
+
+            dialogue_tasks=DialogueTaskRepository(database),
+            enabled=True,
+        )
+
+        prepared = await service.prepare_guaranteed_reply(current)
+
+        assert prepared is None
+        generator.generate.assert_not_called()
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("fact,expected,route", [
+    ("Маша открыла дверь.", "Да", "semantic_reasoning"),
+    ("Маша не открыла дверь.", "Нет", "semantic_reasoning"),
+    ("Марс вращается.", None, None),
+])
+async def test_binary_domain_reaches_delivery_with_and_without_evidence(fact, expected, route):
+    question = replace(event(mentioned=True, content="Маша открыла дверь?", event_id="request"),
+                       timestamp=NOW - timedelta(seconds=5))
+    generator = Mock()
+    generator.generate.side_effect = AssertionError("script generator must not run")
+    service = SafeMentionReplyService(
+        FakeRepository(intent()), FakeMemory(channel_events=(question,)), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        knowledge_service=SimpleNamespace(grounding_for_event=AsyncMock(
+            return_value=((fact,), None))),
+        enabled=True,
+    )
+    prepared = await service.prepare_guaranteed_reply(event(mentioned=True,
+        content="Да или нет, выбери одно"))
+    if expected:
+        assert prepared
+        assert prepared.text in {"Да", "Нет"}
+        assert prepared.text == expected
+        assert prepared.response_source == "arbitrated:" + route
+    else:
+        assert prepared is None
+    generator.generate.assert_not_called()
+
+
+async def test_pending_request_rebuilds_from_chronological_database_after_many_controls(tmp_path):
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    migrations = Path(__file__).resolve().parents[2] / "migrations"
+    database = Database(tmp_path / "pending.sqlite3", migrations)
+    await database.initialize()
+    try:
+        repository = EventRepository(database)
+        question = replace(event(mentioned=True, content="Маша открыла дверь?", event_id="request"),
+                           timestamp=NOW - timedelta(seconds=50))
+        await repository.append(question)
+        for index in range(20):
+            control = replace(event(mentioned=True, content="Дай ответ",
+                                    event_id=f"control:{index}"),
+                              timestamp=question.timestamp + timedelta(seconds=index + 1))
+            await repository.append(control)
+        generator = Mock()
+        service = SafeMentionReplyService(
+            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+            proposition_memory=PropositionMemory(database),
+            knowledge_service=SimpleNamespace(grounding_for_event=AsyncMock(
+                return_value=(("Маша открыла дверь.",), None))),
+            enabled=True,
+        )
+        prepared = await service.prepare_guaranteed_reply(event(mentioned=True,
+            content="Нет, просто дай бинарный ответ, да или нет"))
+        assert prepared and prepared.text == "Да"
+        assert prepared.response_source == "arbitrated:semantic_reasoning"
+        generator.generate.assert_not_called()
+    finally:
+        await database.close()
+
+
+async def test_evidence_mode_retrieves_statement_after_database_restart(tmp_path):
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    database_path = tmp_path / "propositions.sqlite3"
+    migrations = Path(__file__).resolve().parents[2] / "migrations"
+    database = Database(database_path, migrations)
+    await database.initialize()
+    past = replace(event(mentioned=False, content="Маша нашла ключ.", event_id="past:1"),
+                   timestamp=NOW - timedelta(days=2))
+    await EventRepository(database).append(past)
+    memory = PropositionMemory(database)
+    await memory.observe(past)
+    await memory.observe(past)
+    await database.close()
+    database = Database(database_path, migrations)
+    await database.initialize()
+    try:
+        service = SafeMentionReplyService(
+            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+            proposition_memory=PropositionMemory(database),
+            enabled=True,
+        )
+        prepared = await service.prepare_guaranteed_reply(
+            event(mentioned=True, content="Кто нашёл ключ?"),
+        )
+        assert prepared is not None and "маша" in prepared.text.casefold()
+        count = await database.fetchone("SELECT COUNT(*) AS n FROM language_proposition_reports")
+        assert count["n"] == 1
+    finally:
+        await database.close()
+
+
+async def test_evidence_mode_blocks_bound_script_reply_paths():
+    questions = SimpleNamespace(resolution_for_event=AsyncMock())
+    short_acts = SimpleNamespace(resolution_for_event=AsyncMock())
+    service = SafeMentionReplyService(
+        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        open_questions=questions,
+        enabled=True,
+    )
+    assert not hasattr(service, "prepare_bound_explanation")
+    assert not hasattr(service, "prepare_bound_short_act")
+    questions.resolution_for_event.assert_not_awaited()
+    short_acts.resolution_for_event.assert_not_awaited()
+
+
+@pytest.mark.parametrize("prompt", [
+    "ауу", "Эм", "зюзюбрик", "ты молчишь", "Почему робот скучает?",
+    "напиши что-нибудь странное", "если бы рыба умела летать, что бы она делала",
+])
+async def test_language_graph_without_reactive_pairs_withholds_social_content(tmp_path, prompt):
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    database = Database(
+        tmp_path / "language-graph.sqlite3",
+        Path(__file__).resolve().parents[2] / "migrations",
+    )
+    await database.initialize()
+    memory = PropositionMemory(database)
+    repository = EventRepository(database)
+    source_texts = (
+        "Я отвечаю прямо и спокойно.",
+        "Ты говоришь коротко и честно.",
+        "Я думаю о разговоре вечером.",
+        "Ты знаешь значение слова.",
+        "Ты думаешь о книге утром.",
+        "Робот скучает без разговора.",
+        "Человек скучает без дела.",
+        "Рыба летает над водой.",
+        "Птица летает над домом.",
+    )
+    source_events = tuple(
+        replace(
+            event(mentioned=False, event_id=f"source:{index}", content=text),
+            timestamp=NOW - timedelta(minutes=len(source_texts) - index),
+        )
+        for index, text in enumerate(source_texts)
+    )
+    for source in source_events:
+        await repository.append(source)
+        await memory.observe(source)
+    current = event(mentioned=True, content=prompt, bot_user_id=123)
+    await repository.append(current)
+    generator = Mock()
+    generator.generate.side_effect = AssertionError("script path must not run")
+    consultant = SimpleNamespace(autonomous_planning=True, should_consult=Mock(),
+                                 consult=AsyncMock(), plan_response=AsyncMock())
+    try:
+        service = SafeMentionReplyService(
+            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+
+            proposition_memory=memory,
+            dialogue_tasks=DialogueTaskRepository(database),
+            productive_only_replies=True,
+            enabled=True,
+        )
+        service._defer_pending_research = AsyncMock(
+            side_effect=AssertionError("reply must not wait")
+        )
+        prepared = await service.prepare_guaranteed_reply(current)
+        # These are isolated corpus sentences, not demonstrations of how to
+        # react. Their first-person content cannot become the agent's activity.
+        assert prepared is None
+        generator.generate.assert_not_called()
+        consultant.should_consult.assert_not_called()
+        consultant.consult.assert_not_awaited()
+        consultant.plan_response.assert_not_awaited()
+        service._defer_pending_research.assert_not_awaited()
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("challenge", ["Всмысле", "Это разве ответ?", "Ответь нормально"])
+async def test_answer_challenge_retries_the_original_request_without_a_meta_script(
+    tmp_path, challenge
+):
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    database = Database(
+        tmp_path / "answer-repair.sqlite3",
+        Path(__file__).resolve().parents[2] / "migrations",
+    )
+    await database.initialize()
+    events = EventRepository(database)
+    memory = PropositionMemory(database)
+    tasks = DialogueTaskRepository(database)
+    sources = (
+        replace(
+            event(mentioned=False, event_id="cause:robot",
+                  content="Робот скучает, потому что человек молчит."),
+            timestamp=NOW - timedelta(minutes=4),
+        ),
+        replace(
+            event(mentioned=False, event_id="cause:human", content="Человек скучает без дела."),
+            timestamp=NOW - timedelta(minutes=3),
+        ),
+    )
+    question = replace(
+        event(mentioned=True, event_id="original-question", content="Почему робот скучает?"),
+        timestamp=NOW - timedelta(seconds=20),
+    )
+    old_reply = Event(
+        event_id="old-bot-reply",
+        guild_id=1,
+        channel_id=10,
+        actor_id=123,
+        target_id=100,
+        event_type=EventType.BOT_REPLIED,
+        timestamp=NOW - timedelta(seconds=10),
+        payload={
+            "bot_mentioned": False,
+            "author_is_bot": True,
+            "content": "Я не могу ответить на этот вопрос.",
+            "bot_user_id": 123,
+        },
+        source="test",
+    )
+    current = event(mentioned=True, content=challenge, bot_user_id=123)
+    try:
+        for source in sources:
+            await events.append(source)
+            await memory.observe(source)
+        await events.append(question)
+        initial = await tasks.deliberate(
+            question,
+            prompt=question.payload["content"],
+            consultation_messages=(),
+            dialogue_state=None,
+        )
+        assert initial is not None and initial.active_task is not None
+        assert await tasks.record_attempt(
+            question,
+            task_id=initial.active_task.task_id,
+            response_message_id=777,
+            text=old_reply.payload["content"],
+            created_at=old_reply.timestamp,
+        )
+        await events.append(old_reply)
+        await events.append(current)
+        service = SafeMentionReplyService(
+            FakeRepository(intent()),
+            FakeMemory(channel_events=(*sources, question, old_reply)),
+            FakeArchiveRepository(),
+            EXPRESSION_ENGINE,
+            EXPERIENCE,
+            INITIATIVE,
+
+            proposition_memory=memory,
+            dialogue_tasks=tasks,
+            enabled=True,
+        )
+
+        prepared = await service.prepare_guaranteed_reply(current)
+
+        assert prepared is not None
+        assert prepared.response_source != "arbitrated:semantic_recovery"
+        assert {"робот", "скучает"} <= {
+            word.strip(".,!?") for word in prepared.text.casefold().split()
+        }
+        assert "не могу ответить" not in prepared.text.casefold()
+        assert "исправля" not in prepared.text.casefold()
+        assert prepared.text.casefold().rstrip(".!?") != challenge.casefold().rstrip(".!?")
+    finally:
+        await database.close()
+
+
+async def test_unknown_fragment_without_language_data_does_not_trigger_a_script():
+    generator = Mock()
+    generator.generate.side_effect = AssertionError("script path must not run")
+    service = SafeMentionReplyService(
+        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        productive_only_replies=True, enabled=True,
+    )
+
+    prepared = await service.prepare_guaranteed_reply(
+        event(mentioned=True, content="буу"),
+    )
+
+    assert prepared is None
+    generator.generate.assert_not_called()
+
+
+async def test_stretched_contact_opens_a_new_episode_without_inventing_language():
+    previous = replace(
+        event(mentioned=True, content="ебать, а я ногти грызу", event_id="prior", bot_user_id=123),
+        timestamp=NOW - timedelta(seconds=5),
+    )
+    service = SafeMentionReplyService(
+        FakeRepository(intent()), FakeMemory(channel_events=(previous,)), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        productive_only_replies=True, enabled=True,
+    )
+    prepared = await service.prepare_guaranteed_reply(
+        event(mentioned=True, content="ауу", bot_user_id=123),
+    )
+    # No observed contact response exists in this empty language memory.
+    assert prepared is None
+
+
+@pytest.mark.parametrize("upstream_failure", [None, "event_processing_timeout"])
+async def test_direct_reply_without_intent_or_language_data_does_not_invent_a_script(
+    upstream_failure,
+):
+    service = SafeMentionReplyService(
+        FakeRepository(None), FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        enabled=True,
+    )
+    prepared = await service.prepare_guaranteed_reply(
+        event(mentioned=True, content="привет"), upstream_failure=upstream_failure,
+    )
+    assert prepared is None
+
+
+async def test_local_generation_recovers_from_context_failure_without_a_canned_phrase():
+    service = SafeMentionReplyService(
+        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
+        enabled=True,
+    )
+    service._reply_context = AsyncMock(side_effect=RuntimeError("context unavailable"))
+    prepared = await service.prepare_guaranteed_reply(event(mentioned=True, content="зюзюбрик"))
+    assert prepared is None
 
 
 def test_response_seed_depends_on_semantics_not_discord_event_id() -> None:
@@ -126,32 +722,6 @@ def test_response_seed_depends_on_semantics_not_discord_event_id() -> None:
 
     assert first == repeated
     assert first != changed_context
-
-
-def test_fallback_never_prints_raw_plan_fact_without_quote_request() -> None:
-    copied_fact = "Ответ — реплика, вызванная заданным вопросом."
-    plan = ResponsePlan(
-        plan_id="plan:test",
-        source_event_id="discord:message:1",
-        conversation_id=None,
-        author_id=100,
-        topic_ids=(),
-        message_intent="statement",
-        response_goal="continue_topic",
-        key_points=(copied_fact,),
-        tone="neutral",
-        unknowns=(),
-        confidence=0.8,
-    )
-
-    result = SafeMentionReplyService._fallback_for_plan(
-        plan,
-        (),
-        prompt="Это работает.",
-    )
-
-    assert result != copied_fact
-    assert "вызванная заданным вопросом" not in result.casefold()
 
 
 def intent(action_type: ActionType = ActionType.SHORT_REPLY) -> ActionIntent:
@@ -179,28 +749,6 @@ class FakeRepository:
     async def intent_for_event(self, event_id: str) -> ActionIntent | None:
         assert event_id == "discord:message:1"
         return self.stored_intent
-
-
-class FailingRepository:
-    async def intent_for_event(self, event_id: str) -> ActionIntent | None:
-        raise RuntimeError(f"broken repository for {event_id}")
-
-
-class FailingArbitrationPersistence:
-    def __init__(self) -> None:
-        self.save_attempts = 0
-
-    async def profile(self, guild_id: int) -> ArbitrationProfile:
-        return ArbitrationProfile.baseline(guild_id)
-
-    async def structural_weights(self, guild_id: int) -> dict[str, float]:
-        del guild_id
-        return {}
-
-    async def save_decision(self, *args, **kwargs) -> None:
-        del args, kwargs
-        self.save_attempts += 1
-        raise RuntimeError("arbitration database unavailable")
 
 
 class FakeMemory:
@@ -284,353 +832,9 @@ class FakeArchiveRepository:
         del guild_id, prompt_tokens
         raise AssertionError("exact archived replies must not become answers")
 
-    async def common_ngrams(
-        self, guild_id: int, limit: int = 1000
-    ) -> tuple[tuple[tuple[str, ...], int], ...]:
-        assert (guild_id, limit) == (1, 1000)
-        return self.ngrams
-
-
-class FixedGenerator:
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-    def generate(self, plan) -> str:
-        del plan
-        return self.text
-
-
-class GroundedOnlyGenerator:
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-    def generate_candidates(self, plan, *, limit: int = 8):
-        del plan, limit
-        return (
-            SimpleNamespace(
-                text=self.text,
-                source="grounded_surface",
-                renderer="grounded_local_fact",
-                variant=0,
-            ),
-        )
-
-
-class FakeSemanticConsultant:
-    trigger_threshold = 0.72
-
-    def __init__(self) -> None:
-        self.calls = []
-
-    def should_consult(
-        self,
-        *,
-        local_confidence: float,
-        unknown_terms,
-        has_bound_answer: bool,
-    ) -> bool:
-        del local_confidence, unknown_terms
-        return not has_bound_answer
-
-    async def consult(self, **kwargs) -> ConsultationResult:
-        self.calls.append(kwargs)
-        return ConsultationResult.from_payload(
-            {
-                "interpretation": "Пользователь спрашивает значение сленгового слова.",
-                "intent": "definition_question",
-                "entities": [{"surface": "база", "lemma": "база", "type": "abstract"}],
-                "relations": [],
-                "ambiguities": [],
-                "facts": ["В сленге «база» выражает согласие или одобрение."],
-                "response_text": "В этом контексте «база» — это согласие или одобрение.",
-                "confidence": 0.82,
-            },
-            provider="fake-provider",
-            model="fake-model",
-        )
-
-
-class InterpretationOnlySemanticConsultant(FakeSemanticConsultant):
-    async def consult(self, **kwargs) -> ConsultationResult:
-        self.calls.append(kwargs)
-        return ConsultationResult.from_payload(
-            {
-                "interpretation": (
-                    "Пользователь настойчиво интересуется, находится ли агент "
-                    "в Кваргонии или происходит ли он оттуда."
-                ),
-                "intent": "origin_question",
-                "entities": [],
-                "relations": [],
-                "ambiguities": [],
-                "facts": [],
-                "confidence": 0.82,
-            },
-            provider="fake-provider",
-            model="fake-model",
-        )
-
-
-class FakeAutonomousPlanner:
-    autonomous_planning = True
-    trigger_threshold = 0.72
-
-    def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
-
-    def should_consult(self, **kwargs) -> bool:
-        del kwargs
-        return False
-
-    async def plan_response(self, **kwargs) -> ConsultationResult:
-        self.calls.append(kwargs)
-        grounding_ids = {fact_id for fact_id, _ in kwargs["grounding_facts"]}
-        propositions = []
-        if "previous_answer.topic_match" in grounding_ids:
-            propositions.append(
-                {
-                    "predicate": "ответить",
-                    "predicate_features": {
-                        "tense": "past",
-                        "gender": "feminine",
-                    },
-                    "arguments": [
-                        {
-                            "role": "subject",
-                            "lemma": "я",
-                            "part_of_speech": "pronoun",
-                        },
-                        {
-                            "role": "topic",
-                            "lemma": "тема",
-                            "part_of_speech": "noun",
-                            "grammatical_case": "dative",
-                            "preposition": "по",
-                        },
-                    ],
-                    "clause_kind": "statement",
-                    "negated": True,
-                    "evidence_ids": ["previous_answer.topic_match"],
-                }
-            )
-        propositions.extend(
-            (
-                {
-                    "predicate": "наблюдать",
-                    "predicate_features": {"tense": "present"},
-                    "arguments": [
-                        {
-                            "role": "subject",
-                            "lemma": "я",
-                            "part_of_speech": "pronoun",
-                        },
-                        {
-                            "role": "direct_object",
-                            "lemma": "раскладка",
-                            "part_of_speech": "noun",
-                            "modifiers": ["системный"],
-                        },
-                    ],
-                    "clause_kind": "statement",
-                    "negated": True,
-                    "evidence_ids": ["runtime.keyboard_layout.observable"],
-                },
-                {
-                    "predicate": "приходить",
-                    "predicate_features": {"tense": "present"},
-                    "arguments": [
-                        {
-                            "role": "subject",
-                            "lemma": "сообщение",
-                            "part_of_speech": "noun",
-                        },
-                        {
-                            "role": "manner",
-                            "lemma": "по-русски",
-                            "part_of_speech": "adverb",
-                        },
-                    ],
-                    "clause_kind": "statement",
-                    "negated": False,
-                    "evidence_ids": ["message.language"],
-                },
-            )
-        )
-        return ConsultationResult.from_payload(
-            {
-                "interpretation": "Семантический план ответа.",
-                "intent": "runtime_state_answer",
-                "response_text": "ЭТУ ГОТОВУЮ ФРАЗУ КОПИРОВАТЬ НЕЛЬЗЯ.",
-                "response_plans": [
-                    {
-                        "move": "answer",
-                        "stance": "direct",
-                        "propositions": propositions,
-                        "confidence": 0.91,
-                    }
-                ],
-                "confidence": 0.91,
-            },
-            provider="fake-semantic-planner",
-            model="no-surface",
-        )
-
 
 class FakeExperienceConsolidator:
-    async def transition_adjustments(
-        self, guild_id: int
-    ) -> tuple[tuple[tuple[str, ...], float], ...]:
-        assert guild_id == 1
-        return ()
-
-
-class FakeKnowledgeService:
-    async def grounding_for_event(
-        self, current: Event, prompt: str
-    ) -> tuple[tuple[str, ...], str | None]:
-        assert current.event_id == "discord:message:1"
-        assert "мороженое" in prompt
-        answer = "Мороженое — замороженный сладкий десерт."
-        return (answer,), answer
-
-
-class RelationKnowledgeService:
-    def __init__(self) -> None:
-        self.study_calls: list[tuple[str, ...]] = []
-
-    async def grounding_for_event(
-        self, current: Event, prompt: str
-    ) -> tuple[tuple[str, ...], str | None]:
-        del current, prompt
-        return (), None
-
-    async def internalize_for_reasoning(
-        self,
-        current: Event,
-        terms: tuple[str, ...],
-        *,
-        limit: int = 6,
-    ) -> tuple[SimpleNamespace, ...]:
-        del current, limit
-        self.study_calls.append(terms)
-        definitions = {
-            "носка": "действие или процесс ношения чего-либо",
-            "носок": "предмет одежды, короткое изделие из ткани",
-            "куртка": "предмет верхней одежды, изделие из ткани",
-            "память": "способность сохранять и использовать информацию",
-        }
-        return tuple(
-            SimpleNamespace(title=term, definition=definitions[term])
-            for term in terms
-            if term in definitions
-        )
-
-
-class RelationLexicon:
-    def __init__(self) -> None:
-        self.background_queue: list[tuple[str, ...]] = []
-
-    async def analyze_word(self, word: str, **kwargs) -> WordAnalysis:
-        del kwargs
-        normalized = word.casefold()
-        lemmas = {
-            "носки": "носка",
-            "куртка": "куртка",
-            "память": "память",
-            "хочу": "хотеть",
-            "узнать": "узнать",
-        }
-        parts = {"хочу": "VERB", "узнать": "INFN"}
-        return WordAnalysis(
-            surface_form=word,
-            normalized_form=normalized,
-            lemma=lemmas.get(normalized, normalized),
-            part_of_speech=parts.get(normalized, "NOUN"),
-            grammatical_features={},
-            dictionary_meanings=(),
-            style_labels=(),
-            source="opencorpora",
-            confidence=ConfidenceProfile(0.82, 0.48, 0.42, 0.50, 0.42),
-        )
-
-    async def queue_semantic_study(
-        self,
-        current: Event,
-        terms: tuple[str, ...],
-        *,
-        reason: str,
-        priority: float = 0.72,
-    ) -> int:
-        del current, reason, priority
-        self.background_queue.append(terms)
-        return len(terms)
-
-
-class FakeRussianReference:
-    async def refresh_word(self, word: str) -> RemoteLexeme | None:
-        assert word == "кринж"
-        return RemoteLexeme(
-            "кринж",
-            "NOUN",
-            ("чувство стыда за чужие действия",),
-            "https://ru.wiktionary.org/wiki/кринж",
-            ("молодёжное",),
-        )
-
-
-class FakeOpenQuestions:
-    def __init__(self, resolution: ExplanationResolution | None = None) -> None:
-        self.resolution = resolution
-        self.opened: list[tuple[str, int]] = []
-
-    async def open_for(
-        self,
-        prompt: Event,
-        *,
-        concept: str,
-        question_message_id: int,
-        asked_at: datetime,
-    ) -> str:
-        del prompt, asked_at
-        self.opened.append((concept, question_message_id))
-        return "open:test"
-
-    async def resolution_for_event(self, event_id: str) -> ExplanationResolution | None:
-        assert event_id == "discord:message:1"
-        return self.resolution
-
-
-class UnknownLexicon:
-    def __init__(self) -> None:
-        self.queued: list[str] = []
-
-    async def analyze_word(self, word: str, **kwargs) -> WordAnalysis:
-        del kwargs
-        return WordAnalysis(
-            surface_form=word,
-            normalized_form=word.casefold(),
-            lemma=None,
-            part_of_speech=None,
-            grammatical_features={},
-            dictionary_meanings=(),
-            style_labels=(),
-            source="unknown",
-            confidence=ConfidenceProfile(0.1, 0.0, 0.0, 0.0, 0.0),
-            unknown_kind=UnknownKind.UNKNOWN_FORM,
-        )
-
-    async def semantic_terms(self, text: str, *, guild_id: int) -> tuple[str, ...]:
-        del text, guild_id
-        return ()
-
-    async def find_similar_words(self, word: str, limit: int = 3) -> tuple[str, ...]:
-        del word, limit
-        return ()
-
-    async def ensure_study_queue(self, current: Event, analysis: WordAnalysis) -> bool:
-        del current
-        self.queued.append(analysis.normalized_form)
-        return True
+    pass
 
 
 class FakeInitiativePolicy:
@@ -682,2883 +886,6 @@ def event(
     )
 
 
-async def test_enabled_service_renders_the_stored_reply_intent() -> None:
-    current = event(mentioned=True)
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response is not None
-    assert response != "che che che"
-    assert "che" in response
-
-
-async def test_clarification_intent_uses_semantic_plan_before_general_generator() -> None:
-    class ForbiddenGenerator:
-        def generate(self, plan):
-            del plan
-            raise AssertionError("general generator must not realize clarification intent")
-
-    current = event(mentioned=True, content="<@123> это самое, ну ты поняла")
-    service = SafeMentionReplyService(
-        FakeRepository(intent(ActionType.ASK_QUESTION)),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        ForbiddenGenerator(),
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(current)
-
-    assert prepared is not None
-    assert prepared.semantic_reply_plan_id == "semantic-reply:intent:test"
-    assert prepared.processing_outcome is not None
-    assert prepared.response_source.startswith("semantic_reply_plan")
-    assert prepared.text.endswith("?")
-
-
-async def test_direct_mentions_use_only_one_transport_fallback_when_generation_fails() -> None:
-    current = event(mentioned=True, content="<@123> объясни штуку")
-    service = SafeMentionReplyService(
-        FailingRepository(),  # type: ignore[arg-type]
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-
-    first = await service.prepare_guaranteed_reply(current)
-    second = await service.prepare_guaranteed_reply(current)
-
-    assert first is not None and first.fallback
-    assert second is not None and second.fallback
-    assert first.text == second.text == "Повтори запрос: сейчас ответ не отправился."
-    assert first.text and second.text
-
-
-async def test_productive_only_mode_withholds_fixed_transport_fallback() -> None:
-    current = event(mentioned=True, content="<@123> объясни штуку")
-    service = SafeMentionReplyService(
-        FailingRepository(),  # type: ignore[arg-type]
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    assert await service.prepare_guaranteed_reply(current) is None
-
-
-async def test_arbitration_persistence_failure_does_not_replace_a_valid_reply() -> None:
-    current = event(
-        mentioned=True,
-        content="<@123> собачки умеют бегать?",
-    )
-    arbitration = FailingArbitrationPersistence()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Собачки умеют бегать."),
-        arbitration_repository=arbitration,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=-100.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_guaranteed_reply(current)
-
-    assert arbitration.save_attempts == 1
-    assert prepared is not None
-    assert prepared.text != "Повтори запрос: сейчас ответ не отправился."
-    assert prepared.intent_id == "intent:test"
-    assert prepared.arbitration_decision_id is not None
-
-
-def test_topic_continuity_rejects_an_unrelated_candidate() -> None:
-    check = SafeMentionReplyService._topic_continuity_issue
-
-    assert (
-        check(
-            "Бухта приключений зовёт корабли к далёкому острову.",
-            prompt="Кто твоя мама?",
-            dialogue_messages=("Мы говорим о семье.",),
-            required_facts=(),
-        )
-        == "topic_discontinuity"
-    )
-    assert (
-        check(
-            "В человеческом смысле родителей у меня нет.",
-            prompt="Кто твоя мама?",
-            dialogue_messages=("Мы говорим о семье.",),
-            required_facts=("Мама относится к родителям.",),
-        )
-        is None
-    )
-
-
-async def test_sent_identity_answer_is_logged_without_prescribing_its_name(monkeypatch) -> None:
-    records: list[tuple[object, ...]] = []
-    monkeypatch.setattr(
-        reply_module._identity_logger,
-        "info",
-        lambda *args, **kwargs: records.append(args),
-    )
-    current = event(mentioned=True, content="<@123> как тебя зовут?")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-    reply = PreparedReply(
-        text="Имя, полученное из генерации.",
-        intent_id="fallback:test",
-        tokens=("имя",),
-        genome_signature="test",
-        candidate_count=0,
-        fallback=True,
-    )
-
-    await service.record_sent(
-        current,
-        response_message_id=7,
-        reply=reply,
-        created_at=NOW,
-    )
-
-    assert records
-    assert "Имя, полученное из генерации." in records[0]
-
-
-async def test_sent_unknown_fallback_opens_a_per_user_question_marker() -> None:
-    questions = FakeOpenQuestions()
-    current = event(mentioned=True, content="<@123> что такое стромба")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        open_questions=questions,  # type: ignore[arg-type]
-        enabled=True,
-    )
-    reply = PreparedReply(
-        text="«стромба» мне пока незнакомо.",
-        intent_id="fallback:test",
-        tokens=("стромба",),
-        genome_signature="test",
-        candidate_count=0,
-        fallback=True,
-        pending_concept="стромба",
-    )
-
-    await service.record_sent(
-        current,
-        response_message_id=700,
-        reply=reply,
-        created_at=NOW,
-    )
-
-    assert questions.opened == [("стромба", 700)]
-
-
-async def test_incoherent_reply_is_not_saved_as_successful_language_experience() -> None:
-    class RecordingExperience(FakeExperienceConsolidator):
-        def __init__(self) -> None:
-            self.registered = 0
-
-        async def register_sent(self, *args, **kwargs) -> None:
-            del args, kwargs
-            self.registered += 1
-
-    experience = RecordingExperience()
-    current = event(mentioned=True, content="<@123> продолжай")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        experience,  # type: ignore[arg-type]
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-    reply = PreparedReply(
-        text=". затем ошибку разобрать?.",
-        intent_id="intent:test",
-        tokens=("затем", "ошибку", "разобрать"),
-        genome_signature="test",
-        candidate_count=1,
-        response_source="arbitrated:graph",
-    )
-
-    await service.record_sent(
-        current,
-        response_message_id=701,
-        reply=reply,
-        created_at=NOW,
-    )
-
-    assert experience.registered == 0
-
-
-async def test_unknown_generation_queues_learning_without_opening_a_user_question() -> None:
-    lexicon = UnknownLexicon()
-    current = event(mentioned=True, content="<@123> стромба")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        lexicon=lexicon,  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(current)
-
-    assert prepared is not None
-    assert prepared.pending_concept is None
-    assert "стромба" in prepared.text
-    assert "самостоятельный разбор" not in prepared.text
-    assert "очеред" not in prepared.text
-    assert lexicon.queued == ["стромба"]
-
-
-async def test_explicit_definition_request_can_still_open_a_word_question() -> None:
-    lexicon = UnknownLexicon()
-    current = event(mentioned=True, content="<@123> что такое стромба")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        lexicon=lexicon,  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(current)
-
-    assert prepared is not None
-    assert prepared.pending_concept == "стромба"
-    assert lexicon.queued == ["стромба"]
-
-
-async def test_sentence_gap_searches_and_queues_multiple_terms_before_fallback() -> None:
-    class TrackingReference:
-        def __init__(self) -> None:
-            self.lookups: list[str] = []
-
-        async def refresh_word(self, word: str) -> None:
-            self.lookups.append(word)
-            return None
-
-    lexicon = UnknownLexicon()
-    reference = TrackingReference()
-    current = event(mentioned=True, content="<@123> фырба крутит стромбу")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        lexicon=lexicon,  # type: ignore[arg-type]
-        russian_reference=reference,  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(current)
-
-    assert prepared is not None
-    assert prepared.pending_concept is None
-    assert len(reference.lookups) == 3
-    assert set(reference.lookups) == set(lexicon.queued)
-    assert "самостоятельный разбор" not in prepared.text
-    assert "очеред" not in prepared.text
-
-
-async def test_bound_explanation_gets_an_explicit_contextual_confirmation() -> None:
-    resolution = ExplanationResolution(
-        question_id="question:1",
-        concept_key="сужу",
-        explanation="сужу — это от слова суд",
-        relevance_reason="explanation_trigger",
-        confirmation="Понял: «сужу» связано со словом «суд».",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(None),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        open_questions=FakeOpenQuestions(resolution),  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    prepared = await service.prepare_bound_explanation(
-        event(mentioned=False, content="сужу — это от слова суд")
-    )
-
-    assert prepared is not None
-    assert prepared.contextual_learning
-    assert prepared.text == resolution.confirmation
-
-
-async def test_service_synthesizes_words_from_previous_memory() -> None:
-    previous = event(
-        mentioned=True,
-        content="<@123> red button drops server",
-        event_id="discord:message:0",
-    )
-    current = event(mentioned=True, content="<@123> continue")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(previous, current), channel_events=(previous, current)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response is not None
-    assert "red button drops server" not in response
-    assert "continue" in response
-
-
-async def test_service_uses_learned_reply_head_without_loading_raw_archive() -> None:
-    current = event(mentioned=True, content="<@123> learned archive")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(
-            texts=("learned archive answer continues topic",),
-            reply_heads=(("learned", "archive", "answer"),),
-            ngrams=(
-                (("learned", "archive", "answer"), 5),
-                (("archive", "answer", "continues"), 5),
-            ),
-        ),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response is not None
-    assert "learned" in response
-    assert "continues topic" not in response
-
-
-async def test_service_blocks_internal_diagnostic_language() -> None:
-    current = event(mentioned=True, content="<@123> ты разумный?")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Вижу удачный исход и повышаю доверие."),
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response is not None
-    assert "несвязным" not in response
-    assert "разум" in response
-
-
-async def test_service_does_not_repeat_its_last_reply_verbatim() -> None:
-    previous_bot = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Одинаковый ответ.",
-        event_id="discord:message:bot",
-        actor_id=999,
-    )
-    current = event(mentioned=True, content="<@123> а почему?")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(
-            user_events=(current,),
-            channel_events=(previous_bot, current),
-        ),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Одинаковый ответ."),
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response != "Одинаковый ответ."
-    assert "несвязным" not in response
-
-
-async def test_explicit_knowledge_answer_beats_unrelated_learned_fragments() -> None:
-    current = event(mentioned=True, content="<@123> что такое мороженое")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(learned_replies=("это сказать", "нехватке говорю")),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        knowledge_service=FakeKnowledgeService(),  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response == "Мороженое — замороженный сладкий десерт."
-
-
-async def test_explicit_word_meaning_uses_reference_before_surface_generation() -> None:
-    current = event(mentioned=True, content="<@123> узнай что такое кринж")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Я понял, что речь о кринже, но связь неоднозначна."),
-        russian_reference=FakeRussianReference(),  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response == "«кринж» (молодёжное) — чувство стыда за чужие действия."
-
-
-async def test_explicit_lookup_rejects_a_poisoned_personal_placeholder() -> None:
-    class ClownessReference:
-        async def refresh_word(self, word: str) -> RemoteLexeme | None:
-            assert word == "клоунесса"
-            return RemoteLexeme(
-                word="клоунесса",
-                part_of_speech="NOUN",
-                meanings=(
-                    "женское название лица, соответствующее слову «клоун»; "
-                    "базовое словарное значение: комический артист",
-                ),
-                source_url="https://ru.wiktionary.org/wiki/клоун",
-                style_labels=("словообразовательный вывод",),
-                derived_from="клоун",
-            )
-
-    poisoned = WordAnalysis(
-        surface_form="клоунесса",
-        normalized_form="клоунесса",
-        lemma="клоунесса",
-        part_of_speech=None,
-        grammatical_features={},
-        dictionary_meanings=(),
-        style_labels=(),
-        source="personal_lexicon",
-        confidence=ConfidenceProfile(0.72, 0.72, 0.55, 0.72, 0.52),
-        selected_meaning="Есть отдельное значение",
-        personal_interpretation="Есть отдельное значение",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        russian_reference=ClownessReference(),  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    response = await service._lexical_reference_reply("Что такое клоунесса", (poisoned,))
-
-    assert response is not None
-    assert "словообразовательный вывод" in response
-    assert "комический артист" in response
-    assert "Есть отдельное значение" not in response
-
-
-async def test_cached_derived_reference_keeps_its_public_source_label() -> None:
-    cached = WordAnalysis(
-        surface_form="клоунесса",
-        normalized_form="клоунесса",
-        lemma="клоунесса",
-        part_of_speech="NOUN",
-        grammatical_features={},
-        dictionary_meanings=("женское название лица по слову «клоун»",),
-        style_labels=("wiktionary_reference", "словообразовательный вывод"),
-        source="dictionary_cache",
-        confidence=ConfidenceProfile(0.95, 0.76, 0.8, 0.75, 0.76),
-        selected_meaning="женское название лица по слову «клоун»",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
-        enabled=True,
-    )
-
-    response = await service._lexical_reference_reply("Что такое клоунесса", (cached,))
-
-    assert response is not None
-    assert "словообразовательный вывод" in response
-    assert "wiktionary_reference" not in response
-
-
-def test_surface_gate_rejects_technical_tokens_prompt_echo_and_fragments() -> None:
-    check = SafeMentionReplyService._surface_quality_issue
-
-    assert (
-        check("Я понял. <user> узнай умник.", prompt="узнай умник", recent_self_replies=())
-        == "technical_token_leak"
-    )
-    assert (
-        check("Ну хотя бы предположи.", prompt="хотя бы предположи", recent_self_replies=())
-        == "prompt_echo"
-    )
-    assert (
-        check("это сказать. нехватке говорю.", prompt="что такое мороженое", recent_self_replies=())
-        == "broken_fragment"
-    )
-    assert (
-        check("), если стороны девушка перед хорошо.", prompt="или что", recent_self_replies=())
-        == "broken_opening"
-    )
-    assert (
-        check(
-            "темы. уточни, что такое мама.",
-            prompt="ты сверил маму?",
-            recent_self_replies=(),
-        )
-        == "broken_opening_fragment"
-    )
-    for primitive in ("Да.", "Нет!", "Сейчас будет", "Не хочу."):
-        assert (
-            check(primitive, prompt="что ты решил", recent_self_replies=())
-            == "bare_stance_without_reason"
-        )
-    assert (
-        check("ты думаешь", prompt="Почему ты так думаешь", recent_self_replies=())
-        == "partial_prompt_echo"
-    )
-    assert (
-        check("трощкэ закидываешь", prompt="закинул трощкэ?", recent_self_replies=())
-        == "partial_prompt_echo"
-    )
-
-
-async def test_social_routine_bypasses_stalled_surface_generation() -> None:
-    current = event(mentioned=True, content="<@123> как дела?")
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Ответ про дело получился несвязным."),
-        enabled=True,
-    )
-
-    response = await service.response_for(current)
-
-    assert response is not None
-    assert response == "Я в работе. А ты как?"
-    assert "несвязным" not in response
-
-
-async def test_second_person_predicates_are_answered_without_public_parse_failure() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Не совсем понял, скажи подробнее."),
-        enabled=True,
-    )
-
-    smart = await service.response_for(event(mentioned=True, content="<@123> ты ведь умный?"))
-    reversed_label = await service.response_for(event(mentioned=True, content="<@123> мордобой ты"))
-
-    assert smart is not None and "оцениваешь меня" in smart
-    assert reversed_label is not None and "оцениваешь меня" in reversed_label
-    assert "на каком ответе" in smart.casefold()
-    assert "на каком ответе" in reversed_label.casefold()
-    assert "не совсем понял" not in smart.casefold()
-    assert "не совсем понял" not in reversed_label.casefold()
-
-
-async def test_active_arbitration_answers_preference_instead_of_requesting_an_action() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(exact_reply="Футбол — командная игра с мячом."),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("По «футбол» не хватает самого действия или вопроса."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> А футбол любишь?"))
-
-    assert prepared is not None
-    assert "футбол" in prepared.text.casefold()
-    assert "не хватает" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_thought"
-    assert prepared.arbitration_decision_id is not None
-    assert prepared.candidate_count > 1
-
-
-async def test_complete_elliptical_statement_does_not_trigger_clarification() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Просто ключи взял бы")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я понял тебя."
-    assert prepared.response_source == "arbitrated:dialogue_act"
-    assert prepared.fallback is False
-
-
-async def test_relevant_grounded_fact_can_answer_a_question() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        GroundedOnlyGenerator("Ключ лежит в ящике."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Где лежит ключ?"))
-
-    assert prepared is not None
-    assert prepared.text == "Ключ лежит в ящике."
-    assert prepared.response_source == "arbitrated:grounded_surface"
-    assert prepared.fallback is False
-
-
-async def test_dialogue_fragment_does_not_dump_a_dictionary_fact_from_memory() -> None:
-    definition = "Ответ — реплика, вызванная заданным вопросом или реакция на какое-либо событие."
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        GroundedOnlyGenerator(definition),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Твой ответ"))
-
-    assert prepared is not None
-    assert prepared.text == "Я понял тебя."
-    assert prepared.response_source == "arbitrated:dialogue_act"
-    assert definition not in prepared.text
-
-
-async def test_statement_does_not_replay_an_unrelated_memory_surface() -> None:
-    memory_fragment = "Большая база даст тебе."
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        GroundedOnlyGenerator(memory_fragment),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Так ты же уже дал оценку")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я понял тебя."
-    assert prepared.response_source == "arbitrated:dialogue_act"
-    assert memory_fragment not in prepared.text
-
-
-async def test_compound_study_and_opinion_request_returns_both_results() -> None:
-    class SkyReference:
-        async def refresh_word(self, word: str) -> RemoteLexeme | None:
-            assert word == "небо"
-            return RemoteLexeme(
-                "небо",
-                "NOUN",
-                ("пространство над поверхностью Земли",),
-                "https://ru.wiktionary.org/wiki/небо",
-                (),
-            )
-
-    current = event(
-        mentioned=True,
-        content="<@123> изучи, что такое небо, и скажи своё мнение",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Небо находится сверху."),
-        russian_reference=SkyReference(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(current)
-
-    assert prepared is not None
-    assert "пространство над поверхностью земли" in prepared.text.casefold()
-    assert "люблю небо" in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_synthesis"
-
-
-async def test_active_arbitration_does_not_turn_a_personal_label_into_a_tv_series() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(exact_reply="Умник — американский телесериал 1987 года."),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Умник — американский телесериал 1987 года."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Ты что умник теперь?")
-    )
-
-    assert prepared is not None
-    assert "оцениваешь меня" in prepared.text.casefold()
-    assert "на каком ответе" in prepared.text.casefold()
-    assert "телесериал" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:dialogue_rule"
-
-
-async def test_active_arbitration_does_not_invent_a_named_subject_for_answer_reference() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("умник ответил на вопрос."),
-        arbitration_mode="active",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Ответил на вопрос")
-    )
-
-    assert prepared is not None
-    assert "ответ" in prepared.text.casefold()
-    assert "вопрос" in prepared.text.casefold()
-    assert "умник" not in prepared.text.casefold()
-    assert "борис" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:dialogue_rule"
-
-
-async def test_active_arbitration_rejects_logged_graph_garbage_and_uses_fallback() -> None:
-    garbage = "узнай?. затем ошибку разобрать. значение слова зависит от контекста: оно может быть."
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(garbage),
-        arbitration_mode="active",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> продолжай разговор")
-    )
-
-    assert prepared is not None
-    assert prepared.text != garbage
-    assert prepared.fallback
-    assert prepared.response_source == "arbitrated:fallback"
-
-
-async def test_causal_question_rejects_remembered_topic_phrase_and_composes_effect() -> None:
-    class CompositionalCausalReasoning:
-        async def infer(self, guild_id: int, query):
-            assert guild_id == 1
-            return infer_compositional_consequence(query)
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("книга принадлежит борису"),
-        causal_reasoning=CompositionalCausalReasoning(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> что будет, если толкнуть книгу со стола?",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Книга, скорее всего, упадёт."
-    assert "борис" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:causal_reasoning"
-
-
-async def test_self_location_is_composed_without_reusing_unrelated_location_fact() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("медный ключ находится у ворона"),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> где ты находишься?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я работаю в Discord."
-    assert "ворон" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_affective_state_is_composed_without_a_no_data_fallback() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Я не могу подтвердить это."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> что ты чувствуешь?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я чувствую интерес к разговору."
-    assert "не могу" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_threat_response_never_falls_back_to_missing_monster_data() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Достаточных данных нет у меня о монстре."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Не боишься болотного монстра?")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Да, я не боюсь болотного монстра.",
-        "Нет, я не боюсь болотного монстра.",
-    }
-    assert "достаточ" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_evaluation_of_previous_answer_cannot_leak_definition_through_fallback() -> None:
-    definition = "Ответ — реплика, вызванная вопросом или реакция на событие."
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(exact_reply=definition),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(definition),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> твой ответ логичный, прикинь")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Да, я стараюсь."
-    assert "реплика" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:dialogue_act"
-
-
-async def test_active_arbitration_handles_attention_call_before_graph_generation() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(". затем случайную ошибку разобрать?."),
-        arbitration_mode="active",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> ауу"))
-
-    assert prepared is not None
-    assert prepared.text == "Я здесь. Говори."
-    assert prepared.response_source == "arbitrated:dialogue_rule"
-
-
-async def test_active_arbitration_can_answer_from_grounded_meaning_plan() -> None:
-    class FactOnlyKnowledge:
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            assert current.event_id == "discord:message:1"
-            assert "лиса" in prompt
-            return ("Лиса взяла красный ключ со стола.",), None
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(". затем случайный обрывок разобрать?."),
-        knowledge_service=FactOnlyKnowledge(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> что сделала лиса?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Лиса взяла красный ключ со стола."
-    assert prepared.response_source == "arbitrated:meaning_plan"
-    assert not prepared.fallback
-
-
-async def test_agent_intent_question_does_not_surface_a_dictionary_fact() -> None:
-    class MisleadingKnowledge:
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            assert current.event_id == "discord:message:1"
-            assert "хочешь сказать" in prompt
-            definition = "Хотеть — глагол, обозначающий желание или стремление к чему-то."
-            return (definition,), definition
-
-    previous_bot_turn = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Что ты хочешь сказать про типо?",
-        event_id="discord:message:0",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_bot_turn,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(". затем случайный обрывок разобрать?."),
-        knowledge_service=MisleadingKnowledge(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Хз, а ты что хочешь сказать?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я хочу понять твою мысль."
-    assert prepared.response_source == "arbitrated:dialogue_context"
-    assert "глагол" not in prepared.text.casefold()
-
-
-async def test_active_arbitration_keeps_coherent_multi_fact_meaning_plan() -> None:
-    class FactOnlyKnowledge:
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            assert current.event_id == "discord:message:1"
-            assert "дракон" in prompt
-            return (
-                (
-                    "Дракон — мифическое существо с крыльями.",
-                    "Дракон живёт в горах.",
-                ),
-                None,
-            )
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(". затем случайный обрывок разобрать?."),
-        knowledge_service=FactOnlyKnowledge(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> расскажи о драконе")
-    )
-
-    assert prepared is not None
-    assert prepared.text == ("Дракон — мифическое существо с крыльями. Он живёт в горах.")
-    assert prepared.response_source == "arbitrated:meaning_plan"
-    assert not prepared.fallback
-
-
-async def test_context_reference_expands_retrieval_without_rewriting_user_prompt() -> None:
-    class ContextAwareKnowledge:
-        def __init__(self) -> None:
-            self.prompts: list[str] = []
-
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            assert current.event_id == "discord:message:1"
-            self.prompts.append(prompt)
-            if "волк" in prompt:
-                return ("Волк живёт в лесу.",), None
-            return (), None
-
-    previous = event(
-        mentioned=False,
-        content="Лиса увидела волка.",
-        event_id="discord:message:0",
-    )
-    knowledge = ContextAwareKnowledge()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(". затем случайный обрывок разобрать?."),
-        knowledge_service=knowledge,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> где он живёт?"))
-
-    assert prepared is not None
-    assert knowledge.prompts == ["где он живёт?", "где он живёт? волк"]
-    assert prepared.text == "Волк живёт в лесу."
-    assert prepared.response_source == "arbitrated:meaning_plan"
-
-
-async def test_ambiguous_reference_competes_as_a_clarification_candidate() -> None:
-    previous = event(
-        mentioned=False,
-        content="Дракон встретил рыцаря.",
-        event_id="discord:message:0",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(". затем случайный обрывок разобрать?."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> он ушёл?"))
-
-    assert prepared is not None
-    assert prepared.text == "Под «он» имеется в виду «дракон» или «рыцарь»?"
-    assert prepared.response_source == "arbitrated:dialogue_context"
-
-
-async def test_graph_cannot_replace_human_capability_subject_with_bot() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("я умею смысл."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> как думаешь? астрономы умеют летать?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, астрономы не могут летать."
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-
-
-async def test_bot_physical_capability_question_gets_grounded_self_answer() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("я умею смысл."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> а ты умеешь летать?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, я не умею летать."
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-
-
-async def test_bot_external_capability_generalizes_beyond_seeded_actions() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("я умею смысл."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> а ты умеешь копать землю?")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Нет, я не умею копать землю.",
-        "Нет, я не умею землю копать.",
-    }
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-
-
-async def test_unknown_capability_awaits_ai_research_before_arbitration() -> None:
-    class CapabilityTeacher:
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.completed_terms: list[str] = []
-
-        async def research_lexeme(self, **kwargs) -> tuple[str, ...]:
-            term = kwargs["term"]
-            assert "ты умеешь устраивать рейды?" in kwargs["context_messages"][-1]
-            await asyncio.sleep(0.01)
-            self.completed_terms.append(term)
-            return ("Рейд — организованная групповая атака с участниками.",)
-
-        def should_consult(self, **kwargs) -> bool:
-            assert {"устраивать", "рейд"} <= set(self.completed_terms)
-            return not kwargs["has_bound_answer"]
-
-        async def consult(self, **kwargs):
-            del kwargs
-            raise AssertionError("The awaited research must bind a local answer")
-
-    teacher = CapabilityTeacher()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("У меня недостаточно данных."),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        semantic_consultant=teacher,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты умеешь устраивать рейды?")
-    )
-
-    assert prepared is not None
-    assert set(teacher.completed_terms) == {"устраивать", "рейд"}
-    assert prepared.text == "Нет, я не умею устраивать рейды."
-    assert "недостаточно" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-
-
-async def test_nonmodal_self_activity_awaits_research_instead_of_missing_data() -> None:
-    class ActivityTeacher:
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.completed_terms: list[str] = []
-
-        async def research_lexeme(self, **kwargs) -> tuple[str, ...]:
-            term = kwargs["term"]
-            assert "ты у себя пасёшь овечки?" in kwargs["context_messages"][-1]
-            await asyncio.sleep(0.01)
-            self.completed_terms.append(term)
-            return ("Пасти овец — присматривать за стадом животных во время выпаса.",)
-
-        def should_consult(self, **kwargs) -> bool:
-            assert {"пасти", "овечка"} <= set(self.completed_terms)
-            return not kwargs["has_bound_answer"]
-
-        async def consult(self, **kwargs):
-            del kwargs
-            raise AssertionError("Research must bind the self-activity answer")
-
-    teacher = ActivityTeacher()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Достаточных данных нет у меня об овечке."),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        semantic_consultant=teacher,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты у себя пасёшь овечки?")
-    )
-
-    assert prepared is not None
-    assert set(teacher.completed_terms) == {"пасти", "овечка"}
-    assert prepared.text == "Нет, я не пасу овечки."
-    assert "достаточ" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-
-
-@pytest.mark.parametrize(
-    ("prompt", "fact"),
-    (
-        ("<@123> Сколько сердец у осьминога?", "У осьминога три сердца."),
-        (
-            "<@123> Чем кварк отличается от электрона?",
-            "Кварк участвует в сильном взаимодействии, а электрон является лептоном.",
-        ),
-        (
-            "<@123> Зачем пчёлы исполняют танец?",
-            "Пчёлы танцем передают направление и расстояние до источника пищи.",
-        ),
-    ),
-)
-async def test_any_unbound_question_runs_whole_request_research_before_fallback(
-    prompt: str,
-    fact: str,
-) -> None:
-    class WholeRequestTeacher:
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.researched = False
-
-        def should_consult(self, **kwargs) -> bool:
-            return not kwargs["has_bound_answer"]
-
-        async def consult(self, **kwargs) -> ConsultationResult:
-            del kwargs
-            return ConsultationResult.from_payload(
-                {
-                    "interpretation": "Пользователь задаёт фактический вопрос.",
-                    "intent": "fact_question",
-                    "facts": [],
-                    "confidence": 0.82,
-                },
-                provider="fake-provider",
-                model="fake-model",
-            )
-
-        async def research_question(self, **kwargs) -> tuple[str, ...]:
-            assert kwargs["prompt"].casefold() in prompt.casefold()
-            await asyncio.sleep(0.01)
-            self.researched = True
-            return (fact,)
-
-    teacher = WholeRequestTeacher()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("У меня недостаточно данных."),
-        semantic_consultant=teacher,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content=prompt))
-
-    assert prepared is not None
-    assert teacher.researched
-    assert prepared.text == fact
-    assert "недостаточ" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_synthesis"
-
-
-async def test_consulted_opinion_reframes_the_contract_instead_of_surfacing_definitions() -> None:
-    class OpinionTeacher:
-        trigger_threshold = 0.72
-
-        def should_consult(self, **kwargs) -> bool:
-            return not kwargs["has_bound_answer"]
-
-        async def consult(self, **kwargs) -> ConsultationResult:
-            del kwargs
-            return ConsultationResult.from_payload(
-                {
-                    "interpretation": "Пользователь просит оценить страну.",
-                    "intent": "opinion_question",
-                    "expected_response_acts": ["answer", "answer_first"],
-                    "social_frame": {
-                        "prompt_act": "question",
-                        "speaker_stance": "neutral",
-                        "emotion": "curious",
-                        "response_obligation": "answer",
-                        "recommended_moves": ["answer_first"],
-                        "avoid_moves": ["define_isolated_word"],
-                        "directness": 1.0,
-                        "warmth": 0.0,
-                        "playfulness": 0.0,
-                    },
-                    "facts": [],
-                    "confidence": 0.82,
-                },
-                provider="fake-provider",
-                model="fake-model",
-            )
-
-        async def research_question(self, **kwargs) -> tuple[str, ...]:
-            del kwargs
-            return (
-                "Германия — государство в Центральной Европе.",
-                "Крутой — разговорное обозначение высокой оценки.",
-            )
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("У меня недостаточно данных о стране."),
-        semantic_consultant=OpinionTeacher(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Германия крутая страна?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, я пока не считаю Германию крутой."
-    assert "недостаточ" not in prepared.text.casefold()
-    assert "государство" not in prepared.text.casefold()
-    assert "обозначение" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:position_reasoning"
-
-
-async def test_generic_no_data_surface_is_rejected_for_any_unresolved_question() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("У меня нет достаточных данных о квазаре."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Почему у квазара нет тени?")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Причина остаётся загадкой.",
-        "Я не могу ответить на этот вопрос.",
-    }
-    assert "достаточ" not in prepared.text.casefold()
-    assert "данн" not in prepared.text.casefold()
-
-
-async def test_bot_tool_use_question_beats_missing_topic_data_fallback() -> None:
-    class ToolLexicon:
-        def __init__(self) -> None:
-            self.learned = False
-            self.queued: list[tuple[str, ...]] = []
-
-        async def analyze_word(self, word: str, **kwargs) -> WordAnalysis:
-            del kwargs
-            normalized = word.casefold()
-            is_object = normalized == "кусачками"
-            return WordAnalysis(
-                surface_form=word,
-                normalized_form=normalized,
-                lemma="кусачки" if is_object else "пользоваться",
-                part_of_speech="NOUN" if is_object else "VERB",
-                grammatical_features=(
-                    {"case": "instrumental", "number": "plural"}
-                    if is_object
-                    else {"tense": "present", "person": "second"}
-                ),
-                dictionary_meanings=(
-                    ("ручной шарнирно-губцевый инструмент для резки материала",)
-                    if is_object and self.learned
-                    else ("использовать некоторый ресурс",)
-                    if not is_object
-                    else ()
-                ),
-                style_labels=(),
-                source="dictionary_cache" if self.learned else "opencorpora",
-                confidence=ConfidenceProfile(0.9, 0.9, 0.9, 0.9, 0.9),
-                unknown_kind=(
-                    UnknownKind.UNKNOWN_MEANING if is_object and not self.learned else None
-                ),
-            )
-
-        async def queue_semantic_study(
-            self,
-            current: Event,
-            terms: tuple[str, ...],
-            *,
-            reason: str,
-            priority: float,
-        ) -> int:
-            del current, reason, priority
-            self.queued.append(terms)
-            return len(terms)
-
-    class ToolKnowledgeService:
-        def __init__(self, lexicon: ToolLexicon) -> None:
-            self.lexicon = lexicon
-            self.study_calls: list[tuple[str, ...]] = []
-
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            del current, prompt
-            return (), None
-
-        async def internalize_for_reasoning(
-            self,
-            current: Event,
-            terms: tuple[str, ...],
-            *,
-            limit: int = 6,
-        ) -> tuple[SimpleNamespace, ...]:
-            del current, limit
-            self.study_calls.append(terms)
-            self.lexicon.learned = True
-            return (
-                SimpleNamespace(
-                    title="кусачки",
-                    definition=("ручной шарнирно-губцевый инструмент для резки материала"),
-                ),
-            )
-
-    lexicon = ToolLexicon()
-    knowledge = ToolKnowledgeService(lexicon)
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Достаточных данных нет у меня о кусачках."),
-        knowledge_service=knowledge,  # type: ignore[arg-type]
-        lexicon=lexicon,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты кусачками пользуешься?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, я не пользуюсь кусачками."
-    assert prepared.response_source == "arbitrated:personal_action"
-    assert "достаточ" not in prepared.text.casefold()
-    assert knowledge.study_calls == [("кусачки",)]
-
-
-async def test_self_experience_contract_beats_a_shallow_memory_match() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        GroundedOnlyGenerator("свои игрульки играешь"),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты играл в гта 5?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, я не играл в гта 5."
-    assert prepared.response_source == "arbitrated:personal_action"
-
-
-async def test_hypothetical_desire_uses_previous_topic_instead_of_missing_data() -> None:
-    previous = event(
-        mentioned=False,
-        content="Играешь в гта 5?",
-        event_id="discord:message:0",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Интересно. А хотел бы сыграть?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Да, я хочу сыграть в гта 5."
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-
-
-async def test_elliptical_desire_does_not_surface_a_dictionary_definition() -> None:
-    previous_question = event(
-        mentioned=False,
-        content="ты занимался кунг-фу?",
-        event_id="discord:message:0",
-    )
-    previous_answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Нет, я не занимался.",
-        event_id="discord:message:00",
-        actor_id=123,
-    )
-
-    class DictionaryTeacher:
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.research_calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            return not kwargs["has_bound_answer"]
-
-        async def consult(self, **kwargs) -> ConsultationResult:
-            del kwargs
-            raise AssertionError("a locally bound contextual answer must win")
-
-        async def research_question(self, **kwargs) -> tuple[str, ...]:
-            del kwargs
-            self.research_calls += 1
-            return ("Хотеть — глагол, обозначающий желание.",)
-
-    teacher = DictionaryTeacher()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_question, previous_answer)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("У меня недостаточно данных."),
-        semantic_consultant=teacher,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> А хотел бы?"))
-
-    assert prepared is not None
-    assert prepared.text == "Да, я хочу заниматься кунг-фу."
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-    assert teacher.research_calls == 0
-
-
-async def test_study_directive_uses_retrieved_answer_not_an_old_phrase() -> None:
-    class GtaKnowledge:
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            del current
-            assert "гта 5" in prompt.casefold()
-            answer = "Grand Theft Auto V — компьютерная игра."
-            return (answer,), answer
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        GroundedOnlyGenerator("ты изучи такое небо"),
-        knowledge_service=GtaKnowledge(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> Изучи что такое гта 5 и ответь",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Grand Theft Auto V — компьютерная игра."
-    assert prepared.response_source == "arbitrated:knowledge_retrieval"
-
-
-async def test_failed_references_fall_back_to_ai_research_and_store_the_fact() -> None:
-    class EmptyKnowledge:
-        def __init__(self) -> None:
-            self.persisted: list[tuple[str, str]] = []
-
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            del current, prompt
-            return (), None
-
-        async def internalize_for_reasoning(
-            self,
-            current: Event,
-            terms: tuple[str, ...],
-            *,
-            limit: int = 6,
-        ) -> tuple[SimpleNamespace, ...]:
-            del current, terms, limit
-            return ()
-
-        async def internalize_consulted_fact(
-            self,
-            current: Event,
-            *,
-            query: str,
-            definition: str,
-            confidence: float,
-        ) -> None:
-            del current, confidence
-            self.persisted.append((query, definition))
-
-    class ResearchTeacher:
-        trigger_threshold = 0.72
-
-        async def research_lexeme(self, **kwargs) -> tuple[str, ...]:
-            assert kwargs["term"] == "рэпер"
-            return ("Рэпер — исполнитель рэпа, работающий с ритмическим речитативом.",)
-
-        def should_consult(self, **kwargs) -> bool:
-            return not kwargs["has_bound_answer"]
-
-        async def consult(self, **kwargs):
-            raise AssertionError("The researched fact must bind the answer locally")
-
-    knowledge = EmptyKnowledge()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        GroundedOnlyGenerator("Что ты хочешь сказать про что?"),
-        knowledge_service=knowledge,  # type: ignore[arg-type]
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        semantic_consultant=ResearchTeacher(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Узнай что такое рэпер")
-    )
-
-    assert prepared is not None
-    assert "исполнитель рэпа" in prepared.text
-    assert "недостаточ" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_synthesis"
-    assert knowledge.persisted == [
-        (
-            "рэпер",
-            "Рэпер — исполнитель рэпа, работающий с ритмическим речитативом.",
-        )
-    ]
-
-
-async def test_abbreviation_meaning_answers_when_external_lookup_is_unavailable() -> None:
-    class AbbreviationLexicon:
-        async def analyze_word(self, word: str, **kwargs) -> WordAnalysis:
-            del kwargs
-            normalized = word.casefold()
-            abbreviation = normalized == "гта"
-            meaning = "сокращение от «Grand Theft Auto»"
-            return WordAnalysis(
-                surface_form=word,
-                normalized_form=normalized,
-                lemma=normalized,
-                part_of_speech="NOUN" if abbreviation else None,
-                grammatical_features=({"abbreviation": "yes"} if abbreviation else {}),
-                dictionary_meanings=(meaning,) if abbreviation else (),
-                style_labels=("abbreviation",) if abbreviation else (),
-                source="builtin_abbreviation" if abbreviation else "opencorpora",
-                confidence=ConfidenceProfile(0.98, 0.96, 0.9, 0.9, 0.9),
-                selected_meaning=meaning if abbreviation else None,
-            )
-
-        async def queue_semantic_study(self, *args, **kwargs) -> int:
-            del args, kwargs
-            return 0
-
-    for prompt in (
-        "<@123> Ты знаешь что такое гта 5?",
-        "<@123> Изучи что такое гта 5",
-    ):
-        service = SafeMentionReplyService(
-            FakeRepository(intent()),
-            FakeMemory(),
-            FakeArchiveRepository(),
-            EXPRESSION_ENGINE,
-            EXPERIENCE,
-            INITIATIVE,
-            GroundedOnlyGenerator("Что ты хочешь сказать про что?"),
-            lexicon=AbbreviationLexicon(),  # type: ignore[arg-type]
-            arbitration_mode="active",
-            arbitration_minimum_score=0.0,
-            enabled=True,
-        )
-
-        prepared = await service.prepare_reply(event(mentioned=True, content=prompt))
-
-        assert prepared is not None
-        assert "Grand Theft Auto" in prepared.text
-        assert "недостаточ" not in prepared.text.casefold()
-        assert prepared.response_source == "arbitrated:lexical_reference"
-
-
-async def test_answer_gap_arbitrates_meaning_moves_instead_of_one_stock_sentence() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("удаления скажи ключ"),
-        arbitration_mode="active",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> кто тут шалава?"))
-
-    assert prepared is not None
-    assert "шалав" in prepared.text.casefold()
-    assert "данн" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:fallback"
-    assert prepared.candidate_count >= 3
-
-
-async def test_relation_question_studies_ambiguous_word_then_answers_from_subject_model() -> None:
-    knowledge = RelationKnowledgeService()
-    lexicon = RelationLexicon()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("команды узнай названного объекта."),
-        knowledge_service=knowledge,  # type: ignore[arg-type]
-        lexicon=lexicon,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Хочу узнать, есть ли у тебя носки")
-    )
-
-    assert prepared is not None
-    assert prepared.text.startswith(("Нет,", "Нет."))
-    assert "у меня нет носков" in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:relation_reasoning"
-    assert knowledge.study_calls
-    assert {"носка", "носок"} <= set(knowledge.study_calls[0])
-
-
-async def test_relation_reasoning_generalizes_to_another_physical_object() -> None:
-    knowledge = RelationKnowledgeService()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("значения и памяти. но не хватает фактов."),
-        knowledge_service=knowledge,  # type: ignore[arg-type]
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> У тебя имеется куртка?")
-    )
-
-    assert prepared is not None
-    assert prepared.text.startswith("Нет,")
-    assert prepared.response_source == "arbitrated:relation_reasoning"
-
-
-async def test_relation_reasoning_distinguishes_internal_from_physical_resources() -> None:
-    knowledge = RelationKnowledgeService()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("тема в памяти пока не хватает фактов."),
-        knowledge_service=knowledge,  # type: ignore[arg-type]
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Есть ли у тебя память?")
-    )
-
-    assert prepared is not None
-    assert prepared.text.startswith("Да,")
-    assert "у меня есть память" in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:relation_reasoning"
-
-
-async def test_repeated_relation_question_keeps_the_bound_answer() -> None:
-    previous_question = event(
-        mentioned=True,
-        content="<@123> У тебя имеется куртка?",
-        event_id="discord:message:previous-question",
-    )
-    previous_answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Нет, у меня нет куртки.",
-        event_id="discord:message:previous-answer",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_question, previous_answer)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("случайный графовый обрывок."),
-        knowledge_service=RelationKnowledgeService(),  # type: ignore[arg-type]
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> У тебя имеется куртка?")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Нет, у меня нет куртки.",
-        "Нет. У меня нет куртки.",
-    }
-    assert prepared.response_source == "arbitrated:relation_reasoning"
-
-
-async def test_self_state_question_is_answered_from_local_state_without_reply_template() -> None:
-    previous = event(
-        mentioned=True,
-        content="<@123> Идея в том, чтобы сначала собрать мысль, а потом строить фразу.",
-        event_id="discord:message:previous-idea",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Вопрос по форме понятен, но ответ не собрался."),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> А ты понял идею?"))
-
-    assert prepared is not None
-    assert prepared.text in {"Да, я понял идею.", "Да, идею я понял."}
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_colloquial_self_role_question_stays_conversational() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты чё герой что-ли")
-    )
-
-    assert prepared is not None
-    assert "геро" in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert prepared.fallback is False
-    assert "не могу ответить" not in prepared.text.casefold()
-
-
-async def test_productive_only_colloquial_confirmation_never_stays_silent() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> ты же круто, да?"))
-
-    assert prepared is not None
-    assert "крут" in prepared.text.casefold()
-    assert prepared.text != "Нет, я не считаю себя крутым."
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert prepared.fallback is False
-
-
-async def test_productive_only_fragment_builds_clarification_from_roles() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> ебануться"))
-
-    assert prepared is not None
-    assert prepared.text.endswith("?")
-    assert prepared.text != "Что ты подразумеваешь под ебануться?"
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert prepared.fallback is False
-
-
-async def test_reason_follow_up_uses_previous_self_position_not_faq_fallback() -> None:
-    previous_question = event(
-        mentioned=True,
-        content="<@123> ты чё герой что-ли",
-        event_id="discord:message:previous-question",
-    )
-    previous_answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Нет, я не считаю себя героем.",
-        event_id="discord:message:previous-answer",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_question, previous_answer)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> А почему так"))
-
-    assert prepared is not None
-    assert prepared.text == "У меня нет оснований для такой оценки."
-    assert prepared.response_source == "arbitrated:dialogue_context"
-    assert prepared.fallback is False
-    assert "не могу ответить" not in prepared.text.casefold()
-
-
-@pytest.mark.parametrize(
-    "prompt",
-    (
-        "<@123> какой у тебя уровень мышления?",
-        "<@123> Так какой уровень мышления у тебя",
-    ),
-)
-async def test_cognitive_level_question_never_falls_back_to_missing_data(
-    prompt: str,
-) -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content=prompt))
-
-    assert prepared is not None
-    assert prepared.text == "Я считаю своё мышление развивающимся."
-    assert prepared.response_source == "arbitrated:semantic_thought"
-    assert prepared.fallback is False
-    assert "недостаточ" not in prepared.text.casefold()
-    assert "не могу" not in prepared.text.casefold()
-
-
-@pytest.mark.parametrize(
-    ("prompt", "expected", "source"),
-    (
-        (
-            "<@123> а ты считаешь себя умным?",
-            "Да, я считаю себя умным.",
-            "arbitrated:semantic_thought",
-        ),
-        (
-            "<@123> ты что мозгом поперхнулся?",
-            "Я понял предыдущий вопрос неправильно.",
-            "arbitrated:dialogue_act",
-        ),
-        (
-            "<@123> А что тогда?",
-            "Я понял предыдущий вопрос неправильно.",
-            "arbitrated:dialogue_act",
-        ),
-        (
-            "<@123> Бобун лох или нет? Да или нет? Как думаешь?",
-            "Нет, я пока не считаю его лохом.",
-            "arbitrated:position_reasoning",
-        ),
-        (
-            "<@123> Лохи хорошие люди?",
-            "Нет, я пока не считаю лохов хорошими.",
-            "arbitrated:position_reasoning",
-        ),
-        (
-            "<@123> Откроешь мне бутылку?",
-            "Я не могу открыть бутылку.",
-            "arbitrated:semantic_reasoning",
-        ),
-        (
-            "<@123> Ты разбил зеркало?",
-            "Нет, я не разбил зеркало.",
-            "arbitrated:personal_action",
-        ),
-        (
-            "<@123> Ты можешь без тела иметь мнение и позицию?",
-            "Да, я умею иметь мнение.",
-            "arbitrated:semantic_reasoning",
-        ),
-    ),
-)
-async def test_recent_conversational_failures_are_resolved_by_semantic_roles(
-    prompt: str,
-    expected: str,
-    source: str,
-) -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("случайный графовый обрывок."),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content=prompt))
-
-    assert prepared is not None
-    assert prepared.text == expected
-    assert prepared.response_source == source
-
-
-async def test_counterevidence_revises_previous_internal_capability_answer() -> None:
-    previous_bad_answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Нет, я не умею иметь мнение.",
-        event_id="discord:message:previous-capability-answer",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_bad_answer,)),
-        FakeArchiveRepository(learned_replies=("ты отвечай на вопрос",)),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("ты отвечай на вопрос"),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> Почему? Ты сейчас оцениваешь и отвечаешь мне",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Да, я могу иметь мнение."
-    assert prepared.response_source == "arbitrated:dialogue_context"
-
-
-async def test_epistemic_cause_identifies_overcautious_threshold() -> None:
-    previous = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Не определил я отношение к имени.",
-        event_id="discord:message:previous-epistemic-answer",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Тела нет у меня."),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Почему не определил?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == ("Я слишком осторожно отвечаю из-за завышенного порога.")
-    assert prepared.response_source == "arbitrated:dialogue_context"
-
-
-async def test_criticism_after_no_data_reply_explains_overcautious_threshold() -> None:
-    previous = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="У меня нет достаточных данных.",
-        event_id="discord:message:previous-no-data-answer",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Достаточных данных нет у меня о ответах."),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> Да почему ты такой пугливый в ответах?",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == ("Я слишком осторожно отвечаю из-за завышенного порога.")
-    assert prepared.response_source == "arbitrated:dialogue_context"
-    assert "недостаточ" not in prepared.text.casefold()
-
-
-async def test_misunderstanding_report_blocks_opposite_grounded_statement() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(learned_replies=("ты понял идею",)),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("ты понял идею"),
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Я не понял"))
-
-    assert prepared is not None
-    assert prepared.text == "Что осталось непонятным?"
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_meta_question_reprocesses_the_previous_question_semantically() -> None:
-    previous_question = event(
-        mentioned=True,
-        content="<@123> У тебя имеется куртка?",
-        event_id="discord:message:previous-question",
-    )
-    previous_bad_answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Куртка — предмет верхней одежды.",
-        event_id="discord:message:previous-answer",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_question, previous_bad_answer)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("По слову не хватает вопроса."),
-        knowledge_service=RelationKnowledgeService(),  # type: ignore[arg-type]
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Блять, але, я тебя спрашиваю")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Нет, у меня нет куртки.",
-        "Нет. У меня нет куртки.",
-    }
-    assert prepared.response_source == "arbitrated:relation_reasoning"
-
-
-async def test_last_resort_consultant_never_surfaces_its_ready_response() -> None:
-    consultant = FakeSemanticConsultant()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("команды узнай названного объекта."),
-        semantic_consultant=consultant,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Это база?"))
-
-    assert prepared is not None
-    assert prepared.text != "В этом контексте «база» — это согласие или одобрение."
-    assert "пользователь" not in prepared.text.casefold()
-    assert prepared.response_source == "arbitrated:semantic_synthesis"
-    assert len(consultant.calls) == 1
-
-
-async def test_semantic_teacher_receives_role_labelled_dialogue_context() -> None:
-    previous_user = event(
-        mentioned=False,
-        content="сервер опять сломался",
-        event_id="discord:message:previous-user",
-    )
-    previous_agent = event(
-        mentioned=False,
-        author_is_bot=True,
-        actor_id=123,
-        content="Похоже, сервер недоступен.",
-        event_id="discord:message:previous-agent",
-    )
-    consultant = FakeSemanticConsultant()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_user, previous_agent)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("команды узнай названного объекта."),
-        semantic_consultant=consultant,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    await service.prepare_reply(event(mentioned=True, content="<@123> Это база?"))
-
-    assert len(consultant.calls) == 1
-    request = consultant.calls[0]["request"]
-    assert request.context_messages == (
-        "user: сервер опять сломался",
-        "agent: похоже, сервер недоступен.",
-    )
-
-
-async def test_interpretation_without_facts_never_becomes_a_response_candidate() -> None:
-    consultant = InterpretationOnlySemanticConsultant()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Пользователь переспрашивает или просит."),
-        semantic_consultant=consultant,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Ты из Кваргонии?"))
-
-    assert prepared is not None
-    assert "пользователь" not in prepared.text.casefold()
-    assert "агент" not in prepared.text.casefold()
-    assert prepared.response_source != "arbitrated:semantic_synthesis"
-    assert len(consultant.calls) == 1
-
-
-async def test_consultant_is_not_called_when_local_relation_answer_is_bound() -> None:
-    consultant = FakeSemanticConsultant()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("команды узнай названного объекта."),
-        knowledge_service=RelationKnowledgeService(),  # type: ignore[arg-type]
-        lexicon=RelationLexicon(),  # type: ignore[arg-type]
-        semantic_consultant=consultant,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> У тебя есть носки?")
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:relation_reasoning"
-    assert consultant.calls == []
-
-
-async def test_complete_alternative_question_is_answered_from_structure() -> None:
-    consultant = FakeSemanticConsultant()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("По «краб» не хватает самого действия или вопроса."),
-        semantic_consultant=consultant,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> Краба выбираешь или рака?")
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:semantic_reasoning"
-    assert prepared.text in {"Я выбираю краба.", "Я выбираю рака."}
-    assert consultant.calls == []
-
-
-async def test_social_evaluation_is_bound_before_word_level_fallback() -> None:
-    consultant = FakeSemanticConsultant()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("По «молодец» не хватает самого действия или вопроса."),
-        semantic_consultant=consultant,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Молодец хуле"))
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:dialogue_act"
-    assert prepared.text == "Да, я стараюсь."
-    assert consultant.calls == []
-
-
-async def test_social_understanding_challenge_never_uses_an_epistemic_gap() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> Ой бля, не делай вид, что ты не понял, ахахахах",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Да, я понял намёк."
-    assert prepared.response_source == "arbitrated:dialogue_act"
-    assert "данн" not in prepared.text.casefold()
-    assert "не знаю" not in prepared.text.casefold()
-
-
-async def test_hypothetical_spatial_question_uses_a_separate_mental_model() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> Представь: шар внутри куба. Где шар?",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == ("В этой воображаемой ситуации шар находится внутри куба.")
-    assert prepared.response_source == "arbitrated:abstract_reasoning"
-
-
-async def test_understood_first_person_state_never_leaks_a_technical_fallback() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> Просто удивляюсь"))
-
-    assert prepared is not None
-    assert prepared.text == "Чему ты удивляешься?"
-    assert "не хватает" not in prepared.text.casefold()
-    assert "вопроса" not in prepared.text.casefold()
-
-
-async def test_answer_failure_retries_the_previous_question_instead_of_commenting_on_it() -> None:
-    previous = event(
-        mentioned=True,
-        content="<@123> насколько ты считаешь себя осознанным?",
-        event_id="discord:message:0",
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("умник ответил на вопрос."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты не ответил на вопрос")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, я не считаю себя осознанным."
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_consciousness_question_rejects_fluent_unrelated_graph_answer() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("умник ответил на вопрос."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> насколько считаешь ты себя осознанным?",
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Нет, я не считаю себя осознанным."
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_open_self_reflection_uses_semantic_state_not_grammar_memory() -> None:
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Правильно: «думаю о новом смысле». Прилагательное согласовано."),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> что ты думаешь о себе?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я считаю себя обучающимся собеседником."
-    assert prepared.response_source == "arbitrated:semantic_thought"
-
-
-async def test_shadow_arbitration_keeps_the_legacy_text() -> None:
-    legacy_text = "По «футбол» не хватает самого действия или вопроса."
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(legacy_text),
-        arbitration_mode="shadow",
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> А футбол любишь?"))
-
-    assert prepared is not None
-    assert prepared.text == legacy_text
-    assert prepared.response_source == "graph"
-    assert prepared.arbitration_decision_id is None
-
-
-def test_unrelated_generated_sentence_is_trimmed_from_answer_tail() -> None:
-    trim = SafeMentionReplyService._trim_unrelated_tail
-
-    assert (
-        trim(
-            "Чего ты хочешь. Тогда ответ Бориса к словам.",
-            "чего",
-        )
-        == "Чего ты хочешь."
-    )
-    assert (
-        trim(
-            "Хорошо, не буду к нему лезть. Он останется в покое.",
-            "не лезь к нему",
-        )
-        == "Хорошо, не буду к нему лезть. Он останется в покое."
-    )
-
-
-def test_fallback_repairs_pragmatic_cues_and_personal_claims() -> None:
-    fallback = SafeMentionReplyService._fallback_for_plan
-    plan = SimpleNamespace(key_points=())
-
-    assert fallback(plan, (), prompt="Хмм") == "Что тебя смутило?"
-    assert fallback(plan, (), prompt="Хехехех") == "Что тебя рассмешило?"
-    assert fallback(plan, (), prompt="Я умный") == "Почему ты так считаешь?"
-
-
-def test_fallback_answers_contextual_question_before_generic_epistemic_gap() -> None:
-    fallback = SafeMentionReplyService._fallback_for_plan
-    plan = SimpleNamespace(key_points=())
-
-    assert (
-        fallback(
-            plan,
-            (),
-            prompt="А как ты тогда думаешь?",
-            dialogue_messages=("Нет, у меня нет сознания.",),
-        )
-        == "Я анализирую контекст."
-    )
-    assert fallback(plan, (), prompt="Где ключ?") == "Я не могу найти ключ."
-
-
 async def test_service_ignores_plain_messages_and_bot_authors() -> None:
     service = SafeMentionReplyService(
         FakeRepository(intent()),
@@ -3567,7 +894,7 @@ async def test_service_ignores_plain_messages_and_bot_authors() -> None:
         EXPRESSION_ENGINE,
         EXPERIENCE,
         INITIATIVE,
-        MemoryPhraseGenerator(),
+
         enabled=True,
     )
 
@@ -3575,834 +902,488 @@ async def test_service_ignores_plain_messages_and_bot_authors() -> None:
     assert await service.response_for(event(mentioned=True, author_is_bot=True)) is None
 
 
-async def test_nonverbal_intent_remains_silent() -> None:
+@pytest.fixture
+async def reactive_service(tmp_path):
+    from debilgi.experience.meaning_intents import MeaningIntentRepository
+    from debilgi.language.discourse import DiscourseMemoryRepository
+    from debilgi.language.response_trace import ResponseTraceRepository
+    from debilgi.language.semantic_assimilation import SemanticAssimilationService
+
+    db = Database(tmp_path / "reactive.sqlite3", Path("migrations"))
+    await db.initialize()
+    assimilation = SemanticAssimilationService(db, SelfDatasetRepository(db))
+    generator = Mock()
+    generator.generate.side_effect = AssertionError("unlearned replies are forbidden")
+    repository = FakeRepository(intent())
+    repository.intent_for_event = AsyncMock(return_value=intent())
+    consolidator = FakeExperienceConsolidator()
+    consolidator.register_sent = AsyncMock()
     service = SafeMentionReplyService(
-        FakeRepository(intent(ActionType.SAVE_OBSERVATION)),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        MemoryPhraseGenerator(),
+        repository, FakeMemory(), FakeArchiveRepository(),
+        EXPRESSION_ENGINE, consolidator, INITIATIVE,
+        semantic_assimilation=assimilation, meaning_intents=MeaningIntentRepository(db),
+        response_traces=ResponseTraceRepository(db), dialogue_tasks=DialogueTaskRepository(db),
         enabled=True,
     )
 
-    assert await service.response_for(event(mentioned=True)) is None
-
-
-async def test_initiative_is_generated_as_a_question_from_memory() -> None:
-    current = event(mentioned=False, content="server behaves strangely again")
-    initiative = FakeInitiativePolicy(
-        InitiativeDecision(
-            should_initiate=True,
-            drive=0.81,
-            goal_id="goal:test",
-            reasoning=({"stage": "initiative_decision"},),
-        )
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent(ActionType.SAVE_OBSERVATION)),
-        FakeMemory(user_events=(current,), channel_events=(current,)),
-        FakeArchiveRepository(
-            learned_replies=(
-                "server behaves strangely after update",
-                "why server falls again tonight?",
+    async def demonstrate(prompt, answer, *, start=0):
+        for i, (actor, text) in enumerate(((1000, prompt), (2000, answer)), start=start):
+            observed = replace(
+                event(mentioned=False, actor_id=actor, content=text, event_id=f"demo:{i}"),
+                timestamp=NOW - timedelta(minutes=3) + timedelta(seconds=i),
             )
-        ),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        initiative,
-        MemoryPhraseGenerator(),
-        enabled=True,
+            observed = replace(observed, payload={**observed.payload, "message_id": i + 1})
+            await EventRepository(db).append(observed)
+            await DiscourseMemoryRepository(db).observe(observed)
+            await assimilation.dialogue_learning.observe(observed)
+
+    async def ask(text, *, n=0, actor=100, mentioned=True):
+        query = replace(event(mentioned=mentioned, content=text, actor_id=actor,
+                              event_id=f"query:{n}"), timestamp=NOW + timedelta(seconds=n * 20))
+        await EventRepository(db).append(query)
+        return query, await service.prepare_guaranteed_reply(query)
+
+    yield service, assimilation.dialogue_learning, demonstrate, ask
+    generator.generate.assert_not_called()
+    await db.close()
+
+
+@pytest.mark.parametrize("prompt,answer,query,expected", [
+    ("лошара", "сам такой долбоеб", "лошара", "сам такой долбоеб"),
+    ("ты тупой", "сам такой))", "ты тупой", "сам такой))"),
+    ("ну ты бля крутой", "ну а то))", "ну ты бля крутой", "ну а то))"),
+    ("красавчик", "ну а то))", "красавчик", "ну а то))"),
+    ("я читаю книгу", "книгу? какую?", "я читаю журнал", "журнал? какой?"),
+    ("мне нравится рисовать", "ого))", "мне нравится лепить", "ого))"),
+    ("я сегодня работал весь день", "жиза", "я сегодня работал весь день", "жиза"),
+    ("как дела", "а у тебя?", "как дела", "а у тебя?"),
+    ("скучно", "эх))", "скучно", "эх))"),
+    ("ахахах", "ахах))", "ахахах", "ахах))"),
+])
+async def test_reactive_move_requires_an_actual_human_exchange(
+    reactive_service, prompt, answer, query, expected,
+):
+    service, _, demonstrate, ask = reactive_service
+    _, cold = await ask(query)
+    assert cold is None
+    await demonstrate(prompt, answer)
+    await demonstrate("я сегодня танцевал", "ну здорово!!!", start=10)
+    event_, warm = await ask(query, n=1)
+    from debilgi.language.dialogue_learning import normalized_response
+
+    assert warm
+    # Atomic interjections and laughter can coincide with a learned lexical act.
+    # Contentful source utterances still cannot be copied wholesale.
+    if query not in {"скучно", "ахахах", "мне нравится лепить"}:
+        assert normalized_response(warm.text) not in {
+            normalized_response(answer), normalized_response("ну здорово!!!"),
+        }
+    if "журнал" in expected:
+        assert "журнал" in warm.text or "какой" in warm.text
+        assert "какую" not in warm.text
+    assert warm.response_source == "arbitrated:learned_dialogue_structure"
+    diagnostic = await service._response_traces.diagnostics_for_event(
+        event_.event_id, status="prepared", final_text=warm.text,
+        selected_route=warm.response_source,
     )
-
-    prepared_reply = await service.prepare_initiative(current)
-
-    assert prepared_reply is not None
-    assert prepared_reply.initiative
-    assert prepared_reply.goal_id == "goal:test"
-    assert prepared_reply.text.endswith("?")
+    assert diagnostic["category"] == "social"
+    assert "demo:1" in diagnostic["content"]["evidence_ids"]
+    assert diagnostic["content"]["reaction_meaning"]
+    assert diagnostic["content"]["reaction_parts"]
+    assert diagnostic["content"]["exchange_pattern_id"].startswith("exchange-composition:")
 
 
-async def test_personal_action_question_cannot_surface_encyclopedic_homonym() -> None:
-    class CapturingTraces:
-        def __init__(self) -> None:
-            self.steps: list[dict[str, object]] = []
+@pytest.mark.parametrize("hook_text", ["какую?", "какую"])
+async def test_reactive_repeat_hook_budget_actor_and_episode_isolation(reactive_service, hook_text):
+    service, learning, demonstrate, ask = reactive_service
+    await demonstrate("лошара", "сам такой долбоеб))")
+    await demonstrate("лошара", "ну сам такой", start=10)
+    first, reply = await ask("лошара")
+    assert reply
+    await service.record_sent(first, response_message_id=700, reply=reply,
+                              created_at=NOW + timedelta(seconds=1))
+    second, alternative = await ask("лошара", n=1)
+    assert alternative and alternative.text != reply.text
+    # Prepared text alone is not a sent form and spends no episode budget.
+    history = await learning.recent_reactions(second)
+    assert len(history) == 1 and history[0][0] == reply.text
+    assert history[0][1].startswith("exchange-composition:")
+    assert not await learning.recent_reactions(replace(second, actor_id=999))
+    assert not await learning.recent_reactions(replace(second, channel_id=999))
+    assert not await learning.recent_reactions(replace(second, timestamp=NOW + timedelta(hours=1)))
 
-        async def begin(self, *args, **kwargs) -> None:
-            del args, kwargs
+    await demonstrate("я читаю книгу", hook_text, start=20)
+    hook_event, hook = await ask("я читаю книгу", n=2)
+    assert hook and "какую" in hook.text
+    await service.record_sent(hook_event, response_message_id=701, reply=hook,
+                              created_at=hook_event.timestamp + timedelta(seconds=1))
+    _, repeated_hook = await ask("я читаю книгу", n=3)
+    assert repeated_hook is None
+    _, unaddressed = await ask("лошара", n=4, mentioned=False)
+    assert unaddressed is None
+    _, nonsense = await ask("фырпырвззз", n=5)
+    assert nonsense is None
 
-        async def step(self, *args, **kwargs) -> None:
-            del args
-            self.steps.append(kwargs)
 
-    class MisleadingKnowledge:
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            del current, prompt
-            definition = "Ножницы Windows — это приложение для создания снимков экрана."
-            return (definition,), definition
+async def test_sent_greeting_can_be_explained_only_to_its_recipient(reactive_service):
+    service, learning, demonstrate, ask = reactive_service
+    await demonstrate("привет", "ну привет!")
+    await demonstrate("приветствую", "привет", start=10)
+    first, greeting = await ask("але")
+    assert greeting and "здорово" not in greeting.text.casefold()
+    follow, _ = await ask("и к чему это?", n=1)
+    assert await learning.prior_response_for(follow) is None
+    await service.record_sent(first, response_message_id=700, reply=greeting,
+                              created_at=first.timestamp + timedelta(seconds=1))
+    prior = await learning.prior_response_for(follow)
+    assert prior and prior["response_text"] == greeting.text
+    assert not await learning.prior_response_for(replace(follow, actor_id=999))
+    assert not await learning.prior_response_for(replace(follow, channel_id=999))
+    assert not await learning.prior_response_for(replace(
+        follow, timestamp=follow.timestamp + timedelta(hours=1)))
+    _, explanation = await ask("и к чему это?", n=2)
+    assert explanation and "приветствовал" in explanation.text.casefold()
 
-    traces = CapturingTraces()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        knowledge_service=MisleadingKnowledge(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        response_traces=traces,  # type: ignore[arg-type]
-        enabled=True,
+
+async def test_explicit_reply_edge_finds_the_delivered_turn_without_the_time_window(
+    reactive_service,
+):
+    service, learning, demonstrate, ask = reactive_service
+    await demonstrate("привет", "ну привет!")
+    await demonstrate("приветствую", "привет", start=10)
+    first, greeting = await ask("але")
+    await service.record_sent(first, response_message_id=700, reply=greeting,
+                              created_at=first.timestamp + timedelta(seconds=1))
+    follow, _ = await ask("и к чему это?", n=1)
+    later = replace(follow, timestamp=follow.timestamp + timedelta(hours=16))
+    assert await learning.prior_response_for(later) is None
+    answered = replace(later, payload={**later.payload, "reply_to_message_id": 700})
+    prior = await learning.prior_response_for(answered)
+    assert prior and prior["response_message_id"] == 700
+    other = replace(answered, payload={**answered.payload, "reply_to_message_id": 701})
+    assert await learning.prior_response_for(other) is None
+    assert not await learning.prior_response_for(replace(answered, actor_id=999))
+    assert not await learning.prior_response_for(replace(answered, channel_id=999))
+
+
+async def test_learned_question_keeps_reported_past_tense(reactive_service):
+    service, _, demonstrate, ask = reactive_service
+    await demonstrate("я читаю книгу", "какую книгу читаешь?")
+    await demonstrate("я гулял", "ты гулял сегодня?", start=10)
+    current, prepared = await ask("я сегодня читал журнал")
+    assert prepared and "читал" in prepared.text and "читаешь" not in prepared.text
+    assert "журнал" in prepared.text and "сегодня" in prepared.text
+    diagnostic = await service._response_traces.diagnostics_for_event(
+        current.event_id, status="prepared", final_text=prepared.text,
+        selected_route=prepared.response_source)
+    assert diagnostic["content"]["reverse_check"]["passed"]
+
+
+async def test_why_after_sent_unknown_reuses_its_scoped_query(reactive_service):
+    service, learning, demonstrate, ask = reactive_service
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    memory = PropositionMemory(learning._database)
+    service._proposition_memory = memory
+    await demonstrate("ты что делаешь?", "я не помню, что я делаю.")
+    await memory.observe(await EventRepository(learning._database).get("demo:1"))
+    first, unknown = await ask("че делаешь?")
+    assert unknown and "не знаю" in unknown.text.casefold()
+    await service.record_sent(first, response_message_id=700, reply=unknown,
+                              created_at=first.timestamp + timedelta(seconds=1))
+    current, explanation = await ask("почему?", n=1)
+    # Stage 4.22b (В5): the retelling keeps the verb that was actually said («не знаю»);
+    # the learned «не помню» is not what the delivered limit used.
+    assert explanation and "не знаю" in explanation.text.casefold()
+    assert "не помню" not in explanation.text.casefold()
+    assert "делаю" in explanation.text.casefold()
+    prior = await learning.prior_response_for(current)
+    assert prior["response_text"] == unknown.text
+
+
+async def test_self_possession_unknown_has_an_explicit_subject(reactive_service):
+    service, learning, demonstrate, ask = reactive_service
+    from debilgi.language.proposition_memory import PropositionMemory
+
+    memory = PropositionMemory(learning._database)
+    service._proposition_memory = memory
+    await demonstrate("ты что делаешь?", "я не помню, что я делаю.")
+    await memory.observe(await EventRepository(learning._database).get("demo:1"))
+    _, response = await ask("а что есть у тебя?")
+    assert response and "не знаю" in response.text.casefold()
+    assert "у меня" in response.text.casefold()
+
+
+@pytest.mark.parametrize("answer", [
+    "я читаю книгу", "у меня трое детей", "я на море", "ты работаешь врачом",
+    "мой сын врач", "в Москве", "я люблю рисовать", "я сегодня работал весь день",
+    "дома", "вчера", "здесь",
+    "ого круто ответственная работа", "круто ты врач",
+])
+async def test_reaction_never_imports_a_demonstrators_biography(reactive_service, answer):
+    _, _, demonstrate, ask = reactive_service
+    await demonstrate("как дела", answer)
+    _, reply = await ask("как дела")
+    assert reply is None
+
+
+async def test_unbound_acknowledgement_transfers_but_formality_does_not(reactive_service):
+    service, _, demonstrate, ask = reactive_service
+    await demonstrate("прикольно", "да да)")
+    e, bored = await ask("скучно")
+    # An affirmation learned from approval does not acknowledge boredom.
+    assert bored is None
+    await demonstrate("красавчик", "ну а то))", start=20)
+    await demonstrate("молодец", "и вам", start=10)
+    e, compliment = await ask("красавчик", n=1)
+    assert compliment and "вам" not in compliment.text.casefold()
+    diagnostic = await service._response_traces.diagnostics_for_event(
+        e.event_id, status="prepared", final_text=compliment.text,
+        selected_route=compliment.response_source,
     )
+    assert "demo:11" not in diagnostic["content"]["evidence_ids"]
 
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты ножницы покупал?")
+
+@pytest.mark.parametrize("prompt", ["объясни, почему небо голубое", "так да или нет?",
+                                   "Маша встретила Олю."])
+async def test_committed_form_mode_is_not_replaced_by_a_later_answer_requirement(
+    reactive_service, prompt,
+):
+    service, _, demonstrate, ask = reactive_service
+    await demonstrate("что ещё расскажешь?", "ну не знаю")
+    await demonstrate("прикольно", "ну ага", start=10)
+    e, reply = await ask(prompt)
+    # Raw interlocutor ignorance does not establish the bot's factual Unknown.
+    assert reply is None
+
+
+async def test_compositional_chat_learns_new_coarse_moves_and_never_learns_its_output(
+    reactive_service,
+):
+    from debilgi.language.dialogue_learning import normalized_response
+
+    service, learning, demonstrate, ask = reactive_service
+    pairs = (
+        ("ты тупой", "сам такой долбоеб))"),
+        ("ты дурак", "ну сам такой"),
+        ("красавчик", "ну а то))"),
+        ("ты крутой", "да да!!!"),
     )
-
-    assert prepared is not None, traces.steps
-    assert prepared.text == "Нет, я не покупал ножницы."
-    assert prepared.response_source == "arbitrated:personal_action"
-    assert "Windows" not in prepared.text
-
-
-async def test_runtime_layout_question_cannot_surface_unrelated_research() -> None:
-    class CapturingTraces:
-        def __init__(self) -> None:
-            self.steps: list[dict[str, object]] = []
-
-        async def begin(self, *args, **kwargs) -> None:
-            del args, kwargs
-
-        async def step(self, *args, **kwargs) -> None:
-            del args
-            self.steps.append(kwargs)
-
-    class MisleadingKnowledge:
-        async def grounding_for_event(
-            self,
-            current: Event,
-            prompt: str,
-        ) -> tuple[tuple[str, ...], str | None]:
-            del current, prompt
-            bad_fact = "А я сейчас вам покажу, откуда на Беларусь готовилось нападение."
-            return (bad_fact,), bad_fact
-
-    planner = FakeAutonomousPlanner()
-    traces = CapturingTraces()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        knowledge_service=MisleadingKnowledge(),  # type: ignore[arg-type]
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        response_traces=traces,  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> у тебя сейчас какая раскладка языка стоит?",
+    for i, (prompt, answer) in enumerate(pairs):
+        await demonstrate(prompt, answer, start=i * 10)
+    sources = {normalized_response(answer) for _, answer in pairs}
+    replies = []
+    for n, query in enumerate(("ты очень тупой", "ну ты дурак", "ну ты бля крутой", "ты молодец")):
+        event_, reply = await ask(query, n=n)
+        assert reply and normalized_response(reply.text) not in sources
+        assert len(reply.tokens) <= 9
+        diagnostic = await service._response_traces.diagnostics_for_event(
+            event_.event_id, status="prepared", final_text=reply.text,
+            selected_route=reply.response_source,
         )
+        content = diagnostic["content"]
+        assert content["reaction_meaning"] == ("retort" if n < 2 else "agree")
+        assert content["reaction_parts"]
+        assert any(p["component"] != "core" for p in content["reaction_parts"])
+        if n < 2:
+            assert "сам" in reply.text
+        else:
+            assert ")" in reply.text or "!" in reply.text
+        await service.record_sent(event_, response_message_id=900 + n, reply=reply,
+                                  created_at=event_.timestamp + timedelta(seconds=1))
+        replies.append(reply.text)
+    # Receipts affect the episode history, never human demonstration support.
+    rows = await learning._database.fetchall(
+        "SELECT answer_event_id FROM language_observed_exchanges")
+    assert all(r["answer_event_id"].startswith("demo:") for r in rows)
+    assert len(rows) == 7  # includes the adjacent human edges between mini-chat pairs
+    assert len({normalized_response(t) for t in replies[:2]}) == 2
+
+
+@pytest.mark.parametrize("answer", [
+    "привет. дела отлично. у тебя как?",
+    "привет, всё хорошо. у тебя как?",
+])
+async def test_smalltalk_cannot_import_a_state_from_a_mixed_answer(reactive_service, answer):
+    service, _, demonstrate, ask = reactive_service
+    await demonstrate("как дела", answer)
+    await demonstrate("я танцую", "ну здорово!", start=10)
+    event_, reply = await ask("как дела")
+    assert reply and "отлично" not in reply.text and "дела" not in reply.text
+    diagnostic = await service._response_traces.diagnostics_for_event(
+        event_.event_id, status="prepared", final_text=reply.text,
+        selected_route=reply.response_source,
     )
+    assert diagnostic["content"]["reaction_meaning"] == "reciprocal_question"
+    await service.record_sent(event_, response_message_id=950, reply=reply,
+                              created_at=event_.timestamp + timedelta(seconds=1))
+    _, greeting = await ask("как дела", n=1)
+    # A prepared question without a subsequent human continuation is not a
+    # second greeting cue. Repeating the question spends its existing budget.
+    assert greeting is None
 
-    assert prepared is not None
-    assert prepared.text == ("Я не наблюдаю системную раскладку. Сообщение приходит по-русски.")
-    assert prepared.response_source == "arbitrated:autonomous_semantic_plan"
-    assert "Беларус" not in prepared.text
-    assert "КОПИРОВАТЬ" not in prepared.text
-    assert planner.calls
-    candidate_step = next(step for step in traces.steps if step["component"] == "response_sources")
-    assert {item["source"] for item in candidate_step["details"]["candidates"]} == {
-        "autonomous_semantic_plan"
-    }
-    knowledge_step = next(
-        step for step in traces.steps if step["component"] == "knowledge_and_consultation"
+
+async def test_reactions_follow_event_valence_and_unknown_condition_without_cheering(
+    reactive_service,
+):
+    from debilgi.language.dialogue_learning import normalized_response
+
+    service, _, demonstrate, ask = reactive_service
+    pairs = (
+        ("я провалил экзамен", "бля жесть!"),
+        ("я потерял кошелёк", "очень печально."),
+        ("как дела", "и как ты?"),
+        ("я выиграл приз", "ого круто!!!"),
     )
-    assert "meaning_plan" in knowledge_step["details"]["suppressed_precomposed_sources"]
-
-
-async def test_unavailable_autonomous_planner_never_falls_back_to_fixed_phrase() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            return None
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Повтори запрос: сейчас ответ не отправился."),
-        semantic_consultant=UnavailablePlanner(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=-100.0,
-        productive_only_replies=False,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_guaranteed_reply(
-        event(mentioned=True, content="<@123> как дела?")
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:fallback"
-    assert "Повтори запрос" not in prepared.text
-
-
-async def test_personality_desire_survives_unavailable_autonomous_planner() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            return None
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=UnavailablePlanner(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ты хочешь побегать?")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Да, я хочу побегать.",
-        "Нет, я не хочу побегать.",
-    }
-    assert prepared.response_source == "arbitrated:personality_desire"
-
-
-async def test_local_self_reflection_does_not_wait_for_unavailable_planner() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            self.calls += 1
-            return None
-
-    planner = UnavailablePlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> думаешь типо?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я анализирую контекст."
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert planner.calls == 0
-
-
-async def test_contextual_intent_is_not_suppressed_by_external_planning_mode() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            self.calls += 1
-            return None
-
-    prior_user = event(
-        mentioned=False,
-        content="дол",
-        event_id="discord:message:prior-user",
-    )
-    prior_bot = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Что ты подразумеваешь под дол?",
-        event_id="discord:message:prior-bot",
-        actor_id=123,
-    )
-    planner = UnavailablePlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(prior_user, prior_bot)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="А ты что хочешь сказать?")
-    )
-
-    assert prepared is not None
-    assert prepared.text == "Я хочу понять твою мысль."
-    assert prepared.response_source == "arbitrated:dialogue_context"
-    assert planner.calls == 0
-
-
-async def test_recovery_reuses_valid_low_score_local_candidate() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            self.calls += 1
-            return None
-
-    planner = UnavailablePlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> ну?")
-    )
-
-    assert prepared is not None
-    assert prepared.text in {
-        "Что произошло?",
-        "Что вызвало такую реакцию?",
-    }
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert planner.calls == 0
-
-
-async def test_local_productive_reasoning_survives_external_plan_failure() -> None:
-    class CapturingTraces:
-        def __init__(self) -> None:
-            self.steps: list[dict[str, object]] = []
-
-        async def begin(self, *args, **kwargs) -> None:
-            del args, kwargs
-
-        async def step(self, *args, **kwargs) -> None:
-            del args
-            self.steps.append(kwargs)
-
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            return None
-
-    traces = CapturingTraces()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=UnavailablePlanner(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        response_traces=traces,  # type: ignore[arg-type]
-        enabled=True,
-    )
-
-    directive = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> мусорку выкинь",
+    for i, (prompt, answer) in enumerate(pairs):
+        await demonstrate(prompt, answer, start=i * 10)
+    for n, query in enumerate(("я вчера провалил экзамен", "я потерял телефон", "я вчера болел")):
+        event_, reply = await ask(query, n=n)
+        assert reply
+        assert normalized_response(reply.text) not in {normalized_response(a) for _, a in pairs}
+        assert "ого" not in reply.text and "круто" not in reply.text and "!!" not in reply.text
+        diagnostic = await service._response_traces.diagnostics_for_event(
+            event_.event_id, status="prepared", final_text=reply.text,
+            selected_route=reply.response_source,
         )
-    )
-    fragment = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="<@123> алеу",
-        )
-    )
-
-    assert directive is not None, [
-        (step.get("component"), step.get("status"), step.get("details"))
-        for step in traces.steps
-        if step.get("component")
-        in {"response_sources", "response_arbitrator", "safe_reply_service"}
-    ]
-    assert directive.text == "Я не могу выкинуть мусорку.", directive.text.encode("unicode_escape")
-    assert directive.response_source == "arbitrated:semantic_reasoning"
-    assert fragment is not None
-    assert fragment.text.endswith("?")
-    assert fragment.response_source == "arbitrated:dialogue_move"
+        assert diagnostic["content"]["part_search"] == "observed_part_grammar"
+        if n < 2:
+            assert diagnostic["content"]["reaction_meaning"] == "empathize"
+            assert diagnostic["content"]["event_valence"] < 0
+        else:
+            assert diagnostic["content"]["reaction_meaning"] == "check_condition"
+            assert diagnostic["content"]["event_valence"] is None
+        # Separate episodes in this check keep the consecutive-hook guard independent.
 
 
-async def test_bare_reply_label_is_digested_as_evaluation_not_definition_probe() -> None:
-    parent = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Я ответил бессвязно.",
-        event_id="discord:message:parent",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(parent,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="гений",
-            reply_to_message_id=99,
-            target_id=123,
-            bot_user_id=123,
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert "подразумеваешь" not in prepared.text.casefold()
+async def test_attribute_ellipsis_binds_the_argument_of_a_delivered_question(reactive_service):
+    service, learning, demonstrate, ask = reactive_service
+    await demonstrate('я читаю книгу', 'какую книгу читаешь?')
+    await demonstrate('почему?', 'я не знаю', start=10)
+    first, question = await ask('я читаю газету')
+    assert question and 'газету' in question.text and question.text.endswith('?')
+    await service.record_sent(first, response_message_id=700, reply=question,
+                              created_at=first.timestamp + timedelta(seconds=1))
+    current, answer = await ask('так какую?', n=1)
+    assert answer and 'не знаю' in answer.text.casefold()
+    assert 'какую газету ты читаешь' in answer.text.casefold()
+    diagnostics = await service._response_traces.steps_for_event(current.event_id)
+    plans = [s['details'] for s in diagnostics if s['stage'] == 'candidate_generation']
+    assert any('receipt:10:700' in str(p) for p in plans)
+    assert not await learning._database.fetchone(
+        "SELECT 1 FROM language_observed_exchanges WHERE answer_event_id=?", (current.event_id,))
 
 
-async def test_negated_knowledge_reply_reaches_productive_self_state_answer() -> None:
-    parent = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Что ты подразумеваешь под гений?",
-        event_id="discord:message:parent",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(parent,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
+async def test_single_unknown_has_a_second_move_from_its_actual_receipt(reactive_service):
+    from debilgi.language.proposition_memory import PropositionMemory
 
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="а ты будто не знаешь",
-            reply_to_message_id=99,
-            target_id=123,
-            bot_user_id=123,
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:semantic_thought"
-    assert "зна" in prepared.text.casefold()
+    service, learning, demonstrate, ask = reactive_service
+    service._proposition_memory = PropositionMemory(learning._database)
+    await demonstrate("я читаю книгу", "ого!")
+    first, answer = await ask("а ты кто?", n=80)
+    assert answer and "не знаю" in answer.text
+    await service.record_sent(first, response_message_id=700, reply=answer,
+                              created_at=first.timestamp + timedelta(seconds=1))
+    _, second = await ask("а если прикинуть кто ты", n=81)
+    assert second and second.text != answer.text
+    assert second.candidate_count >= 2
+    assert "не знаю" in second.text
 
 
-async def test_addressed_statement_gets_content_bound_continuation_at_live_threshold() -> None:
-    parent = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Что ты подразумеваешь под гений?",
-        event_id="discord:message:parent",
-        actor_id=123,
-    )
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(parent,)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
+async def test_meaning_first_never_enters_compatibility_generators(reactive_service):
+    service, _, demonstrate, ask = reactive_service
+    await demonstrate("привет", "ну привет!")
+    assert not hasattr(service, "_generate_legacy_checked")
+    assert not hasattr(service, "_generate_arbitrated")
+    _, reply = await ask("але", n=90)
+    assert reply
+
+
+async def _why_setup(reactive_service):
+    from debilgi.language.discourse import DiscourseMemoryRepository
+
+    service, learning, demonstrate, ask = reactive_service
+    await demonstrate("привет", "ну привет!")
+    await demonstrate("приветствую", "привет", start=10)
+    greeted, _ = await ask("привет")
+    observed = replace(greeted, payload={**greeted.payload, "message_id": 77})
+    await DiscourseMemoryRepository(learning._database).observe(observed)
+    return learning, ask, greeted
+
+
+async def _affect_row(db, source, actor):
+    await db.execute(
+        "INSERT INTO affect_observations VALUES (?,?,?,?,?,?,?)",
+        (source.event_id, source.guild_id, actor, "{}", "{}", "{}", source.timestamp.isoformat()))
+
+
+async def _why(learning, ask, basis, n):
+    from debilgi.language.planning import ReplyContext
+
+    query, _ = await ask("почему?", n=n)
+    context = ReplyContext(prompt="почему?", turn_prompt="почему?")
+    prior = {"basis": basis, "operations": await _operations(learning, query)}
+    return query, await learning.explain_delivered_basis(query, context, prior)
+
+
+async def _operations(learning, query):
+    return (await learning.prior_response_for(query) or {}).get("operations") or {
+        "greeting": ("приветствовать", "demo:2")}
+
+
+async def test_why_about_own_delivered_turn_gives_the_event_that_moved_the_affect(
+        reactive_service):
+    from debilgi.language.communication import ResponseComposer
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    learning, ask, greeted = await _why_setup(reactive_service)
+    await _affect_row(learning._database, greeted, greeted.actor_id)
+    query, plan = await _why(learning, ask, {"affect_events": [greeted.event_id]}, 1)
+    assert plan and plan.operation == "explain_delivered_basis" and plan.answer_slot == "почему"
+    assert [p.evidence_id for p in plan.premises] == [greeted.event_id]
+    text = ResponseComposer(analyze_structured_utterance("почему?")).compose(plan.plan)[0].text
+    assert "приветствовал" in text.casefold()
+
+
+async def test_why_never_uses_corpus_donors_other_people_or_personal_facts_of_others(
+        reactive_service):
+    from dataclasses import asdict
+
+    from debilgi.language.productive_nlg import (
+        ClauseThought,
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
     )
 
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content="завтра будет четверг",
-            reply_to_message_id=99,
-            target_id=123,
-            bot_user_id=123,
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:dialogue_move"
-    assert "четверг" in prepared.text.casefold()
-    assert "мысль" not in prepared.text.casefold()
-    assert "тему" not in prepared.text.casefold()
-
-
-async def test_productive_epistemic_recovery_survives_autonomous_plan_failure() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            return None
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator("Повтори запрос: сейчас ответ не отправился."),
-        semantic_consultant=UnavailablePlanner(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> гречка сколько стоит?")
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:fallback"
-    assert "Повтори запрос" not in prepared.text
-    assert prepared.text.endswith(".")
+    learning, ask, greeted = await _why_setup(reactive_service)
+    await _affect_row(learning._database, greeted, 999)  # someone else's affect
+    personal = ClauseThought(
+        ConceptLexeme("любить", "любить", "verb"),
+        (SemanticDependency("subject", ConceptArgument(ConceptLexeme("я", "я", "pronoun"))),
+         SemanticDependency("direct_object", ConceptArgument(ConceptLexeme("чай", "чай", "noun")))))
+    donors = {"premises": [
+        {"evidence_id": "seed:toloka:1:2", "kind": "human_answer_operation", "text": "x",
+         "thought": asdict(personal)},
+        {"evidence_id": "k:1", "kind": "knowledge", "text": "я люблю чай",
+         "thought": asdict(personal)}],
+        "affect_events": [greeted.event_id], "human_answer_people": 4}
+    _, plan = await _why(learning, ask, donors, 1)
+    assert plan is None  # the honest limit is kept by the caller
+    _, none = await _why(learning, ask, {}, 2)
+    assert none is None
 
 
-async def test_productive_motion_question_answers_instead_of_staying_silent() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            return None
-
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=UnavailablePlanner(),  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content=("<@123> вагонетка мчится налево, откуда она появится на экране сперва"),
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:spatial_dynamics"
-    assert prepared.text == "Вагонетка появится справа."
-    assert "не могу" not in prepared.text.casefold()
-
-
-async def test_productive_motion_follow_up_explains_its_previous_inference() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            self.calls += 1
-            return None
-
-    premise = event(
-        mentioned=True,
-        content=("<@123> вагонетка мчится налево, откуда она появится на экране сперва"),
-        event_id="discord:message:motion-premise",
-    )
-    answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="Вагонетка появится справа.",
-        event_id="discord:message:motion-answer",
-        actor_id=123,
-    )
-    planner = UnavailablePlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(premise, answer)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> почему же оттуда поедет")
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:spatial_dynamics"
-    assert "потому что" in prepared.text.casefold()
-    assert "налево" in prepared.text.casefold()
-    assert "не могу" not in prepared.text.casefold()
-    assert planner.calls == 0
-
-
-async def test_productive_rate_question_is_solved_without_external_planner() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            self.calls += 1
-            return None
-
-    planner = UnavailablePlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(
-            mentioned=True,
-            content=(
-                "<@123> а если машина едет со скоростью 200 км/ч, когда она доедет 654 километра"
-            ),
-        )
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:quantitative_reasoning"
-    assert prepared.text == "Машина доедет за 3 часа 16 минут 12 секунд."
-    assert planner.calls == 0
-
-
-async def test_productive_scene_inquiry_reasons_before_answering() -> None:
-    class UnavailablePlanner:
-        autonomous_planning = True
-        trigger_threshold = 0.72
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def should_consult(self, **kwargs) -> bool:
-            del kwargs
-            return False
-
-        async def plan_response(self, **kwargs):
-            del kwargs
-            self.calls += 1
-            return None
-
-    planner = UnavailablePlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.45,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(
-        event(mentioned=True, content="<@123> волк бежит за зайцем")
-    )
-
-    assert prepared is not None
-    assert prepared.response_source == "arbitrated:semantic_inquiry"
-    assert "волк преследует зайца" in prepared.text.casefold()
-    assert "заяц убегает от волка" in prepared.text.casefold()
-    assert "похоже" in prepared.text.casefold()
-    assert "вероятно" in prepared.text.casefold()
-    assert planner.calls == 0
-
-
-async def test_emotional_clarification_repairs_runtime_answer_instead_of_reusing_it() -> None:
-    previous_question = event(
-        mentioned=True,
-        content="<@123> у тебя сейчас какая раскладка языка стоит?",
-        event_id="discord:message:previous-layout-question",
-    )
-    previous_bad_answer = event(
-        mentioned=False,
-        author_is_bot=True,
-        content="А я сейчас вам покажу, откуда на Беларусь готовилось нападение.",
-        event_id="discord:message:previous-bad-layout-answer",
-        actor_id=123,
-    )
-    planner = FakeAutonomousPlanner()
-    service = SafeMentionReplyService(
-        FakeRepository(intent()),
-        FakeMemory(channel_events=(previous_question, previous_bad_answer)),
-        FakeArchiveRepository(),
-        EXPRESSION_ENGINE,
-        EXPERIENCE,
-        INITIATIVE,
-        FixedGenerator(""),
-        semantic_consultant=planner,  # type: ignore[arg-type]
-        arbitration_mode="active",
-        arbitration_minimum_score=0.0,
-        productive_only_replies=True,
-        enabled=True,
-    )
-
-    prepared = await service.prepare_reply(event(mentioned=True, content="<@123> чего??))"))
-
-    assert prepared is not None
-    assert prepared.text == (
-        "Я не ответила по теме. Я не наблюдаю системную раскладку. Сообщение приходит по-русски."
-    )
-    assert prepared.response_source == "arbitrated:autonomous_semantic_plan"
-    assert "Беларус" not in prepared.text
-    assert "КОПИРОВАТЬ" not in prepared.text
+async def test_delivered_turn_keeps_its_basis_and_old_rows_have_none(reactive_service):
+    service, learning, demonstrate, ask = reactive_service
+    await demonstrate("привет", "ну привет!")
+    first, greeting = await ask("але")
+    await service.record_sent(first, response_message_id=700, reply=greeting,
+                              created_at=first.timestamp + timedelta(seconds=1))
+    follow, _ = await ask("и к чему это?", n=1)
+    assert "premises" in (await learning.prior_response_for(follow))["basis"]
+    await learning._database.execute(
+        "UPDATE language_meaning_intentions SET selection_json="
+        "json_remove(selection_json,'$.basis')")
+    later, _ = await ask("и к чему это?", n=2)
+    assert (await learning.prior_response_for(later))["basis"] == {}

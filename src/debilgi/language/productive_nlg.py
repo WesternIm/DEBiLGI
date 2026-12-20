@@ -8,10 +8,15 @@ and assembles a sentence.  No complete response wording is stored here.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-from debilgi.language.structured_utterance import StructuredUtterance
+from debilgi.language.structured_utterance import (
+    PARSER_VERSION,
+    SemanticScope,
+    SemanticTime,
+    StructuredUtterance,
+)
 from debilgi.language.valency import assess_predicate_valency, governed_object_case
 
 _ARGUMENT_ROLES = frozenset(
@@ -25,6 +30,7 @@ _ARGUMENT_ROLES = frozenset(
         "cause",
         "location",
         "topic",
+        "comparison",
     }
 )
 _CORE_ROLE_ORDER = (
@@ -39,6 +45,7 @@ _CORE_ROLE_ORDER = (
     "cause",
     "location",
     "topic",
+    "comparison",
 )
 _QUESTION_FOCUS_LEMMAS = frozenset(
     {
@@ -64,6 +71,7 @@ class ConceptLexeme:
     part_of_speech: str | None = None
     features: tuple[tuple[str, str], ...] = ()
     entity_kind: str | None = None
+    participant_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,8 +85,35 @@ class ConceptArgument:
 
 @dataclass(frozen=True, slots=True)
 class SemanticDependency:
+    """One argument of a thought.
+
+    ``head`` is the tree link (stage 4.24): the role of the dependency whose word governs this
+    argument, ``None`` for the clause predicate. The default keeps every historical thought, its
+    ``proposition_key`` and its readers unchanged; only an opt-in reader (``parse_proposition(
+    tree=True)``) or a planner that knows the attachment (the object of «быть» in «хотел бы быть
+    собакой») fills it.
+    """
+
     role: str
     argument: ConceptArgument
+    head: str | None = None
+
+
+def identity_graph(value) -> dict:
+    """``asdict`` as it was before the ``head`` link existed: an unattached dependency
+    (``head is None``, every historical thought) has no ``head`` key, so ids and keys hashed
+    from the graph stay byte for byte what they were."""
+
+    def clean(item):
+        if isinstance(item, dict):
+            return {k: clean(v) for k, v in item.items() if not (k == "head" and v is None)}
+        if isinstance(item, tuple):
+            return tuple(clean(v) for v in item)
+        if isinstance(item, list):
+            return [clean(v) for v in item]
+        return item
+
+    return clean(asdict(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +129,10 @@ class ClauseThought:
     confidence: float = 0.0
     evidence: tuple[str, ...] = ()
     predicate_class: str = "lexical"
+    semantic_time: SemanticTime = SemanticTime()
+    scopes: tuple[SemanticScope, ...] = ()
+    parser_version: str = PARSER_VERSION
+    source_event_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,14 +154,13 @@ class DependencyPattern:
 
     @property
     def valid(self) -> bool:
+        if self.predicate_class == "dialogue_act":
+            return bool(self.roles) and self.roles == tuple(
+                f"act:{i}" for i in range(len(self.roles)))
         allowed = {*_ARGUMENT_ROLES, "predicate", "negation"}
         role_set = set(self.roles)
-        negation_index = (
-            self.roles.index("negation") if "negation" in role_set else None
-        )
-        predicate_index = (
-            self.roles.index("predicate") if "predicate" in role_set else None
-        )
+        negation_index = self.roles.index("negation") if "negation" in role_set else None
+        predicate_index = self.roles.index("predicate") if "predicate" in role_set else None
         return (
             bool(self.roles)
             and len(self.roles) == len(set(self.roles))
@@ -141,7 +179,8 @@ class DependencyPattern:
                 and negation_index + 1 == predicate_index
             )
             and self.clause_kind in {"statement", "question", "any"}
-            and self.predicate_class in {
+            and self.predicate_class
+            in {
                 "any",
                 "lexical",
                 "modal",
@@ -153,12 +192,8 @@ class DependencyPattern:
             and not (set(self.required_roles) & set(self.optional_roles))
             and (self.focus_role is None or self.focus_role in self.roles)
             and self.negation_mode in {"any", "required", "forbidden"}
-            and not (
-                self.negation_mode == "required" and "negation" not in role_set
-            )
-            and not (
-                self.negation_mode == "forbidden" and "negation" in role_set
-            )
+            and not (self.negation_mode == "required" and "negation" not in role_set)
+            and not (self.negation_mode == "forbidden" and "negation" in role_set)
             and -1.0 <= self.utility <= 1.0
         )
 
@@ -407,15 +442,11 @@ def observe_dependency_patterns(
             dict.fromkeys(role for _, role in sorted(positioned, key=lambda item: item[0]))
         )
         clause_kind = (
-            clause.clause_kind
-            if clause.clause_kind in {"statement", "question"}
-            else "any"
+            clause.clause_kind if clause.clause_kind in {"statement", "question"} else "any"
         )
         predicate_class = _observed_predicate_class(structure, clause.predicate_index, clause)
         focus_role = _observed_focus_role(clause)
-        required_roles = tuple(
-            role for role in roles if role in {"subject", "predicate"}
-        )
+        required_roles = tuple(role for role in roles if role in {"subject", "predicate"})
         optional_roles = tuple(role for role in roles if role not in required_roles)
         pattern = DependencyPattern(
             roles=roles,
@@ -435,34 +466,154 @@ def observe_dependency_patterns(
     return tuple(patterns)
 
 
+def realize_argument(
+    argument: ConceptArgument, *, predicate_lemma: str = "", role: str = "direct_object"
+) -> str:
+    """Render one selected semantic argument for a focused answer."""
+    case = _case_for_role(predicate_lemma, role, argument)
+    return _render_argument(argument, case=case)
+
+
 def realize_thought(
     thought: ClauseThought,
     patterns: tuple[DependencyPattern, ...] = (),
     *,
     limit: int = 6,
 ) -> tuple[ProductiveSurface, ...]:
-    """Realize several grammatical role orders without retrieving a reply."""
+    """Realize several grammatical role orders without retrieving a reply.
 
+    With ``DEBILGI_GRAMMARIAN=1`` the personal network of ``language/grammarian.py`` words the
+    plan first; when it refuses (low confidence, an incomplete or unsupported plan, an error) —
+    and always when the flag is off — the deterministic realizer below answers exactly as
+    before. The network's surface, when accepted, stands first and the deterministic ones
+    follow as alternatives for the reader check of the composer.
+    """
+    surfaces = _realize_thought_deterministic(thought, patterns, limit=limit)
+    from debilgi.language import grammarian
+
+    if not grammarian.enabled() or not surfaces or thought.predicate_class == "dialogue_act":
+        return surfaces
+    if len(patterns) == 1:
+        # one explicit pattern is an order the caller demands (an embedded question, a short
+        # act): not the network's to choose
+        grammarian.note_fallback(thought, "order_fixed_by_caller")
+        return surfaces
+    answer, _record = grammarian.realize(thought)
+    if answer is None:
+        return surfaces
+    text = _close_sentence(thought, answer.body)
+    if not text:
+        return surfaces
+    seen = " ".join(text.casefold().split())
+    network = ProductiveSurface(
+        text=text,
+        role_order=answer.role_order,
+        confidence=min(thought.confidence, answer.confidence),
+        source="grammarian",
+        construction_id=None,
+    )
+    rest = tuple(s for s in surfaces if " ".join(s.text.casefold().split()) != seen)
+    return (network, *rest)[: max(1, min(limit, 12))]
+
+
+def _close_sentence(thought: ClauseThought, body: str) -> str:
+    """The answer marker, the capital and the sentence end of a clause (shared by realizers)."""
+    if thought.response_polarity is not None:
+        marker = "Да" if thought.response_polarity else "Нет"
+        body = f"{marker}, {body}"
+    if "guess" in thought.evidence:
+        # (rules) a guess is said only with the word the speaker took from how people say it
+        word = next((e[6:] for e in thought.evidence if e.startswith("hedge:")), None)
+        if word is None:
+            return ""
+        body = f"{word}, {body}"
+    punctuation = "?" if thought.clause_kind == "question" else "."
+    body = body.strip(" .!?…")
+    return body[:1].upper() + body[1:] + punctuation if body else ""
+
+
+def _roles() -> bool:
+    from debilgi.config import thought_roles_enabled
+
+    return thought_roles_enabled()
+
+
+def _thought_content() -> bool:
+    from debilgi.config import thought_content_enabled
+
+    return thought_content_enabled()
+
+
+def _thought_language() -> bool:
+    from debilgi.config import thought_language_enabled
+
+    return thought_language_enabled()
+
+
+def _realize_thought_deterministic(
+    thought: ClauseThought,
+    patterns: tuple[DependencyPattern, ...] = (),
+    *,
+    limit: int = 6,
+) -> tuple[ProductiveSurface, ...]:
+    if thought.predicate_class == "dialogue_act":
+        import re
+
+        order = tuple(d.role for d in thought.dependencies)
+        pattern = next((p for p in patterns if p.valid and p.predicate_class == "dialogue_act"
+                        and p.roles == order), None)
+        if pattern is None:
+            return ()
+        words = []
+        for item in thought.dependencies:
+            if not item.role.startswith("act:"):
+                return ()
+            lexeme = item.argument.head
+            features = dict(lexeme.features)
+            if features.get("number") == "plural":
+                features.pop("gender", None)
+            word = (DEFAULT_MORPHOLOGY.inflect(lexeme.lemma, **features)
+                    if features else lexeme.surface)
+            if not word:
+                return ()
+            words.append(word)
+        text = re.sub(r"\s+([,.!?;:)])", r"\1", " ".join(words))
+        return ((ProductiveSurface(text, tuple(d.role for d in thought.dependencies),
+                                   thought.confidence, "dialogue_act", None),) if text else ())
     role_values = {item.role: item.argument for item in thought.dependencies}
     if "subject" not in role_values or not thought.predicate.lemma:
         return ()
     predicate_roles = set(role_values)
     if (
-        thought.predicate.lemma in {"мочь", "уметь"}
+        (thought.predicate.lemma in {"мочь", "уметь", "хотеть"}
+         or thought.predicate_class == "modal" and (_thought_content() or _thought_language()))
         and "action_complement" in predicate_roles
     ):
-        # The object belongs to the infinitive (``могу открыть бутылку``),
-        # not to the finite modal predicate.
-        predicate_roles.discard("direct_object")
+        # Arguments of the embedded action aren't arguments of the modal.
+        predicate_roles = {"subject", "action_complement"}
+    heads = {item.role: item.head for item in thought.dependencies if item.head}
+    # A comparison and the arguments of an embedded verb are not arguments of the predicate.
+    predicate_roles -= {*heads, "comparison"} - {"action_complement"}
+    from debilgi.config import thought_roles_enabled
+
+    # (``DEBILGI_THOUGHT_ROLES``) the time, the condition or the cause of a clause («пока я
+    # спал», «если я приду») is no argument of its verb: it is said before the clause, and the
+    # verb's valency is not asked about it.
+    from debilgi.language.dialogue_learning import OPENED_ROLES
+
+    opened = [r for r in role_values if r in OPENED_ROLES] if thought_roles_enabled() else []
+    timed = bool(opened)
+    predicate_roles -= set(opened)
     valency = assess_predicate_valency(
         thought.predicate.lemma,
         present_roles=frozenset(predicate_roles),
         complement_roles=frozenset(
             role_name
             for role_name in role_values
-            if role_name
-            in {"predicate_complement", "action_complement", "location", "topic"}
+            if role_name in {"predicate_complement", "action_complement", "location", "topic"}
         ),
+        object_case=(role_values["direct_object"].grammatical_case
+                     if "direct_object" in role_values else None),
     )
     if valency.missing_roles or valency.unexpected_roles:
         return ()
@@ -488,9 +639,7 @@ def realize_thought(
             continue
         ordered = tuple(role for role in pattern.roles if role in present_roles)
         missing = tuple(
-            role
-            for role in _CORE_ROLE_ORDER
-            if role in present_roles and role not in ordered
+            role for role in _CORE_ROLE_ORDER if role in present_roles and role not in ordered
         )
         complete = (*ordered, *missing)
         if set(complete) == present_roles:
@@ -521,18 +670,23 @@ def realize_thought(
             "negation",
             "predicate",
             "action_complement",
+            "predicate_complement",
             "direct_object",
             "indirect_object",
             "location",
             "topic",
             "manner",
+            "comparison",
         )
         if thought.predicate_class == "modal"
         else _CORE_ROLE_ORDER
     )
     default = tuple(role for role in base_order if role in present_roles)
+    if timed:
+        default = (*opened, *default)
     orders.append((default, 0.86, "productive_grammar", None))
-    if thought.focus_role in present_roles and thought.focus_role not in {"subject", "predicate"}:
+    if (thought.focus_role in present_roles and thought.focus_role != "predicate"
+            and (thought.focus_role != "subject" or thought.clause_kind == "question")):
         focused = (
             thought.focus_role,
             *(role for role in default if role != thought.focus_role),
@@ -545,26 +699,28 @@ def realize_thought(
                 None,
             )
         )
+    if heads:
+        # An argument of an embedded verb stands next to that verb, whatever order a learned
+        # pattern gave the roles of the whole clause («хотел бы собаку быть» is not a clause).
+        orders = [
+            (_attach_to_heads(order, heads, thought.focus_role), *rest)
+            for order, *rest in orders
+        ]
     focused_argument = (
-        role_values.get(thought.focus_role)
-        if thought.focus_role is not None
-        else None
+        role_values.get(thought.focus_role) if thought.focus_role is not None else None
     )
     requires_fronted_question_focus = bool(
         thought.clause_kind == "question"
         and thought.focus_role in present_roles
         and focused_argument is not None
-        and focused_argument.head.lemma in _QUESTION_FOCUS_LEMMAS
+        and any(lexeme.lemma in _QUESTION_FOCUS_LEMMAS
+                for lexeme in (focused_argument.head, *focused_argument.modifiers))
     )
     if requires_fronted_question_focus:
         # ``focus_role`` is an explicit information-structure instruction.
         # A learned order may not demote its WH argument into an unlicensed
         # in-situ position such as ``думаешь ты что о ...``.
-        orders = [
-            item
-            for item in orders
-            if item[0] and item[0][0] == thought.focus_role
-        ]
+        orders = [item for item in orders if item[0] and item[0][0] == thought.focus_role]
 
     surfaces: list[ProductiveSurface] = []
     seen_orders: set[tuple[str, ...]] = set()
@@ -592,6 +748,27 @@ def realize_thought(
         if len(surfaces) >= max(1, min(limit, 12)):
             break
     return tuple(surfaces)
+
+
+def _attach_to_heads(
+    order: tuple[str, ...], heads: dict[str, str], focus_role: str | None = None
+) -> tuple[str, ...]:
+    """Move every role with a ``head`` right behind that head role (stable, no role lost)."""
+    movable = [
+        role for role in order
+        if role in heads and heads[role] in order and not (order[0] == role == focus_role)
+    ]
+    result = [role for role in order if role not in movable]
+    for role in movable:
+        head = heads[role]
+        if head not in result:
+            result.append(role)
+            continue
+        index = result.index(head) + 1
+        while index < len(result) and heads.get(result[index]) == head:
+            index += 1
+        result.insert(index, role)
+    return tuple(result)
 
 
 def _observed_predicate_class(
@@ -633,35 +810,75 @@ def _realize_order(
     role_values: dict[str, ConceptArgument],
 ) -> str:
     subject = role_values.get("subject")
+    heads = {item.role: item.head for item in thought.dependencies if item.head}
     predicate_features = _predicate_features(thought.predicate, subject)
+    conditional = dict(thought.predicate.features).get("mood") == "conditional"
     words: list[str] = []
     for role in order:
         if role == "negation":
             words.append("не")
         elif role == "predicate":
+            if (
+                thought.predicate_class == "copular"
+                and thought.predicate.lemma == "быть"
+                and predicate_features.get("tense", "present") == "present"
+            ):
+                continue
             predicate = _realize_predicate(
                 thought.predicate,
                 predicate_features,
             )
             words.append(predicate)
+            if conditional and predicate:
+                # Conditional mood: the past form plus the particle after the verb.
+                words.append("бы")
         else:
             argument = role_values.get(role)
             if argument is None:
                 continue
-            case = _case_for_role(thought.predicate.lemma, role, argument)
-            rendered = _render_argument(argument, case=case)
+            if role == "subject" and ("elided", "true") in argument.head.features:
+                continue  # the person is carried by the verb form (pro-drop), not said
+            governor = role_values.get(heads.get(role, ""))
+            case = (
+                _case_for_role(governor.head.lemma, role, argument, nested=True)
+                if governor is not None
+                else _case_for_role(thought.predicate.lemma, role, argument)
+            )
+            if role == "comparison" and not argument.preposition:
+                # The relation of likeness is a meaning of the plan; its closed-class word
+                # is the one the plan names, «как» when it names none.
+                argument = replace(argument, preposition="как")
+            if (
+                thought.predicate_class in {"copular", "modal"}
+                and role == "predicate_complement"
+                and subject
+                and argument.head.part_of_speech
+                in {
+                    "adjective",
+                    "participle",
+                }
+            ):
+                agreement = dict(argument.head.features)
+                subject_features = _inferred_head_features(subject.head)
+                for name in ("number", "gender"):
+                    if subject_features.get(name):
+                        agreement[name] = subject_features[name]
+                argument = replace(
+                    argument, head=replace(argument.head, features=tuple(agreement.items()))
+                )
+            rendered = _render_argument(
+                argument,
+                case=case,
+                predicative=(
+                    role == "predicate_complement" and thought.predicate_class == "copular"
+                ),
+            )
             if not rendered:
                 return ""
             words.append(rendered)
     if not words:
         return ""
-    body = " ".join(words)
-    if thought.response_polarity is not None:
-        marker = "Да" if thought.response_polarity else "Нет"
-        body = f"{marker}, {body}"
-    punctuation = "?" if thought.clause_kind == "question" else "."
-    body = body.strip(" .!?…")
-    return body[:1].upper() + body[1:] + punctuation if body else ""
+    return _close_sentence(thought, " ".join(words))
 
 
 def _realize_predicate(
@@ -699,6 +916,8 @@ def _predicate_features(
         for name, value in predicate.features
         if name in {"tense", "number", "gender", "person"}
     }
+    if dict(predicate.features).get("mood") == "conditional":
+        features["tense"] = "past"
     if subject is None:
         return features
     subject_features = _inferred_head_features(subject.head)
@@ -736,17 +955,37 @@ def _predicate_features(
     return features
 
 
+def _nominal_complement_case(verb_lemma: str) -> str | None:
+    """The case a bare noun takes after a verb that cannot govern the accusative.
+
+    An intransitive verb with no lexical profile (быть, стать, казаться, остаться … and any
+    verb not seen before) can only carry its noun as a predicative complement, which Russian
+    puts in the instrumental. The verb's transitivity comes from its morphology, not from a
+    list of verbs; a lexical profile of government (``valency``) always goes first.
+    """
+    reading = DEFAULT_MORPHOLOGY.best(verb_lemma)
+    if reading is not None and reading.features().get("transitivity") == "intransitive":
+        return "instrumental"
+    return None
+
+
 def _case_for_role(
     predicate_lemma: str,
     role: str,
     argument: ConceptArgument,
+    *,
+    nested: bool = False,
 ) -> str | None:
+    """Case of an argument; ``predicate_lemma`` is the word that governs it (its ``head``)."""
     if argument.grammatical_case:
         return argument.grammatical_case
-    if role == "subject":
+    if role in {"subject", "comparison"}:
         return "nominative"
     if role == "direct_object":
-        return governed_object_case(predicate_lemma, role, "accusative")
+        governed = governed_object_case(predicate_lemma, role, "")
+        if governed:
+            return governed
+        return (nested and _nominal_complement_case(predicate_lemma)) or "accusative"
     if role == "indirect_object":
         return governed_object_case(predicate_lemma, role, "dative")
     if role == "predicate_complement":
@@ -756,25 +995,70 @@ def _case_for_role(
     if argument.preposition:
         expected = DEFAULT_MORPHOLOGY.expected_cases(argument.preposition)
         return (
-            sorted(expected)[0]
-            if len(expected) == 1
-            else dict(argument.head.features).get("case")
+            sorted(expected)[0] if len(expected) == 1 else dict(argument.head.features).get("case")
         )
     return dict(argument.head.features).get("case")
 
 
-def _render_argument(argument: ConceptArgument, *, case: str | None) -> str:
+def _render_argument(
+    argument: ConceptArgument, *, case: str | None, predicative: bool = False
+) -> str:
+    if (argument.head.part_of_speech == "verb"
+            and dict(argument.head.features).get("mood") == "infinitive" and _roles()):
+        # (roles) an action inside another («бросить курить»): said as it is, unchanged
+        return " ".join((argument.preposition or "", argument.head.lemma)).strip()
     head_features = _inferred_head_features(argument.head)
     requested: dict[str, str] = {}
     if case:
         requested["case"] = case
     if head_features.get("number"):
         requested["number"] = head_features["number"]
+    if argument.head.part_of_speech in {"adjective", "participle"} and head_features.get("gender"):
+        requested["gender"] = head_features["gender"]
+    inflection_base = argument.head.lemma
+    name_reading = DEFAULT_MORPHOLOGY.best(inflection_base)
+    from debilgi.config import thought_inference_enabled
+
+    proper_name = bool(name_reading and name_reading.is_known
+                       and {"Name", "Surn"} & name_reading.grammemes
+                       and not argument.head.surface.startswith("«"))
+    if thought_inference_enabled() and not argument.head.surface.startswith("«"):
+        # (inference) a name as its own lemma («Света», not «свет»), a place's name too
+        from debilgi.language.semantic_graph import named
+
+        proper_name = proper_name or named(inflection_base)
+    if proper_name:
+        inflection_base = inflection_base[:1].upper() + inflection_base[1:]
+    if argument.head.part_of_speech == "participle":
+        # Its lemma is a verb; inflect the observed participle to retain voice.
+        inflection_base = argument.head.surface
+        reading = DEFAULT_MORPHOLOGY.best(inflection_base)
+        if reading and "PRTS" in reading.grammemes:
+            requested.pop("case", None)
+    if predicative and argument.head.part_of_speech in {"participle", "adjective"}:
+        short = {k: v for k, v in requested.items() if k != "case"}
+        short["form"] = (
+            "short_participle"
+            if argument.head.part_of_speech == "participle"
+            else "short_adjective"
+        )
+        short_surface = DEFAULT_MORPHOLOGY.inflect(argument.head.surface, **short)
+        original = DEFAULT_MORPHOLOGY.best(argument.head.surface)
+        short_reading = DEFAULT_MORPHOLOGY.best(short_surface) if short_surface else None
+        if short_surface and (
+            argument.head.part_of_speech == "participle"
+            or dict(argument.head.features).get("case") == "instrumental"
+            or original
+            and "ADJS" in original.grammemes
+            or short_reading
+            and short_reading.part_of_speech == "participle"
+        ):
+            return short_surface
     head = (
         argument.head.surface
-        if argument.head.entity_kind is not None or head_features.get("indeclinable") == "true"
-        else DEFAULT_MORPHOLOGY.inflect(argument.head.lemma, **requested)
-        or argument.head.surface
+        if (argument.head.entity_kind is not None and not proper_name
+            or head_features.get("indeclinable") == "true")
+        else DEFAULT_MORPHOLOGY.inflect(inflection_base, **requested) or argument.head.surface
     )
     modifier_features = dict(requested)
     for name in ("number", "gender"):
@@ -787,10 +1071,7 @@ def _render_argument(argument: ConceptArgument, *, case: str | None) -> str:
     if (
         case == "accusative"
         and head_features.get("animacy")
-        and (
-            head_features.get("number") == "plural"
-            or head_features.get("gender") == "masculine"
-        )
+        and (head_features.get("number") == "plural" or head_features.get("gender") == "masculine")
     ):
         modifier_features["animacy"] = head_features["animacy"]
     modifiers = tuple(
@@ -798,8 +1079,22 @@ def _render_argument(argument: ConceptArgument, *, case: str | None) -> str:
         for item in argument.modifiers
     )
     postmodifiers = tuple(item.surface for item in argument.postmodifiers)
+    if thought_inference_enabled():  # «брат Оли»: a possessor's name keeps its capital
+        from debilgi.language.semantic_graph import named
+
+        postmodifiers = tuple(
+            surface[:1].upper() + surface[1:] if named(item.lemma) else surface
+            for item, surface in zip(argument.postmodifiers, postmodifiers, strict=True))
     phrase = " ".join((*modifiers, head, *postmodifiers)).strip()
-    return f"{argument.preposition} {phrase}" if argument.preposition else phrase
+    preposition = preposition_allomorph(argument.preposition, phrase)
+    return f"{preposition} {phrase}" if preposition else phrase
+
+
+def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:
+    """«о» stands as «об» before a vowel (shared by every realizer)."""
+    if preposition == "о" and next_word[:1].casefold() in "аэиоуы":
+        return "об"
+    return preposition
 
 
 def _inferred_head_features(head: ConceptLexeme) -> dict[str, str]:
@@ -816,4 +1111,13 @@ def _inferred_head_features(head: ConceptLexeme) -> dict[str, str]:
     if reading is not None:
         inferred.update(reading.features())
     inferred.update(dict(head.features))
+    if head.lemma == "я" and not inferred.get("gender") and _thought_content():
+        # (4.42, flag only) the agent speaks of itself in the gender of its own character (the
+        # owner's decision, the one recorded for the grammarian): never in the gender that an
+        # ambiguous reading of the adjective («тупой» is also feminine genitive) would lend
+        from debilgi.language.grammarian import self_gender
+
+        inferred["gender"] = self_gender()
+    if inferred.get("number") == "plural":
+        inferred.pop("gender", None)
     return inferred

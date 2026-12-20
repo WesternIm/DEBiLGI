@@ -207,6 +207,9 @@ class RussianAddressing:
             command_position += 1
         if command_position >= len(words) or not self._is_imperative(words[command_position]):
             return
+        if command_position + 1 < len(words) and self._agrees_as_modifier(
+                words[command_position], words[command_position + 1]):
+            return  # (wide) «Мой брат живёт…»: «мой» agrees with «брат», it is no «мой!»
         address_start = command_position + 1
         while address_start < len(words) and words[address_start] in _COMMAND_FILLERS:
             address_start += 1
@@ -286,6 +289,26 @@ class RussianAddressing:
             None,
         )
         return preferred.lemma if preferred is not None else self._morphology.lemma(word)
+
+    def _agrees_as_modifier(self, word: str, following: str) -> bool:
+        """(``DEBILGI_THOUGHT_WIDE``) The word may be an adjective or a possessive that agrees
+        in case, number and gender with a noun right after it: then it modifies that noun."""
+        from debilgi.config import thought_wide_enabled
+
+        if not thought_wide_enabled():
+            return False
+        nouns = [r for r in self._morphology.parse_word(following) if r.part_of_speech == "noun"]
+        for reading in self._morphology.parse_word(word):
+            if reading.part_of_speech not in {"adjective", "pronoun"} or reading.case is None:
+                continue
+            features = reading.features()
+            for noun in nouns:
+                other = noun.features()
+                if noun.case == reading.case and other.get("number") == features.get("number") \
+                        and (features.get("number") == "plural"
+                             or other.get("gender") == features.get("gender")):
+                    return True
+        return False
 
     def _is_imperative(self, word: str) -> bool:
         if word in _IMPERATIVE_HINTS:

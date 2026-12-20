@@ -50,6 +50,23 @@ def test_one_semantic_graph_productively_realizes_different_lexemes() -> None:
     assert idea.role_order == ("subject", "predicate", "direct_object")
 
 
+def test_plural_complement_does_not_inherit_dictionary_lemma_gender() -> None:
+    thought = ClauseThought(
+        predicate=ConceptLexeme("считать", "считать", "verb"),
+        dependencies=(
+            SemanticDependency("subject", ConceptArgument(ConceptLexeme("я", "я", "pronoun"))),
+            SemanticDependency("direct_object", ConceptArgument(
+                ConceptLexeme("результат", "результаты", "noun", (("number", "plural"),)),
+            )),
+            SemanticDependency("predicate_complement", ConceptArgument(
+                ConceptLexeme("хороший", "хороший", "adjective", (("number", "plural"),)),
+            )),
+        ),
+        confidence=0.9,
+    )
+    assert realize_thought(thought)[0].text == "Я считаю результаты хорошими."
+
+
 def test_observed_dependency_order_contains_no_authored_words() -> None:
     observed = DependencyPattern(
         ("direct_object", "subject", "predicate"),
@@ -241,3 +258,61 @@ def test_explicit_wh_focus_cannot_be_demoted_by_a_learned_order() -> None:
 
     assert len(surfaces) == 1
     assert surfaces[0].text.casefold() == "что ты думаешь о марсе?"
+
+
+def _conditional(subject: str, verb: str, *, negated=False, tail=(), modal=None):
+    feats = (("mood", "conditional"),)
+    lex = ConceptLexeme(verb, verb, "verb", feats)
+    deps = [SemanticDependency("subject", ConceptArgument(
+        ConceptLexeme(subject, subject, "pronoun")))]
+    deps.extend(tail)
+    return ClauseThought(predicate=lex, dependencies=tuple(deps), negated=negated,
+                         confidence=0.6)
+
+
+def test_conditional_mood_is_past_form_plus_particle() -> None:
+    for subject, verb, expected in (
+        ("я", "полететь", "Я полетел бы."),
+        ("мы", "полететь", "Мы полетели бы."),
+        ("ты", "полететь", "Ты полетел бы."),
+    ):
+        text = realize_thought(_conditional(subject, verb), limit=1)[0].text
+        assert text == expected
+
+
+def test_conditional_mood_negation_and_object_order() -> None:
+    thought = _conditional("я", "полететь", negated=True)
+    assert realize_thought(thought, limit=1)[0].text == "Я не полетел бы."
+    with_object = _conditional("я", "открыть", tail=(SemanticDependency(
+        "direct_object", ConceptArgument(ConceptLexeme("дверь", "дверь", "noun"))),))
+    assert realize_thought(with_object, limit=1)[0].text == "Я открыл бы дверь."
+
+
+def test_conditional_mood_agrees_with_subject_gender_and_reads_back() -> None:
+    from debilgi.language.semantic_graph import conditional_proposition
+
+    feminine = ConceptLexeme("она", "она", "pronoun", (("gender", "feminine"),
+                                                      ("number", "singular")))
+    thought = ClauseThought(
+        predicate=ConceptLexeme("полететь", "полететь", "verb", (("mood", "conditional"),)),
+        dependencies=(SemanticDependency("subject", ConceptArgument(feminine)),),
+        confidence=0.6)
+    text = realize_thought(thought, limit=1)[0].text
+    assert text == "Она полетела бы."
+    # The reverse reader finds the particle among the consequent's operators.
+    own = text.rstrip(".").lower()
+    read = conditional_proposition(f"Если она хотела, то {own}")
+    assert read is not None and read.irrealis
+    assert conditional_proposition("Если она хотела, то она полетела").irrealis is False
+
+
+def test_conditional_modal_keeps_infinitive_after_particle() -> None:
+    thought = ClauseThought(
+        predicate=ConceptLexeme("хотеть", "хотеть", "verb", (("mood", "conditional"),)),
+        dependencies=(
+            SemanticDependency("subject", ConceptArgument(ConceptLexeme("я", "я", "pronoun"))),
+            SemanticDependency("action_complement", ConceptArgument(
+                ConceptLexeme("полететь", "полететь", "verb"))),
+        ),
+        predicate_class="modal", confidence=0.6)
+    assert realize_thought(thought, limit=1)[0].text == "Я хотел бы полететь."
