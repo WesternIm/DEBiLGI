@@ -1397,8 +1397,14 @@ class PropositionMemory:
                 )
                 start, end = thought.semantic_time.start, thought.semantic_time.end
                 if not start and thought.semantic_time.tense == "present":
+                    from debilgi.config import thought_holding_enabled
+
                     start = event.utc_timestamp.isoformat()
-                    end = (event.utc_timestamp + timedelta(hours=1)).isoformat()
+                    # (holding) how long what one says of oneself holds is read from people when
+                    # asked, not fixed here; of anything else, an hour as before
+                    end = None if (thought_holding_enabled()
+                                   and subject_ref == f"discord:user:{event.actor_id}") else (
+                        event.utc_timestamp + timedelta(hours=1)).isoformat()
                 await connection.execute(
                     """INSERT OR IGNORE INTO meaning_claims 
                         (claim_id,source_event_id,guild_id,channel_id,speaker_id,subject_ref,predicate,polarity,
@@ -2019,6 +2025,42 @@ class PropositionMemory:
         found = await self.query_claims(own, reconcile=reconcile)
         return found if isinstance(found, Known) else None
 
+    async def place_holding(self, guild_id: int, snapshot: str) -> dict[tuple, float]:
+        """(``DEBILGI_THOUGHT_HOLDING``) How long people of this server keep a place of what they
+        say of themselves: (verb, role) → seconds, the middle of the times after which people
+        put another thing there («я дома», later «я на работе»). Only places at least two
+        people were seen to change; a «нет, …» puts a word right, it is no change of the world.
+        A place no two people changed has no span: it holds until the person says otherwise."""
+        rows = await self._database.fetchall(
+            """SELECT speaker_id, predicate, thought_json, valid_from FROM meaning_claims
+               WHERE guild_id = ? AND source_kind = 'self_report' AND polarity = 1
+                 AND is_correction = 0 AND valid_from IS NOT NULL AND valid_from < ?
+               ORDER BY valid_from LIMIT 4096""",
+            (guild_id, snapshot),
+        )
+        last: dict = {}
+        changes: dict = {}
+        for row in rows:
+            thought = thought_from_data(json.loads(row["thought_json"]))
+            if thought.semantic_time.tense != "present":
+                continue
+            for d in thought.dependencies:
+                if d.role == "subject":
+                    continue
+                key = (row["predicate"], d.role)
+                before = last.get((row["speaker_id"], key))
+                if before is not None and before[1] != d.argument.head.lemma:
+                    span = (datetime.fromisoformat(row["valid_from"])
+                            - datetime.fromisoformat(before[0])).total_seconds()
+                    changes.setdefault(key, []).append((row["speaker_id"], span))
+                last[(row["speaker_id"], key)] = (row["valid_from"], d.argument.head.lemma)
+        holding = {}
+        for key, seen in changes.items():
+            if len({speaker for speaker, _ in seen}) >= 2:
+                spans = sorted(span for _, span in seen)
+                holding[key] = spans[len(spans) // 2]
+        return holding
+
     async def query_claims(self, query: ClaimQuery, *, reconcile=True) -> Known | Unknown:
         """A scoped structural query. Empty results are never negative assertions."""
         if reconcile and not getattr(self._database, "_meaning_evidence_ready", False):
@@ -2130,6 +2172,7 @@ class PropositionMemory:
         claims = []
         reports = []
         seen_meanings = set()
+        holding = None  # (holding) learned spans of places, read once per query
         children, rejected = {}, frozenset()
         if query.predicate_parent:
             from debilgi.language.interlocutor_intent import InterlocutorIntentRepository
@@ -2243,6 +2286,19 @@ class PropositionMemory:
                 )
             ):
                 continue
+            if (not query.include_history and not query.valid_from and not row["valid_to"]
+                    and row["valid_from"] and thought.semantic_time.tense == "present"):
+                from debilgi.config import thought_holding_enabled
+
+                if thought_holding_enabled():
+                    if holding is None:
+                        holding = await self.place_holding(query.guild_id, query.snapshot_at)
+                    spans = [holding[(row["predicate"], d.role)] for d in thought.dependencies
+                             if (row["predicate"], d.role) in holding]
+                    if spans and (datetime.fromisoformat(query.snapshot_at)
+                                  - datetime.fromisoformat(row["valid_from"])
+                                  ).total_seconds() > min(spans):
+                        continue
             evidence = await self._database.fetchall(
                 "SELECT DISTINCT source_event_id FROM meaning_evidence WHERE claim_id = ? "
                 "ORDER BY source_event_id",

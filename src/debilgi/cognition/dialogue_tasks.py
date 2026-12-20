@@ -561,6 +561,13 @@ def evaluate_task_progress(
                 or isinstance(p, Mapping) and p.get("kind") == "sent_turn"
                 for p in metadata.get("premises", ()))):
         return TaskProgress(1.0, ("explains_delivered_turn",))
+    if (metadata.get("reader_checked")
+            and "recall_own_word" in {metadata.get("derivation"),
+                                      metadata.get("semantic_operation")}):
+        # (dispute) «Я помню, что ты из Казани» to «не, я с Уфы»: it answers the very word the
+        # person just said of themselves, held up against their own earlier one; the two need
+        # share no word («Казань», «Уфа») to be about the same thing
+        return TaskProgress(0.6, ("holds_up_own_earlier_word",))
     words = _normalized_words(text)
     lemmas = set(content_lemmas(text))
     objective = task.objective

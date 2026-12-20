@@ -134,6 +134,16 @@ def thought_islands_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_holding_enabled() -> bool:
+    """``DEBILGI_THOUGHT_HOLDING=1``: what a person says of themselves in the present («я из
+    Казани», «живу в Москве», «я дома») holds as long as people of this server show that place
+    holds: until they are seen to change it, it holds until the person says otherwise; once
+    people change it, it holds for as long as their changes took. Off: one hour, as before.
+    Read per call."""
+    return os.environ.get("DEBILGI_THOUGHT_HOLDING", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_wide_enabled() -> bool:
     """``DEBILGI_THOUGHT_WIDE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes more of
     what people actually write as thoughts: a zero copula before a place («я из России», «у
