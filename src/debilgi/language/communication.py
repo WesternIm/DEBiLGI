@@ -1095,6 +1095,10 @@ class ResponseComposer:
                 continue
             if suffix is None and set(core.register) & {"smile", "emphatic"}:
                 continue
+            if core.meaning == "mirror_line" and any(
+                    f.component == "prefix" and not set(f.evidence_ids) & set(core.evidence_ids)
+                    for f in parts):
+                continue  # an echo keeps only the openers people put before that same echo
             if "smile" in core.register and suffix and "smile" not in suffix.register:
                 continue
             if suffix and suffix.clause_kind != core.clause_kind:
@@ -1145,16 +1149,19 @@ class ResponseComposer:
                                   * reverse_check["island_strength"])
             normalized = normalized_response(surface.text)
             atomic_act = (
-                core.meaning in {"return_greeting", "mirror_amusement"}
+                core.meaning in {"return_greeting", "mirror_amusement", "mirror_line"}
                 and len(core.slots) <= 2
                 or core.meaning == "acknowledge"
                 and all(s["part"] == "interjection" for s in core.slots)
                 or core.meaning == "slot_question"
                 and all(s.get("agreement_role") for s in core.slots)
             )
-            if (normalized in blocked and not atomic_act) or normalized in seen:
+            # An echo differs from its other takes only in tone; each take is kept, so the gate
+            # can choose among them (``DEBILGI_THOUGHT_SAME_LINE``).
+            key = surface.text if core.meaning == "mirror_line" else normalized
+            if (normalized in blocked and not atomic_act) or key in seen:
                 continue
-            seen.add(normalized)
+            seen.add(key)
             metadata = {
                 "message_plan": identity_graph(plan),
                 "message_plan_key": plan.key,

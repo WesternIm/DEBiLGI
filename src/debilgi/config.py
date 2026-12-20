@@ -134,6 +134,13 @@ def thought_islands_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_same_line_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
+    is answered the way people of this server answered that very line, once two of them were
+    seen to answer it alike. Off: no reaction to such a line, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SAME_LINE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_holding_enabled() -> bool:
     """``DEBILGI_THOUGHT_HOLDING=1``: what a person says of themselves in the present («я из
     Казани», «живу в Москве», «я дома») holds as long as people of this server show that place

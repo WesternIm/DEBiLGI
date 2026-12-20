@@ -784,6 +784,87 @@ def evaluation_tone_forms(prompt, rows, *, reaction="evaluation", recovery=False
     return tuple(result)
 
 
+def _line_words(text: str) -> tuple[str, ...]:
+    return tuple(w.casefold().replace("ё", "е") for w in re.findall(r"[^\W\d_]+", text))
+
+
+def same_line_forms(prompt, rows, reaction):
+    """(``DEBILGI_THOUGHT_SAME_LINE``) A short line with no known use is answered as people of
+    this server answered that very line («пока» → «пока»): what each of them said back, read
+    into the usual reaction forms, or their echo of the line itself. A form counts once two
+    people answered with it (one person is one voice); the line's last sentence stands in for a
+    longer line («Ясно. Пока!») only when nobody answered the whole of it."""
+    sentences = [s for s in re.split(r"[.!?…]+", prompt) if _line_words(s)]
+    keys = [_line_words(prompt)] + ([_line_words(sentences[-1])] if len(sentences) > 1 else [])
+    for key in keys:
+        if not key or len(key) > 3:
+            continue
+        groups: dict[str, list] = {}
+        for row in rows:
+            if _line_words(row["prompt"]) != key:
+                continue
+            for form in cached_response_forms(row["prompt"], row["answer"])[0]:
+                echo = (not form.get("meaning") and form.get("clause_kind") == "fragment"
+                        and any(s["binding"] == "prompt" for s in form["slots"])
+                        and all(s["binding"] in {"prompt", "grammar"} for s in form["slots"]))
+                if not echo and (form.get("component") != "core" or form.get("meaning") in {
+                        None, "express_limit", "retort"}):
+                    continue
+                if echo:
+                    # The echoed word itself: the slot is filled from the line it is said to.
+                    tokens = exchange_analysis(row["prompt"])[0].tokens
+                    slots = []
+                    for slot in form["slots"]:
+                        if slot["binding"] == "prompt":
+                            heard = next((t for t in tokens if t.semantic_role
+                                          == slot.get("source_role", slot.get("role"))
+                                          and t.part_of_speech == slot["part"]), None)
+                            if heard is None:
+                                break
+                            slot = dict(slot, lemma=heard.lemma,
+                                        surface=heard.surface.casefold())
+                        slots.append(slot)
+                    else:
+                        shape = ("core", form["clause_kind"], tuple(
+                            (s["binding"], s["part"], s.get("source_role"), s.get("agreement_role"),
+                             tuple(sorted(s["features"].items()))) for s in slots))
+                        form = dict(form, slots=slots, construction_id=(
+                            "exchange-syntax:" + hashlib.sha256(json.dumps(
+                                shape, sort_keys=True).encode()).hexdigest()[:24]))
+                    if len(slots) != len(form["slots"]) or any(
+                            "lemma" not in s for s in form["slots"]):
+                        continue
+                meaning = form.get("meaning") or "mirror_line"
+                group = json.dumps([meaning, form["clause_kind"], form["slots"]], sort_keys=True)
+                groups.setdefault(group, []).append((row, form, meaning))
+        result = []
+        for group, witnesses in sorted(groups.items()):
+            people = {r.get("answer_actor_id") for r, _, _ in witnesses} - {None}
+            if len(people) < 2:
+                continue
+            _, form, meaning = witnesses[0]
+            sources = tuple(dict.fromkeys(s for r, _, _ in witnesses
+                                          for s in (r["prompt_event_id"], r["answer_event_id"])))
+            identifier = "exchange-rule:" + hashlib.sha256(
+                ("same_line:" + " ".join(key) + ":" + group).encode()).hexdigest()[:24]
+            result.append(ObservedDialogueForm(
+                tuple(form["slots"]), form["clause_kind"], reaction,
+                form.get("response_turn") or "fragment", sources, len(witnesses), 0.3,
+                reactive_act=reaction, meaning=meaning,
+                pattern_id=identifier.replace("exchange-rule:", "exchange-part:"),
+                construction_id=form.get("construction_id"),
+                construction_roles=tuple(f"act:{i}" for i in range(len(form["slots"]))),
+                rule_id=identifier, rule_weight=0.7,
+                activation=0.41 * len(people) / (len(people) + 1) * 1.5,
+                input_features=tuple(sorted(turn_features(prompt))),
+                target_features=(f"meaning:{meaning}", "clause:" + form["clause_kind"]),
+                activation_source_ids=sources, mixture=(("reaction", 1.0),),
+            ))
+        if result:
+            return tuple(result)
+    return ()
+
+
 def heard_question_forms(event, prompt, rows):
     """A witnessed noun echo can clarify a heard quality without asserting its sign."""
     from dataclasses import replace
@@ -4845,7 +4926,8 @@ class DialogueStructureLearning:
             and not c.action_complement_indices
             for c in structure.clauses)
         rows = await self._cached_rows("forms", event,
-            """SELECT x.*, p.content AS prompt, a.content AS answer, p.actor_id AS prompt_actor_id
+            """SELECT x.*, p.content AS prompt, a.content AS answer, p.actor_id AS prompt_actor_id,
+               a.actor_id AS answer_actor_id
                FROM language_observed_exchanges x
                JOIN language_discourse_turns p ON p.source_id = x.prompt_event_id
                JOIN language_discourse_turns a ON a.source_id = x.answer_event_id
@@ -4875,6 +4957,10 @@ class DialogueStructureLearning:
             specialized += evaluation_tone_forms(prompt, rows, reaction=reaction, recovery=True)
         if reaction == "evaluation":
             specialized += heard_question_forms(event, prompt, rows)
+        from debilgi.config import thought_same_line_enabled
+
+        if thought_same_line_enabled() and reaction == "fragment":
+            specialized += same_line_forms(prompt, rows, reaction)
         inhibiting = inhibiting_forms(specialized, question_admissible)
         late = question_admissible is not None  # the late-inhibition flag is on
         derived = False
@@ -5860,6 +5946,11 @@ def reverse_reaction_check(plan, parts, prompt: str, text: str,
         from debilgi.cognition.dialogue_tasks import contact_response_binding
 
         meanings = {target} if contact_response_binding(text) >= 0.8 else set()
+    if target == "mirror_line":
+        # (``DEBILGI_THOUGHT_SAME_LINE``) read back as an echo: the line's own words, said back
+        said, heard = set(_line_words(text)), set(_line_words(prompt))
+        echoed = {s["lemma"].casefold() for s in core.slots if s["binding"] == "prompt"}
+        meanings = {target} if echoed and echoed <= said and echoed <= heard else set()
     # A condition inquiry has the same interrogative grammar as its raw
     # reciprocal observation; event valence supplies its contextual function.
     compatible = {target}
