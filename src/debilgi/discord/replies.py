@@ -1790,8 +1790,16 @@ class SafeMentionReplyService:
                 proposals = (*proposals, *forms)
             if boredom is not None:
                 proposals = (*proposals, *self._tired_of_limit(boredom, proposal, context))
+        inquiry = ()
+        if roles:
+            from debilgi.language.generative_planner import self_inquiry
+
+            # (roles) the higher levels, combined by what each answer finds; a thought kept with
+            # the turn, apart from the questions that pace the reply
+            inquiry = self_inquiry(context, roles)
         deliberation = {
             "self_questions": questions,
+            **({"self_inquiry": inquiry} if inquiry else {}),
             "candidates": examined,
             "candidate_count": len(examined) or len(proposals),
             "rejected_plans": sum(not p["passed"] for p in examined),

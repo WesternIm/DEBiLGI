@@ -356,3 +356,32 @@ def test_asked_why_it_decided_the_agent_says_what_it_rests_on(monkeypatch):
     assert _judge("ты уверен?", supposed) == ["Я не уверен."]
     assert _judge("почему ты так решил?", judgment_grounds(
         "guess", (story[2].meaning_id,), 1, ("a~b",))) is None  # a guess rests on no told word
+
+
+def _inquire(line, records=()):
+    from types import SimpleNamespace
+
+    from debilgi.language.dialogue_learning import role_answers
+    from debilgi.language.generative_planner import self_inquiry
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    structure = analyze_structured_utterance(line)
+    context = SimpleNamespace(prompt=line, written_prompt=line, structure=structure,
+                              meaning_records=records, source_event_id="now")
+    return [(s["level"], s["answer"]) for s in self_inquiry(
+        context, role_answers(exchange_analysis(line)[0]))]
+
+
+def test_each_answer_decides_the_agent_s_next_question(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")  # the thought reader of a line
+    found = _inquire("я опять не высыпаюсь", _coffee_story())
+    assert [level for level, _ in found] == ["cause", "what_if", "metacognition"]
+    assert found[0][1] == "не мочь" and found[1][1] == ["высыпаться", "нравиться"]
+    assert found[2][1]["missing"] == ["cause_of:пить", "untold_causes"]
+    # no cause told, but it is a cause itself: what follows is known, its own cause is not
+    assert [level for level, _ in _inquire("я пью кофе", _coffee_story())] == [
+        "cause", "consequence", "metacognition"]
+    assert _inquire("я устал") == [("cause", None), ("metacognition", "cause_of:устать")]
+    assert _inquire("я не сплю, потому что болит голова") == [
+        ("cause", ("потому что болит голова",))]  # the line tells its own cause

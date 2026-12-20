@@ -977,6 +977,78 @@ def response_self_questions(context, forms=(), proposals=(), roles=()):
     return tuple(values)
 
 
+def self_inquiry(context, roles=()) -> tuple[dict, ...]:
+    """(``DEBILGI_THOUGHT_ROLES``) The agent's questions to itself, combined by what it finds:
+    each answer decides the next question, and the walk stops when a question adds nothing new.
+
+    It starts from what the person says of themselves now. «Почему?» is asked of it; the line
+    itself, or the person's own records, may answer. A told cause opens «а если бы не …?»
+    (what would turn without it); no cause opens «чего мне не хватает?», and what is missing
+    is something only the person can tell. Every conclusion is then looked at for what it rests
+    on («хватает ли сведений?»). Nothing here is said: it is what the agent thinks, kept with the
+    turn beside the other self-questions."""
+    from debilgi.language.semantic_graph import read_thoughts
+
+    said = [t for t in read_thoughts(context.written_prompt or context.prompt, perspective="user")
+            if t.clause_kind == "statement" and any(
+                d.role in {"subject", "indirect_object"} and d.argument.head.lemma == "ты"
+                and not d.argument.modifiers for d in t.dependencies)]
+    if not said:
+        return ()
+    meanings = tuple(context.meaning_records)
+    # «я опять не высыпаюсь» is the same state as «я не высыпаюсь»: a word that only says how
+    # or how often does not make it another one
+    thought = replace(said[0], dependencies=tuple(
+        d for d in said[0].dependencies if d.argument.head.part_of_speech != "adverb"))
+    steps, asked = [], set()
+
+    def name(t):
+        return ("не " if t.negated else "") + t.predicate.lemma
+
+    def ask(level, question, answer, sources=(), opened_by=None):
+        key = (level, question)
+        if key in asked:
+            return False  # the same question again tells nothing new
+        asked.add(key)
+        steps.append({"slot": "inquiry", "level": level, "asked_as": question,
+                      "answer": answer, "source_ids": tuple(sources),
+                      "opened_by": opened_by, "asked_of": "self"})
+        return True
+
+    line_cause = next((words for role, words in roles if role == "cause_clause"), None)
+    story = _cause_story(meanings, thought)
+    before = story["story"][story["asked_at"] - 1] if story["asked_at"] else None
+    if line_cause:
+        ask("cause", f"почему {name(thought)}?", line_cause, (context.source_event_id,))
+        return tuple(steps)  # the line tells its own cause; the agent takes it as said
+    if before is None:
+        ask("cause", f"почему {name(thought)}?", None)
+        after = story["story"][story["asked_at"] + 1:]
+        if after:
+            # no cause of it is told, but it is itself a cause: what follows from it is known
+            ask("consequence", "к чему это ведёт?", [name(t) for t in after],
+                story["records"], opened_by=0)
+        ask("metacognition", "чего мне не хватает?", f"cause_of:{name(thought)}",
+            opened_by=len(steps) - 1)
+        steps[-1]["only_the_person_knows"] = True
+        return tuple(steps)
+    ask("cause", f"почему {name(thought)}?", name(before), story["records"][:1])
+    turned, kept = _what_if(meanings, replace(before, negated=not before.negated))
+    ask("what_if", f"а если бы {name(replace(before, negated=not before.negated))}?",
+        [name(t) for t, _ in turned] or (f"kept_by:{kept[1].premises[0].predicate.lemma}"
+                                         if kept else None),
+        [m for _, m in turned] or ((kept[1].meaning_id,) if kept else ()), opened_by=0)
+    missing = []
+    if story["beginning"] == "no_record" and story["story"]:
+        missing.append("cause_of:" + name(story["story"][0]))
+    if turned and kept is None:
+        missing.append("untold_causes")
+    ask("metacognition", "хватает ли сведений?",
+        judgment_grounds("told", story["records"], len(story["records"]), missing),
+        story["records"], opened_by=len(steps) - 1)
+    return tuple(steps)
+
+
 def response_act_plan(context, decision, forms=()):
     """A social act or concrete reference question has a plan before its form."""
     from debilgi.language.communication import ClarificationNeed
