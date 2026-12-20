@@ -52,7 +52,7 @@ async def places(tmp_path, lines):
     memory = PropositionMemory(database)
     repository = EventRepository(database)
     for index, (actor, text) in enumerate(lines):
-        item = turn(f"e{index}", actor, text, 60 - index * 10)
+        item = turn(f"e{index}", actor, text, (len(lines) - index) * 10)
         await repository.append(item)
         await memory.observe(item)
     rows = await database.fetchall(
@@ -112,3 +112,18 @@ async def test_a_walk_in_the_earlier_place_goes_back_on_nothing(tmp_path, monkey
     lines = [(3, "Я живу в Казани"), (3, "Нет, я живу в Уфе"), (3, "я в Казани гулял вчера")]
     # Уфа still holds (the correction itself is kept in meaning_supersedes, not here)
     assert (3, "уфа") in await places(tmp_path, lines)
+
+
+async def test_a_verb_two_people_went_back_with_takes_back_alone(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    lines = [(3, "Я живу в Казани"), (3, "Нет, я живу в Уфе"), (3, "да прикалываюсь, казань)"),
+             (4, "Я живу в Омске"), (4, "Нет, я живу в Томске"), (4, "прикалываюсь, омск)"),
+             (5, "Я живу в Сочи"), (5, "Я живу в Перми"), (5, "Да прикалываюсь")]
+    assert await places(tmp_path, lines) == [(3, "казань"), (4, "омск"), (5, "сочи")]
+
+
+async def test_one_person_s_verb_is_not_learned(tmp_path, monkeypatch):
+    _flags(monkeypatch)
+    lines = [(3, "Я живу в Казани"), (3, "Нет, я живу в Уфе"), (3, "да прикалываюсь, казань)"),
+             (5, "Я живу в Сочи"), (5, "Я живу в Перми"), (5, "Да прикалываюсь")]
+    assert (5, "пермь") in await places(tmp_path, lines)

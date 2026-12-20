@@ -1469,7 +1469,7 @@ class PropositionMemory:
                     ),
                 )
                 await self._link_updates(connection, event, subject_ref, thought.predicate.lemma)
-            if _takes_back(event):
+            if _takes_back(event) or await self._takes_back_as_people(connection, event):
                 await self._take_back_last(connection, event)
             else:
                 await self._return_to_earlier(connection, event)
@@ -1506,6 +1506,58 @@ class PropositionMemory:
                AND (valid_to IS NULL OR valid_to > ?)""",
             (now, before["event_id"], event.actor_id, now),
         )
+
+    async def _takes_back_as_people(self, connection, event: Event) -> bool:
+        """(``DEBILGI_THOUGHT_DISPUTE``) «прикалываюсь» said alone takes back the line before, once
+        two people of this server were seen to go back on a change with that verb («да
+        прикалываюсь, казань)», see ``_return_to_earlier``). Read from their records, not from
+        any list; one person is one voice."""
+        from debilgi.config import thought_dispute_enabled
+
+        if not thought_dispute_enabled() or event.guild_id is None:
+            return False
+        verbs = await self._going_back_verbs(connection, event)
+        if not any(t.lemma in verbs for t in event.meaning.tokens if t.part_of_speech == "verb"):
+            return False  # read the line again only when such a verb is in it
+        own = [t for t in read_thoughts(_written(event) or event.meaning, perspective="user")
+               if t.clause_kind == "statement" and not t.negated and _of_speaker(t)
+               and not any(d.role in {"direct_object", "action_complement"} or (
+                   d.argument.preposition is not None and d.role != "subject")
+                   for d in t.dependencies)]
+        return any(t.predicate.lemma in verbs for t in own)
+
+    async def _going_back_verbs(self, connection, event: Event) -> frozenset[str]:
+        """The verbs people of this server wrapped a word given back in: a line by the person
+        right after their line that changed a place they told of themselves, naming the word it
+        had before as that verb's bare object. A verb counts once two people did so."""
+        cursor = await connection.execute(
+            """SELECT speaker_id, predicate, thought_json, source_event_id, source_time
+               FROM meaning_claims WHERE guild_id = ? AND source_kind = 'self_report'
+               AND polarity = 1 AND source_time < ?
+               ORDER BY speaker_id, source_time, source_event_id LIMIT 4096""",
+            (event.guild_id, event.utc_timestamp.isoformat()))
+        rows = [(r["speaker_id"], r["predicate"], thought_from_data(json.loads(r["thought_json"])),
+                 r["source_event_id"]) for r in await cursor.fetchall()]
+        people: dict[str, set] = {}
+        for i, (speaker, verb, thought, source) in enumerate(rows):
+            given = {d.argument.head.lemma for d in thought.dependencies
+                     if d.role == "direct_object" and d.argument.preposition is None}
+            if not given:
+                continue
+            before = [r for r in rows[:i] if r[0] == speaker and r[3] != source]
+            if not before:
+                continue
+            last_source = before[-1][3]
+            for _, place, last, _ in (r for r in before if r[3] == last_source):
+                for d in last.dependencies:
+                    if d.role == "subject" or place == verb:
+                        continue
+                    earlier = [e.argument.head.lemma for _, p2, t2, s2 in before
+                               if s2 != last_source and p2 == place
+                               for e in t2.dependencies if e.role == d.role]
+                    if earlier and earlier[-1] != d.argument.head.lemma and earlier[-1] in given:
+                        people.setdefault(verb, set()).add(speaker)
+        return frozenset(v for v, who in people.items() if len(who) >= 2)
 
     async def _return_to_earlier(self, connection, event: Event) -> None:
         """(``DEBILGI_THOUGHT_DISPUTE``) «да прикалываюсь, казань)» after «я из Казани», «не, я с
