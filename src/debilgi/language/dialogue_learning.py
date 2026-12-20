@@ -843,7 +843,8 @@ class AskedWords:
     # the question words people answered with a cause («почему?» — «потому что …»)
     why: tuple[str, ...] = ()
     # the verbs of what people said of themselves that others here asked the cause of
-    # («я заболел» — «почему?»): what invites the question, by at least two who asked it
+    # («я заболел» — «почему?») markedly more often than of what they say of themselves at all:
+    # what invites the question, by at least two who asked it
     why_of: tuple[str, ...] = ()
 
     def question(self, structure, token) -> str | None:
@@ -917,22 +918,37 @@ class AskedWords:
         causes = {lemma for lemma, role in markers.items() if role.startswith("cause")}
         why = tuple(sorted(word for word, pairs in opened_by.items()
                            if len({who for lemma, who in pairs if lemma in causes}) >= 3))
-        invited: dict[str, set] = {}
-        for prompt, answer, who in exchanges if why else ():
-            said = exchange_analysis(prompt)[0]
-            reply = exchange_analysis(answer)[0]
+        def own_verb(text):  # the verb of a single statement a speaker makes of themselves
+            said = exchange_analysis(text)[0]
             if (len(said.clauses) != 1 or said.clauses[0].clause_kind == "question"
-                    or said.clauses[0].predicate_index is None
-                    or not any(c.clause_kind == "question" for c in reply.clauses)
-                    or not any(t.surface.casefold() in why for t in reply.tokens)):
-                continue
+                    or said.clauses[0].predicate_index is None):
+                return None
             clause = said.clauses[0]
             verb = said.tokens[clause.predicate_index]
-            if verb.part_of_speech == "verb" and dict(
-                    verb.grammatical_features).get("person") in {"first", None} and any(
-                    said.tokens[i].lemma == "я" for i in clause.subject_indices):
-                invited.setdefault(verb.lemma, set()).add(who)
-        why_of = tuple(sorted(v for v, people in invited.items() if len(people) >= 2))
+            return verb.lemma if verb.part_of_speech == "verb" and any(
+                said.tokens[i].lemma == "я" for i in clause.subject_indices) else None
+
+        invited: dict[str, set] = {}
+        for prompt, answer, who in exchanges if why else ():
+            reply = exchange_analysis(answer)[0]
+            if (not any(c.clause_kind == "question" for c in reply.clauses)
+                    or not any(t.surface.casefold() in why for t in reply.tokens)):
+                continue
+            verb = own_verb(prompt)
+            if verb is not None:
+                invited.setdefault(verb, set()).add(who)
+        said_by: dict[str, set] = {}
+        for text, who in lines if invited else ():
+            verb = own_verb(text)
+            if verb is not None:
+                said_by.setdefault(verb, set()).add(who)
+        asked_total = sum(len(v) for v in invited.values())
+        said_total = sum(max(len(said_by.get(v, ())), len(p)) for v, p in invited.items()) or 1
+        # a verb invites «почему?» when people were asked it of that verb half again as often as
+        # of their own words in general here; how often a word is said is no reason by itself
+        why_of = tuple(sorted(
+            v for v, people in invited.items() if len(people) >= 2 and len(people) >= 1.5 * (
+                asked_total / said_total) * max(len(said_by.get(v, ())), len(people))))
         return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())), why, why_of)
 
 

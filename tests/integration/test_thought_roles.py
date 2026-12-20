@@ -393,9 +393,13 @@ def test_what_people_asked_the_cause_of_is_learned():
     lines = [(f"я {v}, потому что так вышло", who) for v, who in
              (("ушёл", "a"), ("пришёл", "b"), ("уснул", "c"))]
     answers = [("почему ты ушёл?", "потому что устал", who) for who in "abc"]
+    lines += [("я живу в Москве", who) for who in "defgh"]  # said often, asked of once
     asked = AskedWords.heard((*exchanges, *answers), lines)
     assert "почему" in asked.why
     assert asked.why_of == ("заболеть",)  # one person asking is not yet enough
+    lines += [("я заболел", who) for who in "defghijklmnopq"]
+    # said by many and asked of by two: no more than people are asked of anything they say
+    assert AskedWords.heard((*exchanges, *answers), lines).why_of == ()
 
 
 def test_what_the_agent_found_it_may_say(monkeypatch):
