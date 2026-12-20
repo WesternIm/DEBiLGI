@@ -378,7 +378,10 @@ async def guess_answers(database, guild_id: int) -> list[tuple[str, str]]:
             (guild_id, row["channel_id"], row["user_id"], row["sent_at"],
              (datetime.fromisoformat(row["sent_at"]) + timedelta(minutes=10)).isoformat()))
         first = re.findall(r"\w+", (later["content"] or "").casefold()) if later else []
-        if first and polarity_of(first[0]) is True:
+        # «Да нет, кит не рыба» opens with «да» and says no: a yes counts only when nothing else
+        # in the reply says no
+        if first and polarity_of(first[0]) is True and not any(
+                w == "не" or polarity_of(w) is False for w in first[1:]):
             found.add((row["user_id"], word, kind))
     return [(word, kind) for _, word, kind in sorted(found)]
 
