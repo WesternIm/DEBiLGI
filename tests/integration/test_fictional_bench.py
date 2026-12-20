@@ -27,12 +27,35 @@ def test_a_group_and_its_named_kind_are_found_in_any_words(bench):
 
 
 def test_the_same_on_concept_numbers(bench):
-    kind, alike = bench.without_words(bench.WORLD)
-    assert kind == "зверь" and alike == ("моф", "феп", "хлуп")
+    kind, alike, carried = bench.without_words(bench.WORLD)
+    assert kind == "зверь" and alike == ("моф", "феп", "хлуп") and carried
 
 
-def test_what_it_cannot_do_yet(bench):
-    # a group nobody named, and what the group does carried over to a new one: not yet
+def test_what_the_like_ones_do_is_carried_over_as_a_guess(bench):
+    from debilgi.language.semantic_graph import moves_on_records, read_thoughts
+
     found = bench.checks(bench.WORLD)
-    assert not found["безымянное понятие"] and not found["свойство"]
+    assert found["свойство"] and found["объяснение"] and found["исключение"]
     assert not bench.plain_memory(bench.WORLD)["свойство"]
+    facts = bench._read(bench.WORLD["lines"])
+    kind, guess = moves_on_records(read_thoughts("кепы синеют?", perspective="other")[0],
+                                   facts)[0]
+    assert kind == "guess" and guess.confidence <= 0.5
+    assert {e for e in guess.evidence if e.startswith("carried_from:")} == {
+        "carried_from:моф", "carried_from:феп", "carried_from:хлуп"}
+    # what none of the like ones does is not carried, and what is told of the thing comes first
+    assert moves_on_records(read_thoughts("кепы краснеют?", perspective="other")[0],
+                            facts)[0][0] == "unknown"
+    told = bench._read((*bench.WORLD["lines"], "кепы не синеют"))
+    kind, answer = moves_on_records(read_thoughts("кепы синеют?", perspective="other")[0],
+                                    told)[0]
+    assert kind == "answer" and answer.negated
+
+
+def test_an_unnamed_group_is_not_held_yet(bench):
+    assert not bench.checks(bench.WORLD)["безымянное понятие"]
+
+
+def test_off_nothing_is_carried(bench, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_IMAGE", "0")
+    assert not bench.checks(bench.WORLD)["свойство"]
