@@ -842,6 +842,9 @@ class AskedWords:
     markers: tuple[tuple[str, str], ...] = ()
     # the question words people answered with a cause («почему?» — «потому что …»)
     why: tuple[str, ...] = ()
+    # the verbs of what people said of themselves that others here asked the cause of
+    # («я заболел» — «почему?»): what invites the question, by at least two who asked it
+    why_of: tuple[str, ...] = ()
 
     def question(self, structure, token) -> str | None:
         key = _asked_key(structure, token)
@@ -914,7 +917,23 @@ class AskedWords:
         causes = {lemma for lemma, role in markers.items() if role.startswith("cause")}
         why = tuple(sorted(word for word, pairs in opened_by.items()
                            if len({who for lemma, who in pairs if lemma in causes}) >= 3))
-        return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())), why)
+        invited: dict[str, set] = {}
+        for prompt, answer, who in exchanges if why else ():
+            said = exchange_analysis(prompt)[0]
+            reply = exchange_analysis(answer)[0]
+            if (len(said.clauses) != 1 or said.clauses[0].clause_kind == "question"
+                    or said.clauses[0].predicate_index is None
+                    or not any(c.clause_kind == "question" for c in reply.clauses)
+                    or not any(t.surface.casefold() in why for t in reply.tokens)):
+                continue
+            clause = said.clauses[0]
+            verb = said.tokens[clause.predicate_index]
+            if verb.part_of_speech == "verb" and dict(
+                    verb.grammatical_features).get("person") in {"first", None} and any(
+                    said.tokens[i].lemma == "я" for i in clause.subject_indices):
+                invited.setdefault(verb.lemma, set()).add(who)
+        why_of = tuple(sorted(v for v, people in invited.items() if len(people) >= 2))
+        return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())), why, why_of)
 
 
 def unfinished_part(structure, asked: AskedWords | None):

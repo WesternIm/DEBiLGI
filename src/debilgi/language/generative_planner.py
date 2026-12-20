@@ -1001,6 +1001,7 @@ def self_inquiry(context, roles=()) -> tuple[dict, ...]:
     thought = replace(said[0], dependencies=tuple(
         d for d in said[0].dependencies if d.argument.head.part_of_speech != "adverb"))
     steps, asked = [], set()
+    steps_of: dict = {}
 
     def name(t):
         return ("не " if t.negated else "") + t.predicate.lemma
@@ -1031,8 +1032,10 @@ def self_inquiry(context, roles=()) -> tuple[dict, ...]:
         ask("metacognition", "чего мне не хватает?", f"cause_of:{name(thought)}",
             opened_by=len(steps) - 1)
         steps[-1]["only_the_person_knows"] = True
-        return tuple(steps)
+        steps_of[id(steps)] = (thought, None, None)
+        return _with_thought(steps, steps_of)
     ask("cause", f"почему {name(thought)}?", name(before), story["records"][:1])
+    steps_of[id(steps)] = (thought, before, story["records"][0])
     turned, kept = _what_if(meanings, replace(before, negated=not before.negated))
     ask("what_if", f"а если бы {name(replace(before, negated=not before.negated))}?",
         [name(t) for t, _ in turned] or (f"kept_by:{kept[1].premises[0].predicate.lemma}"
@@ -1046,7 +1049,66 @@ def self_inquiry(context, roles=()) -> tuple[dict, ...]:
     ask("metacognition", "хватает ли сведений?",
         judgment_grounds("told", story["records"], len(story["records"]), missing),
         story["records"], opened_by=len(steps) - 1)
-    return tuple(steps)
+    return _with_thought(steps, steps_of)
+
+
+class Inquiry(tuple):
+    """The agent's steps of self-questioning, with the person's thought they were asked of and
+    the cause their own records told (if any): what a reply can be made of."""
+
+    thought = None
+    cause = None
+    record = None
+
+
+def _with_thought(steps, steps_of):
+    result = Inquiry(steps)
+    result.thought, result.cause, result.record = steps_of.get(id(steps), (None, None, None))
+    return result
+
+
+def inquiry_plans(context, inquiry, asked=None) -> tuple:
+    """(``DEBILGI_THOUGHT_ROLES``) What the agent's own questions found, as things it may say.
+
+    Where its records hold the person's cause of what they say now, it checks that cause with
+    them, as a question («ты не высыпаешься, потому что ты не можешь уснуть?»): they told it
+    of an earlier time, and now may differ. Where only the person knows the cause, it asks
+    them («почему ты устал?»), but only of what people here were asked the cause of when they
+    said it of themselves (``AskedWords.why_of``): «почему ты живёшь в Москве?» is a question
+    nobody here asks.
+    Either competes with the learned reactions; the choice is the arbiter's, as for every
+    reply."""
+    from debilgi.language.communication import ClarificationNeed
+
+    thought = getattr(inquiry, "thought", None)
+    if thought is None:
+        return ()
+    goal = reader_goal(context.structure)
+    source = context.source_event_id or "current_turn"
+    said = _said_back(replace(thought, evidence=(source,)))
+    if inquiry.cause is not None:
+        confidence = 0.8  # the person's own word, of another time
+        gain = -sum(p * log2(p) for p in (confidence, 1 - confidence))
+        plan = MessagePlan(goal, replace(said, clause_kind="statement", confidence=confidence),
+                           reason=_said_back(inquiry.cause),
+                           clarification=ClarificationNeed(
+                               "cause", (inquiry.cause.predicate.lemma,
+                                         thought.predicate.lemma), gain),
+                           deliberation={"self_inquiry": list(inquiry)})
+        return (DerivedPlan(plan, "check_told_cause", (SemanticEvidence(
+            inquiry.record, "learned_cause", context.prompt, said),), "почему"),)
+    if any(step.get("only_the_person_knows") for step in inquiry) and asked is not None and (
+            thought.predicate.lemma in asked.why_of):
+        why = SemanticDependency("cause", ConceptArgument(ConceptLexeme(
+            "почему", "почему", "adverb")))
+        question = replace(said, clause_kind="question", focus_role="cause",
+                           dependencies=(*said.dependencies, why), confidence=0.7)
+        plan = MessagePlan(goal, question, speech_act="question",
+                           mixture=(("curiosity", 1.0),),
+                           deliberation={"self_inquiry": list(inquiry)})
+        return (DerivedPlan(plan, "curiosity", (SemanticEvidence(
+            source, "self_inquiry", context.prompt, thought),), "почему"),)
+    return ()
 
 
 def response_act_plan(context, decision, forms=()):

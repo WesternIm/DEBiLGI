@@ -1636,7 +1636,7 @@ class SafeMentionReplyService:
         )
         checked_surfaces, plan_decisions = ({}, {})
         deliberation_started = perf_counter()
-        roles = ()
+        roles, asked = (), None
         if self._semantic_assimilation is not None:
             asked = await self._semantic_assimilation.dialogue_learning.asked_words(event)
             if asked is not None:
@@ -1648,6 +1648,14 @@ class SafeMentionReplyService:
             if self._response_deliberation_enabled
             else ()
         )
+        inquiry = ()
+        if roles:
+            from debilgi.language.generative_planner import inquiry_plans, self_inquiry
+
+            # (roles) the higher levels, combined by what each answer finds; a thought kept with
+            # the turn, apart from the questions that pace the reply. What it found the agent may
+            # say: the cause it holds, checked with the person, or the question only they answer
+            inquiry = self_inquiry(context, roles)
         examined = []
         if mode_decision.mode == "free_form":
             plans = []
@@ -1736,6 +1744,17 @@ class SafeMentionReplyService:
                         if surfaces:
                             proposals = (*proposals, extra)
                             checked_surfaces[extra.plan.key] = surfaces
+        if inquiry and mode_decision.mode in {"free_form", "silence_or_unknown"}:
+            # (roles) what the agent's own questions found stands beside the other replies
+            for found in inquiry_plans(context, inquiry, asked):
+                surfaces = composer.compose(
+                    found.plan, (*found.patterns, *context.dependency_patterns))
+                examined.append({"plan_key": found.plan.key, "meaning": found.operation,
+                                 "activation": found.plan.claim.confidence,
+                                 "passed": bool(surfaces)})
+                if surfaces and found.plan.key not in {p.plan.key for p in proposals}:
+                    proposals = (*proposals, found)
+                    checked_surfaces[found.plan.key] = surfaces
         recent_reply_texts = tuple((t for t, _, _ in recent_surfaces))
         if not recent_reply_texts:
             recent_reply_texts = await self._recent_self_replies(event)
@@ -1790,13 +1809,6 @@ class SafeMentionReplyService:
                 proposals = (*proposals, *forms)
             if boredom is not None:
                 proposals = (*proposals, *self._tired_of_limit(boredom, proposal, context))
-        inquiry = ()
-        if roles:
-            from debilgi.language.generative_planner import self_inquiry
-
-            # (roles) the higher levels, combined by what each answer finds; a thought kept with
-            # the turn, apart from the questions that pace the reply
-            inquiry = self_inquiry(context, roles)
         deliberation = {
             "self_questions": questions,
             **({"self_inquiry": inquiry} if inquiry else {}),
@@ -2103,7 +2115,8 @@ class SafeMentionReplyService:
                                 or proposal.operation in {"ask_unbound_variable", "repair"}
                                 # (roles) the kindred cause is asked, with its real gain
                                 or (thought_roles_enabled()
-                                    and proposal.operation == "guess_kin_cause"),
+                                    and proposal.operation in {"guess_kin_cause",
+                                                               "check_told_cause"}),
                                 "response_move": proposal_decision.act,
                                 "epistemic_query": proposal.plan.knowledge_limit,
                                 "unresolved_requirement": "explain_reason"

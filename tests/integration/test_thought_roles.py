@@ -385,3 +385,41 @@ def test_each_answer_decides_the_agent_s_next_question(monkeypatch):
     assert _inquire("я устал") == [("cause", None), ("metacognition", "cause_of:устать")]
     assert _inquire("я не сплю, потому что болит голова") == [
         ("cause", ("потому что болит голова",))]  # the line tells its own cause
+
+
+def test_what_people_asked_the_cause_of_is_learned():
+    exchanges = [("я заболел", "а почему?", "a"), ("я заболел", "почему?", "b"),
+                 ("я живу в Москве", "почему?", "a")]
+    lines = [(f"я {v}, потому что так вышло", who) for v, who in
+             (("ушёл", "a"), ("пришёл", "b"), ("уснул", "c"))]
+    answers = [("почему ты ушёл?", "потому что устал", who) for who in "abc"]
+    asked = AskedWords.heard((*exchanges, *answers), lines)
+    assert "почему" in asked.why
+    assert asked.why_of == ("заболеть",)  # one person asking is not yet enough
+
+
+def test_what_the_agent_found_it_may_say(monkeypatch):
+    from types import SimpleNamespace
+
+    from debilgi.language.communication import ResponseComposer
+    from debilgi.language.dialogue_learning import role_answers
+    from debilgi.language.generative_planner import inquiry_plans, self_inquiry
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+
+    def say(line, records=(), asked=None):
+        structure = analyze_structured_utterance(line)
+        context = SimpleNamespace(prompt=line, written_prompt=line, structure=structure,
+                                  meaning_records=records, source_event_id="now")
+        found = self_inquiry(context, role_answers(exchange_analysis(line)[0]))
+        return [(p.operation, [s.text for s in ResponseComposer(structure).compose(p.plan, ())])
+                for p in inquiry_plans(context, found, asked)]
+
+    assert say("я опять не высыпаюсь", _coffee_story()) == [("check_told_cause", [
+        "Ты не высыпаешься, потому что ты не можешь уснуть?"])]
+    invited = AskedWords(why=("почему",), why_of=("устать",))
+    assert say("я устал", asked=invited) == [("curiosity", ["Почему ты устал?"])]
+    assert say("я устал", asked=AskedWords()) == []  # nobody here asks that
+    assert say("я живу в Москве", asked=invited) == []

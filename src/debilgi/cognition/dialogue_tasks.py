@@ -575,6 +575,12 @@ def evaluate_task_progress(
         # высыпаешься, потому что ты не можешь уснуть?»: the person's own cause of a state of the
         # same root, offered for them to confirm; it answers the why as far as memory allows
         return TaskProgress(0.55, ("asks_whether_a_kindred_cause_holds",))
+    if (metadata.get("reader_checked")
+            and "check_told_cause" in {metadata.get("derivation"),
+                                       metadata.get("semantic_operation")}):
+        # (``DEBILGI_THOUGHT_ROLES``) «я опять не высыпаюсь» met with «ты не высыпаешься, потому
+        # что ты не можешь уснуть?»: what the person says now, tied to the cause they told before
+        return TaskProgress(0.55, ("ties_the_word_to_its_told_cause",))
     words = _normalized_words(text)
     lemmas = set(content_lemmas(text))
     objective = task.objective
