@@ -2299,7 +2299,10 @@ def judgment_grounds(kind: str, records, steps: int, missing=()) -> dict:
     only when it rests on told records and is not itself a guess."""
     records = [r for r in dict.fromkeys(records) if r]
     return {"kind": kind, "records": records, "steps": steps,
-            "enough": kind != "guess" and bool(records), "missing": list(missing)}
+            # a supposition that lacks what the person never told is not enough to say as known;
+            # what a told answer lacks is only how far back the story goes
+            "enough": kind != "guess" and bool(records) and not (kind == "supposed" and missing),
+            "missing": list(missing)}
 
 
 def _of_hearer(thought: ClauseThought) -> bool:
@@ -2374,6 +2377,10 @@ def _what_if(meanings, assumption: ClauseThought):
               and r.premises[0].negated != assumption.negated]
     if not denied:
         return (), None
+    # the person's own «нет» to this very supposition: without the cause the effect still holds
+    refuted = [r for r in meanings if r.kind == "refuted" and len(r.premises) == 1
+               and r.conclusions and _same_state(r.premises[0], assumption)
+               and r.premises[0].negated == assumption.negated]
     kept = None
     gone, turned, used = [denied[0].premises[0]], [], []
     frontier = [denied[0]]
@@ -2381,6 +2388,11 @@ def _what_if(meanings, assumption: ClauseThought):
         record = frontier.pop(0)
         effect = record.conclusions[0]
         if any(_same_state(t, effect) for t in turned):
+            continue
+        said_no = next((r for r in refuted if _same_state(r.conclusions[0], effect)), None)
+        if said_no is not None:
+            if kept is None:
+                kept = (effect, said_no)
             continue
         others = [r for r in causes if r is not record
                   and _same_state(r.conclusions[0], effect)
@@ -2415,50 +2427,114 @@ def _supposed(thought: ClauseThought, like: ClauseThought) -> ClauseThought:
                                               features=tuple(sorted(features.items()))))
 
 
-def _plan_what_if(goal, query, meanings):
-    """The answer to «если бы …, …?» on the person's own story of causes, or nothing."""
+def _told_supposition(query, meanings):
+    """(the person's own word on the very supposition) A cause they told whose condition is the
+    supposed one itself («без кофе я высыпаюсь», or their yes to the agent's check): what it
+    brings, and the record. Nothing when they never said it."""
     assumption = query.assumption
+    for record in meanings:
+        if (record.kind != "cause" or len(record.premises) != 1 or not record.conclusions
+                or not _same_state(record.premises[0], assumption)
+                or record.premises[0].negated != assumption.negated):
+            continue
+        effect = record.conclusions[0]
+        if query.proposition is not None:
+            if not _same_state(effect, query.proposition):
+                continue
+            effect = replace(query.proposition, negated=effect.negated, clause_kind="statement")
+        return effect, record
+    return None
+
+
+def _plan_what_if(goal, query, meanings, hedges=()):
+    """The answer to «если бы …, …?» on the person's own story of causes, or nothing.
+
+    A cause the person told («не могу уснуть, потому что пью кофе») says that it brought the
+    effect, not that without it the effect would go: causes they never told may hold it too, and
+    it may only have made it likelier. So what the imagined world turns is a supposition, never
+    said as known: it is said with the word people here use for one when there is such a word,
+    and asked back otherwise, and the person's own answer settles it for them (their yes is their
+    word on the supposition, their no keeps the effect). Only their word on the very supposition
+    («без кофе я высыпаюсь») is said as known."""
+    from debilgi.language.communication import ClarificationNeed
+    from debilgi.language.semantic_graph import hedged
+
+    assumption = query.assumption
+    told = _told_supposition(query, meanings)
+    if told is not None:
+        effect, record = told
+        claim = _said_back(replace(_supposed(effect, assumption), confidence=0.86,
+                                   evidence=(record.source_event_id,)))
+        plan = MessagePlan(goal, claim, condition=_said_back(assumption), deliberation={
+            "what_if": {"supposed": ("не " if assumption.negated else "")
+                        + assumption.predicate.lemma, "told": True},
+            "grounds": judgment_grounds("told", (record.meaning_id,), 1)})
+        return DerivedPlan(plan, "infer_what_if", (SemanticEvidence(
+            record.meaning_id, "learned_cause", record.text,
+            replace(record.conclusions[0], evidence=(record.source_event_id,))),), "polarity")
     turned, kept = _what_if(meanings, assumption)
     if not turned and kept is not None:
         # the supposed world keeps the effect: another cause the person told holds it
-        # («если бы не кофе…» — «…ты не мог бы уснуть, потому что у тебя болит спина»)
+        # («если бы не кофе…» — «…ты не мог бы уснуть, потому что у тебя болит спина»), or the
+        # person said no to this very supposition before
         effect, other = kept
-        claim = _said_back(replace(_supposed(effect, assumption), confidence=0.7,
+        said_no = other.kind == "refuted"
+        claim = _said_back(replace(_supposed(effect, assumption),
+                                   confidence=0.86 if said_no else 0.7,
                                    evidence=(other.source_event_id,)))
         plan = MessagePlan(goal, claim, condition=_said_back(assumption),
-                           reason=_said_back(other.premises[0]),
+                           reason=None if said_no else _said_back(other.premises[0]),
                            deliberation={"what_if": {
                                "supposed": ("не " if assumption.negated else "")
                                + assumption.predicate.lemma,
-                               "kept_by": other.premises[0].predicate.lemma},
-                               "grounds": judgment_grounds("supposed", (other.meaning_id,), 1)})
+                               "kept_by": "their_no" if said_no
+                               else other.premises[0].predicate.lemma},
+                               "grounds": judgment_grounds("told" if said_no else "supposed",
+                                                           (other.meaning_id,), 1)})
         return DerivedPlan(plan, "infer_what_if", (SemanticEvidence(
             other.meaning_id, "learned_cause", other.text,
             replace(other.conclusions[0], evidence=(other.source_event_id,))),), "polarity")
     if not turned:
         return None
     if query.proposition is not None:
-        found = next(((t, m) for t, m in turned if _same_state(t, query.proposition)), None)
-        if found is None:
+        at = next((i for i, (t, _) in enumerate(turned) if _same_state(t, query.proposition)),
+                  None)
+        if at is None:
             return None  # the story does not reach what is asked
-        thought, _ = found
-        claim = replace(query.proposition, negated=thought.negated, clause_kind="statement")
+        effect = replace(query.proposition, negated=turned[at][0].negated,
+                         clause_kind="statement")
     else:
-        claim = _supposed(turned[0][0], assumption)
-    claim = _said_back(replace(claim, confidence=0.7, evidence=tuple(m for _, m in turned)))
-    assumption = _said_back(assumption)
+        at, effect = 0, turned[0][0]
+    steps = at + 1
+    # each step down the story is one more cause that may not be the only one
+    confidence = round(0.5 ** steps, 3)
+    claim = _said_back(replace(_supposed(effect, assumption), confidence=confidence,
+                               evidence=(*(m for _, m in turned[:steps]), "guess")))
+    claim = hedged(claim, tuple(hedges))
+    if not any(e.startswith("hedge:") for e in claim.evidence):
+        # no word here for a supposition: it is asked back, not said
+        claim = replace(claim, clause_kind="question",
+                        evidence=tuple(e for e in claim.evidence if e != "guess"))
+    said_assumption = _said_back(assumption)
     records = {r.meaning_id: r for r in meanings}
     premises = tuple(SemanticEvidence(m, "learned_cause", records[m].text,
                                       replace(records[m].conclusions[0],
                                               evidence=(records[m].source_event_id,)))
-                     for _, m in turned if m in records)
-    plan = MessagePlan(goal, claim, condition=assumption, deliberation={"what_if": {
+                     for _, m in turned[:steps] if m in records)
+    plan = MessagePlan(goal, claim, condition=said_assumption, deliberation={"what_if": {
         "supposed": ("не " if assumption.negated else "") + assumption.predicate.lemma,
-        "then": [("не " if t.negated else "") + t.predicate.lemma for t, _ in turned]},
+        "then": [("не " if t.negated else "") + t.predicate.lemma for t, _ in turned[:steps]],
+        # what the person's yes or no to this supposition is about
+        "check": {"assumption": asdict(replace(assumption, evidence=())),
+                  "effect": asdict(replace(effect, evidence=(), confidence=0.86))}},
         # only the causes the person told are in the imagined world: one they never told would
         # keep the effect, and the agent cannot know of it
-        "grounds": judgment_grounds("supposed", (m for _, m in turned), len(turned),
+        "grounds": judgment_grounds("supposed", (m for _, m in turned[:steps]), steps,
                                     ("untold_causes",))})
+    if claim.clause_kind == "question":
+        plan = replace(plan, clarification=ClarificationNeed(
+            "what_if", (assumption.predicate.lemma, effect.predicate.lemma),
+            -sum(p * log2(p) for p in (confidence, 1 - confidence))))
     return DerivedPlan(plan, "infer_what_if", premises, "polarity")
 
 
@@ -2734,7 +2810,7 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         )
     assumption = query.assumption
     if thought_roles_enabled() and query.kind == "consequence" and assumption is not None:
-        supposed = _plan_what_if(goal, query, meanings)
+        supposed = _plan_what_if(goal, query, meanings, context.hedges)
         if supposed is not None:
             return (supposed,)
     if query.kind == "preference" and not assumption and query.proposition:

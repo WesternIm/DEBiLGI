@@ -256,10 +256,58 @@ def test_the_supposition_is_said_back_in_its_mood(monkeypatch):
         structure = analyze_structured_utterance(line)
         plan = _plan_what_if(reader_goal(structure), meaning_query(line), _coffee_story())
         said[line] = plan and [s.text for s in ResponseComposer(structure).compose(plan.plan, ())]
+    # a told cause says it brought the effect, not that without it the effect goes: with no
+    # word here for a supposition, the turned effect is asked back, never said as known
     assert said["если бы я не пил кофе, я бы высыпался?"] == [
-        "Если бы ты не пил кофе, ты высыпался бы."]
-    assert said["а если бы я не пил кофе?"] == ["Если бы ты не пил кофе, ты мог бы уснуть."]
+        "Если бы ты не пил кофе, ты высыпался бы?"]
+    assert said["а если бы я не пил кофе?"] == ["Если бы ты не пил кофе, ты мог бы уснуть?"]
     assert said["если бы я не пил кофе, я бы работал?"] is None  # the story does not reach it
+
+
+def test_a_supposition_is_said_with_the_word_people_use_for_one(monkeypatch):
+    from debilgi.language.communication import ResponseComposer, reader_goal
+    from debilgi.language.generative_planner import _plan_what_if
+    from debilgi.language.semantic_graph import meaning_query
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    line = "а если бы я не пил кофе?"
+    structure = analyze_structured_utterance(line)
+    plan = _plan_what_if(reader_goal(structure), meaning_query(line), _coffee_story(),
+                         (("наверное", 3),)).plan
+    assert [s.text for s in ResponseComposer(structure).compose(plan, ())] == [
+        "Если бы ты не пил кофе, наверное, ты мог бы уснуть."]
+    assert plan.claim.confidence < 0.7 and plan.clarification is None
+
+
+def test_the_persons_yes_or_no_settles_the_supposition(monkeypatch):
+    from debilgi.language.communication import ResponseComposer, reader_goal
+    from debilgi.language.dialogue_obligations import thought_from_data
+    from debilgi.language.generative_planner import _plan_what_if
+    from debilgi.language.proposition_memory import _plain
+    from debilgi.language.semantic_graph import _record, meaning_query
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    line = "а если бы я не пил кофе?"
+    structure = analyze_structured_utterance(line)
+
+    def say(records):
+        plan = _plan_what_if(reader_goal(structure), meaning_query(line), records).plan
+        return [s.text for s in ResponseComposer(structure).compose(plan, ())], plan
+
+    _, asked = say(_coffee_story())
+    check = asked.deliberation["what_if"]["check"]
+    supposed = _plain(thought_from_data(check["assumption"]))
+    effect = _plain(thought_from_data(check["effect"]))
+    yes = _record("yes", "да", "cause", (supposed,), (effect,))
+    said, plan = say((*_coffee_story(), yes))
+    assert said == ["Если бы ты не пил кофе, ты мог бы уснуть."]
+    assert plan.deliberation["grounds"]["kind"] == "told"
+    no = _record("no", "нет", "refuted", (supposed,), (effect,))
+    said, plan = say((*_coffee_story(), no))
+    assert said == ["Если бы ты не пил кофе, ты не мог бы уснуть."]
+    assert plan.reason is None
 
 
 def test_another_cause_keeps_the_effect_and_is_said(monkeypatch):
@@ -288,8 +336,10 @@ def test_a_supposition_keeps_what_it_rests_on_and_what_it_lacks(monkeypatch):
     plan = _plan_what_if(reader_goal(analyze_structured_utterance(line)), meaning_query(line),
                          _coffee_story()).plan
     grounds = plan.deliberation["grounds"]
-    assert grounds["kind"] == "supposed" and grounds["steps"] == 3 and grounds["enough"]
-    assert grounds["missing"] == ["untold_causes"] and len(grounds["records"]) == 3
+    # «высыпаться» is two steps down the story; what the person never told is missing, so the
+    # supposition is not enough to say as known
+    assert grounds["kind"] == "supposed" and grounds["steps"] == 2 and not grounds["enough"]
+    assert grounds["missing"] == ["untold_causes"] and len(grounds["records"]) == 2
 
 
 class _Records:
