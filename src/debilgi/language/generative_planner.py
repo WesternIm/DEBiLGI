@@ -2229,6 +2229,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     kind, thought = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                      alike=alike if vectors is not None else None)[0]
     if kind == "guess":
+        carried = any(e.startswith("carried_from:") for e in thought.evidence)
+        if carried and context.reasoning_record and guess_trust(
+                context.reasoning_record, "carried") < 0.5:
+            # (surprise) carrying a doing over from like things was more often wrong than
+            # right with this person: the agent no longer says such a guess
+            return ()
         thought = hedged(thought, tuple(context.hedges))
         if not any(e.startswith("hedge:") for e in thought.evidence):
             return ()  # no word here for a guess: it is not said
@@ -2438,6 +2444,29 @@ def standing_records(records, times=None, deleted=frozenset(), said=(), speaker=
     return tuple(r for r in records if r.meaning_id not in gone | past)
 
 
+def guess_outcomes(guesses, said, speaker=None) -> tuple:
+    """(``DEBILGI_THOUGHT_SURPRISE``) What came of each guess the agent said: ``guesses`` are
+    (when, way, the thought guessed), ``said`` (when, thought) what the person said. A guess
+    the person later said in so many words is confirmed; one they later said the other way of
+    is refuted (an expectation the world did not meet: a surprise); one they said nothing of
+    is not known yet. Returns ((way, (confirmed, refuted, not known)), …), by way."""
+    tally: dict = {}
+    for when, way, guessed in guesses:
+        after = [t for at, t in said if at > when and _same_said_state(t, guessed, speaker)]
+        confirmed = [t for t in after if t.negated == guessed.negated]
+        refuted = [t for t in after if t.negated != guessed.negated]
+        counts = tally.setdefault(way, [0, 0, 0])
+        counts[0 if confirmed and not refuted else 1 if refuted else 2] += 1
+    return tuple((way, tuple(counts)) for way, counts in sorted(tally.items()))
+
+
+def guess_trust(record, way: str) -> float:
+    """How far the agent's own record lets it trust a way of guessing: right and wrong guesses
+    counted, with one of each before any (none said yet: an even ½)."""
+    confirmed, refuted, _ = dict(record).get(way, (0, 0, 0))
+    return (confirmed + 1) / (confirmed + refuted + 2)
+
+
 def _what_if(meanings, assumption: ClauseThought):
     """(``DEBILGI_THOUGHT_ROLES``, level three: «а если бы») Suppose the opposite of a cause the
     person told («если бы я не пил кофе» against «я пью кофе»). Each effect that cause carried,
@@ -2519,7 +2548,7 @@ def _told_supposition(query, meanings):
     return None
 
 
-def _plan_what_if(goal, query, meanings, hedges=()):
+def _plan_what_if(goal, query, meanings, hedges=(), trust=None):
     """The answer to «если бы …, …?» on the person's own story of causes, or nothing.
 
     A cause the person told («не могу уснуть, потому что пью кофе») says that it brought the
@@ -2584,8 +2613,10 @@ def _plan_what_if(goal, query, meanings, hedges=()):
     claim = _said_back(replace(_supposed(effect, assumption), confidence=confidence,
                                evidence=(*(m for _, m in turned[:steps]), "guess")))
     claim = hedged(claim, tuple(hedges))
-    if not any(e.startswith("hedge:") for e in claim.evidence):
-        # no word here for a supposition: it is asked back, not said
+    if not any(e.startswith("hedge:") for e in claim.evidence) or (
+            trust is not None and trust < 0.5):
+        # no word here for a supposition, or the agent's own suppositions with this person
+        # were more often wrong than right: it is asked back, not said
         claim = replace(claim, clause_kind="question",
                         evidence=tuple(e for e in claim.evidence if e != "guess"))
     said_assumption = _said_back(assumption)
@@ -2884,7 +2915,10 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         )
     assumption = query.assumption
     if thought_roles_enabled() and query.kind == "consequence" and assumption is not None:
-        supposed = _plan_what_if(goal, query, meanings, context.hedges)
+        supposed = _plan_what_if(
+            goal, query, meanings, context.hedges,
+            guess_trust(context.reasoning_record, "supposed")
+            if context.reasoning_record else None)
         if supposed is not None:
             return (supposed,)
     if query.kind == "preference" and not assumption and query.proposition:
