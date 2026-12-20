@@ -1167,7 +1167,7 @@ class PropositionMemory:
                 ),
             )
 
-    async def _kin_cause_answer(self, event: Event, text: str) -> tuple:
+    async def _kin_cause_answer(self, event: Event, text: str) -> tuple:  # noqa: C901
         """(``DEBILGI_THOUGHT_ROLES``, causes) The agent asked whether the person's own cause of
         one state is the cause of a state of the same root («Ты не высыпаешься, потому что ты не
         можешь уснуть?»). Their bare yes makes it their cause, as if they had said it; their bare
@@ -1197,10 +1197,23 @@ class PropositionMemory:
         if not row:
             return ()
         plan = json.loads(row["plan_json"])
-        if not (plan.get("deliberation") or {}).get("kin_cause") or not plan.get("reason"):
-            return ()
         from debilgi.language.dialogue_obligations import thought_from_data
         from debilgi.language.semantic_graph import _record
+
+        check = ((plan.get("deliberation") or {}).get("what_if") or {}).get("check")
+        if check:
+            # (what if) the agent supposed aloud what would be without a cause the person told
+            # («Если бы ты не пил кофе, наверное, ты мог бы уснуть»): their yes is their own word
+            # on that supposition, their no keeps the effect without the cause
+            try:
+                assumption, effect = (_plain(thought_from_data(check["assumption"])),
+                                      _plain(thought_from_data(check["effect"])))
+            except (KeyError, TypeError, ValueError):
+                return ()
+            return (_record(event.event_id, text, "cause" if yes else "refuted",
+                            (assumption,), (replace(effect, confidence=0.86),)),)
+        if not (plan.get("deliberation") or {}).get("kin_cause") or not plan.get("reason"):
+            return ()
 
         try:
             reason, claim = thought_from_data(plan["reason"]), thought_from_data(plan["claim"])
@@ -2763,3 +2776,12 @@ class PropositionMemory:
             (event.guild_id, event.channel_id),
         )
         return tuple(WordRelation(*row) for row in rows)
+
+
+def _plain(thought):
+    """A supposed thought («не пил бы») kept as the person's own general word on it («не пью»):
+    the mood of the supposition is the agent's way of asking, not part of what they told."""
+    features = {k: v for k, v in thought.predicate.features if k not in {"mood", "gender"}}
+    features["tense"] = "present"
+    return replace(thought, clause_kind="statement", evidence=(),
+                   predicate=replace(thought.predicate, features=tuple(sorted(features.items()))))
