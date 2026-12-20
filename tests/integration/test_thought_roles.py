@@ -427,3 +427,14 @@ def test_what_the_agent_found_it_may_say(monkeypatch):
     assert say("я устал", asked=invited) == [("curiosity", ["Почему ты устал?"])]
     assert say("я устал", asked=AskedWords()) == []  # nobody here asks that
     assert say("я живу в Москве", asked=invited) == []
+
+
+def test_a_book_is_read_not_lived():
+    from types import SimpleNamespace
+
+    from debilgi.language.canonical_claims import source_kind
+    from debilgi.language.dialogue_learning import is_book
+
+    book = SimpleNamespace(source="corpus_book_telegram_why")
+    assert is_book(book) and not is_book(SimpleNamespace(source="discord"))
+    assert source_kind(SimpleNamespace(source="book:telegram")) == "corpus_form"  # no one's fact

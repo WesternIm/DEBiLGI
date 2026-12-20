@@ -263,6 +263,12 @@ def inhibiting_forms(specialized, question_admissible: bool | None):
                  and (question_admissible or f.clause_kind != "question"))
 
 
+def is_book(event) -> bool:
+    """A text the agent read (its source names a book), not a conversation it took part in or
+    watched: it is a corpus too, so nothing said in it becomes anyone's fact."""
+    return "book" in (getattr(event, "source", "") or "")
+
+
 def ellipsis_variable(text: str) -> dict | None:
     """Closed interrogative grammar supplies a variable, never its value."""
     structure = analyze_structured_utterance(text)
@@ -5255,6 +5261,10 @@ class DialogueStructureLearning:
             observed_at=event.utc_timestamp,
             source_event_id=event.event_id,
         )
+        if is_book(event):
+            # A book is read, not lived: its words teach how people speak, but its exchanges are
+            # no demonstration of how to answer (``asked_words`` reads them as a book does)
+            return
         if parent is None or parent["actor_id"] in {None, event.actor_id}:
             return
         # Never treat the bot's output as human demonstration data.
@@ -5359,6 +5369,21 @@ class DialogueStructureLearning:
                ORDER BY x.observed_at DESC LIMIT 16384""",
             (event.guild_id, event.utc_timestamp.isoformat()),
         )
+        # what was read: pairs of a book, by its reply edges, read for which question people ask
+        # of what (never imitated as replies)
+        read = await self._cached_rows("asked_words_read", event,
+            """SELECT p.content AS prompt, a.content AS answer, a.actor_id AS answerer,
+                      p.actor_id AS asker
+               FROM language_discourse_turns a
+               JOIN events e ON e.event_id = a.source_id
+               JOIN language_discourse_turns p
+                 ON p.guild_id = a.guild_id AND p.channel_id = a.channel_id
+                AND p.message_id = a.parent_message_id
+               WHERE a.guild_id = ? AND a.observed_at < ? AND e.source LIKE '%book%'
+               ORDER BY a.observed_at DESC LIMIT 16384""",
+            (event.guild_id, event.utc_timestamp.isoformat()),
+        )
+        rows = [*rows, *read]
         key = (event.guild_id, len(rows), rows[0]["answer"] if rows else "")
         known = getattr(self, "_asked", {}).get(key)
         if known is None:

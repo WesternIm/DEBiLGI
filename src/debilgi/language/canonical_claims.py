@@ -22,7 +22,7 @@ FREQUENCY_ADVERBS = frozenset({"часто", "чаще", "обычно", "пос
 
 def source_kind(event: Event) -> str:
     # Imported dialogue actors are fictional even when they have Discord-shaped IDs.
-    if "corpus" in event.source or event.source.startswith("seed:"):
+    if "corpus" in event.source or "book" in event.source or event.source.startswith("seed:"):
         return "corpus_form"
     return "self_report"
 
