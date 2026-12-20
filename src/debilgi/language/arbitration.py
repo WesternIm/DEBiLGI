@@ -618,6 +618,9 @@ class ResponseArbitrator:
                                or s.candidate.metadata.get("fantasy_licensed"))
                           for s in admitted)
         neutral = _neutral_siblings(admitted)
+        from debilgi.config import thought_satiation_enabled
+
+        satiated = thought_satiation_enabled()
         winner_score = max(
             admitted,
             key=lambda item: (
@@ -635,7 +638,8 @@ class ResponseArbitrator:
                 int(not item.spent),
                 # The clause skeleton the agent has just used loses to any admitted
                 # alternative built differently (a way of not knowing, a guess, a game).
-                int(item.construction_repeat < 0.5),
+                int(item.construction_repeat < 0.5
+                    and not (satiated and _island_guess(item))),
                 # The same plan worded with its personal subject behind the verb never beats
                 # its neutral wording (the reordering is no way to avoid saying a thing twice).
                 int(item.marked_order == 0 or item.candidate.metadata.get(
@@ -661,6 +665,9 @@ class ResponseArbitrator:
         )
         if winner is not None and winner.metadata.get("choice_context", {}).get("enabled"):
             options = [s for s in admitted if s.answer_status == winner_score.answer_status]
+            if satiated and not _island_guess(winner_score):
+                # (satiation) taste picks among wordings people used so, not a guess of them
+                options = [s for s in options if not _island_guess(s)] or options
             chosen, personal = self._deliberate_surface(options, winner, recent_replies)
             winner = replace(chosen, metadata={**chosen.metadata, "surface_choice": personal,
                              "diagnostic": {**chosen.metadata.get("diagnostic", {}),
@@ -1335,3 +1342,10 @@ def _stable_number(value: str) -> int:
 
 def _clamp(value: float) -> float:
     return max(0.0, min(1.0, value))
+
+
+def _island_guess(score) -> bool:
+    """A wording that puts a person's verb into a slot people here never used it with: a guess
+    of the word islands (``DEBILGI_THOUGHT_ISLANDS``)."""
+    check = (score.candidate.metadata.get("diagnostic") or {}).get("reverse_check") or {}
+    return bool(check.get("island_guess"))
