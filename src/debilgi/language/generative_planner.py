@@ -2126,18 +2126,34 @@ def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         if not before:
             continue
         record, then = before[0]
-        remembering = ClauseThought(
-            ConceptLexeme("помнить", "помню", "verb",
-                          (("number", "singular"), ("person", "first"), ("tense", "present"))),
-            (SemanticDependency("subject", ConceptArgument(ConceptLexeme(
-                "я", "я", "pronoun", (("case", "nominative"), ("number", "singular"),
-                                      ("person", "first"))), grammatical_case="nominative")),),
-            confidence=then.confidence or 0.8, evidence=(record.source_event_id,))
+        remembering = remembering_thought(then.confidence or 0.8, (record.source_event_id,))
         premise = SemanticEvidence(record.meaning_id, "learned_fact", record.text,
                                    replace(then, evidence=(record.source_event_id,)))
         plan = MessagePlan(goal, remembering, recalled=replace(then, clause_kind="statement"))
         return (DerivedPlan(plan, "recall_own_word", (premise,), None),)
     return ()
+
+
+def remembering_thought(confidence: float, evidence: tuple) -> ClauseThought:
+    """«Я помню»: the agent's own act of holding what a person said (its recall operation)."""
+    return ClauseThought(
+        ConceptLexeme("помнить", "помню", "verb",
+                      (("number", "singular"), ("person", "first"), ("tense", "present"))),
+        (SemanticDependency("subject", ConceptArgument(ConceptLexeme(
+            "я", "я", "pronoun", (("case", "nominative"), ("number", "singular"),
+                                  ("person", "first"))), grammatical_case="nominative")),),
+        confidence=confidence, evidence=evidence)
+
+
+def judgment_grounds(kind: str, records, steps: int, missing=()) -> dict:
+    """(``DEBILGI_THOUGHT_ROLES``, level four) What a conclusion of the agent rests on, kept with
+    it so the agent can later look at its own reasoning: ``told`` is what the person said in so
+    many words, ``supposed`` a world imagined from what they said, ``guess`` a link nobody said.
+    ``missing`` names what the agent knows it does not know; the conclusion is enough to say
+    only when it rests on told records and is not itself a guess."""
+    records = [r for r in dict.fromkeys(records) if r]
+    return {"kind": kind, "records": records, "steps": steps,
+            "enough": kind != "guess" and bool(records), "missing": list(missing)}
 
 
 def _of_hearer(thought: ClauseThought) -> bool:
@@ -2268,7 +2284,8 @@ def _plan_what_if(goal, query, meanings):
                            deliberation={"what_if": {
                                "supposed": ("не " if assumption.negated else "")
                                + assumption.predicate.lemma,
-                               "kept_by": other.premises[0].predicate.lemma}})
+                               "kept_by": other.premises[0].predicate.lemma},
+                               "grounds": judgment_grounds("supposed", (other.meaning_id,), 1)})
         return DerivedPlan(plan, "infer_what_if", (SemanticEvidence(
             other.meaning_id, "learned_cause", other.text,
             replace(other.conclusions[0], evidence=(other.source_event_id,))),), "polarity")
@@ -2291,7 +2308,11 @@ def _plan_what_if(goal, query, meanings):
                      for _, m in turned if m in records)
     plan = MessagePlan(goal, claim, condition=assumption, deliberation={"what_if": {
         "supposed": ("не " if assumption.negated else "") + assumption.predicate.lemma,
-        "then": [("не " if t.negated else "") + t.predicate.lemma for t, _ in turned]}})
+        "then": [("не " if t.negated else "") + t.predicate.lemma for t, _ in turned]},
+        # only the causes the person told are in the imagined world: one they never told would
+        # keep the effect, and the agent cannot know of it
+        "grounds": judgment_grounds("supposed", (m for _, m in turned), len(turned),
+                                    ("untold_causes",))})
     return DerivedPlan(plan, "infer_what_if", premises, "polarity")
 
 
@@ -2333,7 +2354,10 @@ def _kin_cause_guess(goal, asked: ClauseThought, meanings):
                             "cause", (told.predicate.lemma, asked.predicate.lemma), gain),
                         deliberation={"kin_cause": {
                             "asked": asked.predicate.lemma, "told": told.predicate.lemma,
-                            "record": record.meaning_id}}),
+                            "record": record.meaning_id},
+                            "grounds": judgment_grounds(
+                                "guess", (record.meaning_id,), 1,
+                                (f"{told.predicate.lemma}~{asked.predicate.lemma}",))}),
             "guess_kin_cause",
             (SemanticEvidence(record.meaning_id, "learned_cause", record.text,
                               replace(told, evidence=(record.source_event_id,))),),
@@ -2871,7 +2895,13 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     "beginning": story["beginning"], "end": story["end"],
                     "asked_at": story["asked_at"], "length": len(story["story"]),
                     "records": list(story["records"]), "stepped_back": stepped_back,
-                    "explained": explained_now}})
+                    "explained": explained_now},
+                    "grounds": judgment_grounds(
+                        "told", (p.evidence_id for p in premises if p.kind == "learned_cause"),
+                        len(proof.rule_ids),
+                        ("cause_of:" + ("не " if beginning.negated else "")
+                         + beginning.predicate.lemma,)
+                        if beginning is not None and story["beginning"] == "no_record" else ())})
             return (
                 DerivedPlan(
                     plan,

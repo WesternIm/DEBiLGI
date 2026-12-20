@@ -2554,6 +2554,89 @@ class DialogueStructureLearning:
                            mixture=(("known", 1.0),))
         return DerivedPlan(plan, "explain_delivered_basis", (premise,), "почему")
 
+    async def explain_own_judgment(self, event, context):
+        """(``DEBILGI_THOUGHT_ROLES``, level four) «почему ты так решил?», «откуда ты знаешь?»,
+        «ты уверен?» right after a conclusion of the agent's own: a question about the agent that
+        names nothing else, asked where the agent's last turn was a judgment, is read as asking
+        about that judgment, as people read a question that leaves its matter to the talk at hand.
+
+        The agent looks at what its conclusion rested on (the grounds it kept with the turn) and
+        says it: the person's own words it remembers, «Я помню, что …, потому что …». Only a
+        record of this same person is said. A guess rests on no told record, so nothing is said
+        from it here; nor is anything made when the last turn kept no grounds.
+        """
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.generative_planner import (
+            DerivedPlan,
+            SemanticEvidence,
+            _said_back,
+            remembering_thought,
+        )
+        from debilgi.language.semantic_graph import meaning_from_data, parse_proposition
+
+        prior = context.prior_bot_turn
+        grounds = ((prior or {}).get("plan", {}).get("deliberation") or {}).get("grounds")
+        if (not grounds or grounds.get("kind") not in {"told", "supposed"}
+                or not grounds.get("records") or event.actor_id is None
+                or "?" not in context.prompt):
+            return None
+        asked = parse_proposition(context.structure, allow_question=True, perspective="user")
+        if asked is None or not any(
+                d.role == "subject" and d.argument.head.lemma == "я" for d in asked.dependencies):
+            return None
+        if any(d.role not in {"subject", "predicate_complement"} or (
+                d.role == "predicate_complement" and d.argument.head.part_of_speech != "adjective")
+               for d in asked.dependencies):
+            return None  # it names a matter of its own: not a question about the last judgment
+        state = any(d.role == "predicate_complement" for d in asked.dependencies)
+
+        def sure_plan(sure: bool, said):
+            # how sure the agent is, said of itself in the words it was asked with
+            thought = replace(asked, clause_kind="statement", negated=not sure, focus_role=None,
+                              confidence=0.9, evidence=(said,))
+            plan = MessagePlan(reader_goal(context.structure), thought,
+                               mixture=(("known", 1.0),),
+                               deliberation={"grounds": grounds, "own_judgment": {
+                                   "of_turn": prior.get("receipt_id"), "said": said,
+                                   "sure": sure}})
+            return DerivedPlan(plan, "explain_delivered_basis", (SemanticEvidence(
+                said, "learned_cause", prior.get("response_text") or "", thought),), "polarity")
+
+        if grounds.get("missing") and grounds["kind"] == "supposed" and state:
+            # «ты уверен?» of a supposition: the imagined world holds only the causes the person
+            # told, and the agent knows that is not all there may be: it is not sure
+            return sure_plan(False, grounds["records"][0])
+        said_before = ((prior.get("plan", {}).get("deliberation") or {}).get(
+            "own_judgment") or {}).get("said")
+        for meaning_id in grounds["records"]:
+            if meaning_id == said_before:
+                continue  # that ground was just said; saying it again tells nothing new
+            row = await self._database.fetchone(
+                "SELECT record_json FROM language_meaning_records WHERE meaning_id=? "
+                "AND guild_id=? AND speaker_id=? AND kind='cause'",
+                (meaning_id, event.guild_id, event.actor_id))
+            if row is None:
+                continue
+            record = meaning_from_data(json.loads(row["record_json"]))
+            if len(record.premises) != 1 or not record.conclusions:
+                continue
+            told = replace(record.conclusions[0], clause_kind="statement")
+            plan = MessagePlan(
+                reader_goal(context.structure),
+                remembering_thought(told.confidence or 0.8, (record.source_event_id,)),
+                recalled=_said_back(told), reason=_said_back(record.premises[0]),
+                mixture=(("known", 1.0),),
+                deliberation={"grounds": grounds, "own_judgment": {
+                    "of_turn": prior.get("receipt_id"), "said": meaning_id}})
+            return DerivedPlan(plan, "explain_delivered_basis", (SemanticEvidence(
+                meaning_id, "learned_cause", record.text,
+                replace(told, evidence=(record.source_event_id,))),), "почему")
+        if said_before and grounds["kind"] == "told" and grounds.get("enough") and state:
+            # «ты уверен?» once the ground is already said: the conclusion rests on the
+            # person's own words and nothing in it is a guess, so the agent is sure
+            return sure_plan(True, said_before)
+        return None
+
     async def verify_reported_position(self, event, context):
         """«You said that P»: check P against what the agent really delivered to this person.
 
@@ -4025,8 +4108,19 @@ class DialogueStructureLearning:
 
         variable = ellipsis_variable(context.prompt)
         if variable is None:
-            return None
+            from debilgi.config import thought_roles_enabled
+
+            return (await self.explain_own_judgment(event, context)
+                    if thought_roles_enabled() else None)
         asked_word = variable.get("word", "почему")
+        from debilgi.config import thought_roles_enabled
+
+        if thought_roles_enabled() and variable["role"] == "cause":
+            # (level four) «почему ты так думаешь?» names the agent: its judgment is asked, and
+            # the grounds it kept answer; a bare «а почему?» names no one and goes on below
+            own = await self.explain_own_judgment(event, context)
+            if own is not None:
+                return own
         prior = context.prior_bot_turn
         limited = bool(variable["role"] == "cause" and prior
                        and prior["plan"].get("knowledge_limit"))

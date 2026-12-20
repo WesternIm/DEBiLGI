@@ -275,3 +275,84 @@ def test_another_cause_keeps_the_effect_and_is_said(monkeypatch):
                          records).plan
     assert plan.claim.negated and plan.claim.predicate.lemma == "мочь"
     assert plan.reason.predicate.lemma == "болеть" and plan.condition is not None
+
+
+def test_a_supposition_keeps_what_it_rests_on_and_what_it_lacks(monkeypatch):
+    from debilgi.language.communication import reader_goal
+    from debilgi.language.generative_planner import _plan_what_if
+    from debilgi.language.semantic_graph import meaning_query
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    line = "если бы я не пил кофе, я бы высыпался?"
+    plan = _plan_what_if(reader_goal(analyze_structured_utterance(line)), meaning_query(line),
+                         _coffee_story()).plan
+    grounds = plan.deliberation["grounds"]
+    assert grounds["kind"] == "supposed" and grounds["steps"] == 3 and grounds["enough"]
+    assert grounds["missing"] == ["untold_causes"] and len(grounds["records"]) == 3
+
+
+class _Records:
+    """The one table the agent's look at its own judgment reads: records of this person."""
+
+    def __init__(self, records, speaker):
+        self.rows = {r.meaning_id: r for r in records}
+        self.speaker = speaker
+
+    async def fetchone(self, sql, params):
+        import json
+        from dataclasses import asdict
+
+        meaning_id, _, speaker = params
+        record = self.rows.get(meaning_id)
+        if record is None or speaker != self.speaker or record.kind != "cause":
+            return None
+        data = asdict(record)
+        data["premises"] = [_data(t) for t in record.premises]
+        data["conclusions"] = [_data(t) for t in record.conclusions]
+        return {"record_json": json.dumps(data, ensure_ascii=False)}
+
+
+def _data(thought):
+    from debilgi.language.proposition_memory import identity_graph
+
+    return identity_graph(thought)
+
+
+def _judge(line, grounds, said=None, speaker=7, records=None):
+    import asyncio
+    from types import SimpleNamespace
+
+    from debilgi.language.communication import ResponseComposer
+    from debilgi.language.dialogue_learning import DialogueStructureLearning
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    structure = analyze_structured_utterance(line)
+    deliberation = {"grounds": grounds}
+    if said:
+        deliberation["own_judgment"] = {"said": said}
+    context = SimpleNamespace(prompt=line, structure=structure, prior_bot_turn={
+        "receipt_id": "receipt:1", "response_text": "…", "plan": {"deliberation": deliberation}})
+    agent = SimpleNamespace(_database=_Records(records or _coffee_story(), 7))
+    plan = asyncio.run(DialogueStructureLearning.explain_own_judgment(
+        agent, SimpleNamespace(actor_id=speaker, guild_id=1), context))
+    return plan and [s.text for s in ResponseComposer(structure).compose(plan.plan, ())]
+
+
+def test_asked_why_it_decided_the_agent_says_what_it_rests_on(monkeypatch):
+    from debilgi.language.generative_planner import judgment_grounds
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    story = _coffee_story()
+    told = judgment_grounds("told", (story[2].meaning_id,), 1)
+    assert story[2].kind == "cause"
+    assert _judge("почему ты так решил?", told) == [
+        "Я помню, что ты не высыпаешься, потому что ты не можешь уснуть."]
+    assert _judge("почему ты так решил?", told, speaker=8) is None  # only this person's words
+    assert _judge("почему ты молчишь?", {}) is None  # no judgment of its own to look at
+    assert _judge("почему ты любишь кофе?", told) is None  # it names a matter of its own
+    assert _judge("ты уверен?", told, said=story[2].meaning_id) == ["Я уверен."]
+    supposed = judgment_grounds("supposed", (story[4].meaning_id,), 1, ("untold_causes",))
+    assert _judge("ты уверен?", supposed) == ["Я не уверен."]
+    assert _judge("почему ты так решил?", judgment_grounds(
+        "guess", (story[2].meaning_id,), 1, ("a~b",))) is None  # a guess rests on no told word

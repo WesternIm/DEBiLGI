@@ -982,6 +982,9 @@ class ResponseComposer:
                 )
             if reason or condition or follow_up or extras:
                 text = claim.text.rstrip(".?!")
+                if recalled and _roles_enabled():
+                    # (roles) what is remembered keeps its own «потому что»
+                    text = surface.text.rstrip(".?!")
                 if follow_up and surface.source == "knowledge_limit":
                     # The not-knowing keeps what is not known; the follow-up comes after it.
                     text = surface.text.rstrip(".?!")
