@@ -210,3 +210,68 @@ def test_a_refuted_guess_is_no_rule():
     refuted = _record("no", "нет", "refuted", (parse_proposition("я не могу уснуть"),),
                       (parse_proposition("я не высыпаюсь"),))
     assert {p.thought.predicate.lemma for p in infer_meanings((*told, refuted))} == {"мочь"}
+
+
+def _coffee_story():
+    return _causes("мне не нравится моя работа, потому что я не высыпаюсь",
+                   "я не высыпаюсь, потому что не могу уснуть",
+                   "я не могу уснуть, потому что пью кофе")
+
+
+def test_if_is_read_as_a_supposition_and_what_is_asked_of_it(monkeypatch):
+    from debilgi.language.semantic_graph import meaning_query
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    query = meaning_query("если бы я не пил кофе, я бы высыпался?")
+    assert query.kind == "consequence"
+    assert (query.assumption.predicate.lemma, query.assumption.negated) == ("пить", True)
+    assert query.proposition.predicate.lemma == "высыпаться"
+    assert meaning_query("а если бы я не пил кофе?").proposition is None
+
+
+def test_without_a_cause_what_rested_on_it_turns(monkeypatch):
+    from debilgi.language.generative_planner import _what_if
+    from debilgi.language.semantic_graph import meaning_query
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    supposed = meaning_query("а если бы я не пил кофе?").assumption
+    turned, _ = _what_if(_coffee_story(), supposed)
+    assert [(t.predicate.lemma, t.negated) for t, _ in turned] == [
+        ("мочь", False), ("высыпаться", False), ("нравиться", False)]
+    back = _causes("я не могу уснуть, потому что у меня болит спина")
+    turned, kept = _what_if((*_coffee_story(), *back), supposed)
+    assert turned == () and kept[1].premises[0].predicate.lemma == "болеть"  # another cause
+
+
+def test_the_supposition_is_said_back_in_its_mood(monkeypatch):
+    from debilgi.language.communication import ResponseComposer, reader_goal
+    from debilgi.language.generative_planner import _plan_what_if
+    from debilgi.language.semantic_graph import meaning_query
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    said = {}
+    for line in ("если бы я не пил кофе, я бы высыпался?", "а если бы я не пил кофе?",
+                 "если бы я не пил кофе, я бы работал?"):
+        structure = analyze_structured_utterance(line)
+        plan = _plan_what_if(reader_goal(structure), meaning_query(line), _coffee_story())
+        said[line] = plan and [s.text for s in ResponseComposer(structure).compose(plan.plan, ())]
+    assert said["если бы я не пил кофе, я бы высыпался?"] == [
+        "Если бы ты не пил кофе, ты высыпался бы."]
+    assert said["а если бы я не пил кофе?"] == ["Если бы ты не пил кофе, ты мог бы уснуть."]
+    assert said["если бы я не пил кофе, я бы работал?"] is None  # the story does not reach it
+
+
+def test_another_cause_keeps_the_effect_and_is_said(monkeypatch):
+    from debilgi.language.communication import reader_goal
+    from debilgi.language.generative_planner import _plan_what_if
+    from debilgi.language.semantic_graph import meaning_query
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    line = "а если бы я не пил кофе?"
+    records = (*_coffee_story(), *_causes("я не могу уснуть, потому что у меня болит спина"))
+    plan = _plan_what_if(reader_goal(analyze_structured_utterance(line)), meaning_query(line),
+                         records).plan
+    assert plan.claim.negated and plan.claim.predicate.lemma == "мочь"
+    assert plan.reason.predicate.lemma == "болеть" and plan.condition is not None

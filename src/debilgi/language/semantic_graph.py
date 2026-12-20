@@ -3475,6 +3475,39 @@ def infer_meanings(
     return tuple(p for key, p in proofs.items() if key not in invalid)
 
 
+def _conditional_query(text: str) -> MeaningQuery | None:
+    """(``DEBILGI_THOUGHT_ROLES``, level three: «а если бы») The part «если …» is the assumption
+    and the clause it hangs on is what is asked of it («если бы я не пил кофе, я бы высыпался?»);
+    «бы» is read, as the mood of a supposed world, not refused. Without such a clause («а если бы
+    я не пил кофе?», «что будет, если …») only the assumption is given."""
+    structure = analyze_structured_utterance(text)
+    tokens = structure.tokens
+
+    def part(clause, drop=()):
+        words = [t.surface for t in tokens[clause.token_start:clause.token_end]
+                 if t.lemma not in {"если", "а", *drop} and t.semantic_role != "punctuation"]
+        return " ".join(words)
+
+    link = next((l for l in structure.clause_links if l.relation == "advcl:condition"), None)
+    if link is None:
+        if not structure.tokens or "если" not in {t.lemma for t in tokens}:
+            return None
+        start = next(i for i, t in enumerate(tokens) if t.lemma == "если") + 1
+        said = " ".join(t.surface for t in tokens[start:] if t.semantic_role != "punctuation")
+        assumption = parse_proposition(said, irrealis=True, future_auxiliary=True)
+        return MeaningQuery("consequence", None, assumption) if assumption else None
+    clauses = {c.clause_index: c for c in structure.clauses}
+    assumption = parse_proposition(part(clauses[link.child_clause_index]), irrealis=True,
+                                   future_auxiliary=True)
+    if assumption is None:
+        return None
+    asked = parse_proposition(part(clauses[link.parent_clause_index]), irrealis=True,
+                              allow_question=True, future_auxiliary=True)
+    if asked is not None and asked.predicate.lemma in {"быть"} and not asked.dependencies[1:]:
+        asked = None  # «что будет, если …» asks what follows, nothing in particular
+    return MeaningQuery("consequence", asked, assumption)
+
+
 def meaning_query(text: str) -> MeaningQuery:
     tokens = tokenize(text)
     if "кто" in tokens:
@@ -3482,6 +3515,12 @@ def meaning_query(text: str) -> MeaningQuery:
         if thought and subject_of(thought).head.entity_kind == "semantic_variable":
             return MeaningQuery("subject_slot", thought)
     if "если" in tokens:
+        from debilgi.config import thought_roles_enabled
+
+        if thought_roles_enabled():
+            read = _conditional_query(text)
+            if read is not None:
+                return read
         index = tokens.index("если")
         assumption = parse_proposition(" ".join(tokens[index + 1 :]).rstrip("?"))
         return MeaningQuery("consequence", None, assumption)

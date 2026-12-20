@@ -2172,6 +2172,129 @@ def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool
     return now.negated != then.negated
 
 
+def _said_back(t):
+    """The person's own possessives said back to them: «моя работа» → «твоя работа»."""
+    if t is None:
+        return t
+    return replace(t, dependencies=tuple(replace(d, argument=replace(
+        d.argument, modifiers=tuple(
+            replace(m, lemma=flip, surface=flip)
+            if (flip := deictic_counterpart(m.lemma, possessives=True,
+                                            inclusive_possessives=False))
+            and m.part_of_speech in {"adjective", "pronoun"} else m
+            for m in d.argument.modifiers)))
+        for d in t.dependencies))
+
+
+def _same_state(a: ClauseThought, b: ClauseThought) -> bool:
+    """The same state whatever its tense, mood and aspect («пью кофе» / «не пил бы кофе» /
+    «не буду пить кофе»): the sign is compared apart."""
+    from debilgi.language.lexical_matching import verb_family
+
+    def roles(t):  # who and what, without the words that only qualify them
+        return sorted((d.role, argument_ref(d.argument)) for d in t.dependencies)
+
+    if roles(a) != roles(b):
+        return False
+    return a.predicate.lemma == b.predicate.lemma or verb_family(a.predicate.lemma,
+                                                                 b.predicate.lemma)
+
+
+def _what_if(meanings, assumption: ClauseThought):
+    """(``DEBILGI_THOUGHT_ROLES``, level three: «а если бы») Suppose the opposite of a cause the
+    person told («если бы я не пил кофе» against «я пью кофе»). Each effect that cause carried,
+    with no other cause in memory, would turn the other way, and so on down the story. An effect
+    with another cause stands: the walk says only what the remembered story supports. Returns
+    the turned effects in order with the records they rest on (or nothing), and the first
+    effect another cause kept, with that cause's record."""
+    causes = [r for r in meanings if r.kind == "cause" and len(r.premises) == 1 and r.conclusions]
+    denied = [r for r in causes if _same_state(r.premises[0], assumption)
+              and r.premises[0].negated != assumption.negated]
+    if not denied:
+        return (), None
+    kept = None
+    gone, turned, used = [denied[0].premises[0]], [], []
+    frontier = [denied[0]]
+    while frontier:
+        record = frontier.pop(0)
+        effect = record.conclusions[0]
+        if any(_same_state(t, effect) for t in turned):
+            continue
+        others = [r for r in causes if r is not record
+                  and _same_state(r.conclusions[0], effect)
+                  and r.conclusions[0].negated == effect.negated
+                  and not any(_same_state(r.premises[0], g) and r.premises[0].negated == g.negated
+                              for g in gone)]
+        if others:
+            if kept is None:
+                kept = (effect, others[0])
+            continue  # another cause keeps it
+        turned.append(replace(effect, negated=not effect.negated))
+        used.append(record.meaning_id)
+        gone.append(effect)
+        frontier.extend(r for r in causes if _same_state(r.premises[0], effect)
+                        and r.premises[0].negated == effect.negated)
+    return tuple(zip(turned, used)), kept
+
+
+def _supposed(thought: ClauseThought, like: ClauseThought) -> ClauseThought:
+    """The thought said in the mood of the supposition: «бы» with the past form, the person's
+    own gender taken from their own words, or as it is (indicative future) when they asked so."""
+    mood = dict(like.predicate.features).get("mood")
+    if mood != "conditional":
+        return thought
+    features = dict(thought.predicate.features)
+    features.update(mood="conditional", tense="past")
+    gender = dict(like.predicate.features).get("gender")
+    if gender:
+        features["gender"] = gender
+    features.pop("person", None)
+    return replace(thought, predicate=replace(thought.predicate,
+                                              features=tuple(sorted(features.items()))))
+
+
+def _plan_what_if(goal, query, meanings):
+    """The answer to «если бы …, …?» on the person's own story of causes, or nothing."""
+    assumption = query.assumption
+    turned, kept = _what_if(meanings, assumption)
+    if not turned and kept is not None:
+        # the supposed world keeps the effect: another cause the person told holds it
+        # («если бы не кофе…» — «…ты не мог бы уснуть, потому что у тебя болит спина»)
+        effect, other = kept
+        claim = _said_back(replace(_supposed(effect, assumption), confidence=0.7,
+                                   evidence=(other.source_event_id,)))
+        plan = MessagePlan(goal, claim, condition=_said_back(assumption),
+                           reason=_said_back(other.premises[0]),
+                           deliberation={"what_if": {
+                               "supposed": ("не " if assumption.negated else "")
+                               + assumption.predicate.lemma,
+                               "kept_by": other.premises[0].predicate.lemma}})
+        return DerivedPlan(plan, "infer_what_if", (SemanticEvidence(
+            other.meaning_id, "learned_cause", other.text,
+            replace(other.conclusions[0], evidence=(other.source_event_id,))),), "polarity")
+    if not turned:
+        return None
+    if query.proposition is not None:
+        found = next(((t, m) for t, m in turned if _same_state(t, query.proposition)), None)
+        if found is None:
+            return None  # the story does not reach what is asked
+        thought, _ = found
+        claim = replace(query.proposition, negated=thought.negated, clause_kind="statement")
+    else:
+        claim = _supposed(turned[0][0], assumption)
+    claim = _said_back(replace(claim, confidence=0.7, evidence=tuple(m for _, m in turned)))
+    assumption = _said_back(assumption)
+    records = {r.meaning_id: r for r in meanings}
+    premises = tuple(SemanticEvidence(m, "learned_cause", records[m].text,
+                                      replace(records[m].conclusions[0],
+                                              evidence=(records[m].source_event_id,)))
+                     for _, m in turned if m in records)
+    plan = MessagePlan(goal, claim, condition=assumption, deliberation={"what_if": {
+        "supposed": ("не " if assumption.negated else "") + assumption.predicate.lemma,
+        "then": [("не " if t.negated else "") + t.predicate.lemma for t, _ in turned]}})
+    return DerivedPlan(plan, "infer_what_if", premises, "polarity")
+
+
 def _kin_cause_guess(goal, asked: ClauseThought, meanings):
     """(``DEBILGI_THOUGHT_ROLES``, causes) Memory holds no cause of what is asked, but it holds
     one of a state named by a verb of the same root («не высыпаешься» / «не спишь»). The kinship
@@ -2440,6 +2563,10 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             ),
         )
     assumption = query.assumption
+    if thought_roles_enabled() and query.kind == "consequence" and assumption is not None:
+        supposed = _plan_what_if(goal, query, meanings)
+        if supposed is not None:
+            return (supposed,)
     if query.kind == "preference" and not assumption and query.proposition:
         wanted = query.proposition
         action = next(
@@ -2714,19 +2841,7 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             if thought_roles_enabled() and query.kind == "cause":
                 # (causes) the records keep the person's own words («моя работа»); said back to
                 # them, «мой» is theirs, as the pronouns already are: «твоя работа»
-                def theirs(t):
-                    if t is None:
-                        return t
-                    return replace(t, dependencies=tuple(replace(d, argument=replace(
-                        d.argument, modifiers=tuple(
-                            replace(m, lemma=flip, surface=flip)
-                            if (flip := deictic_counterpart(m.lemma, possessives=True,
-                                                            inclusive_possessives=False))
-                            and m.part_of_speech in {"adjective", "pronoun"} else m
-                            for m in d.argument.modifiers)))
-                        for d in t.dependencies))
-
-                claim, reason = theirs(claim), theirs(reason)
+                claim, reason = _said_back(claim), _said_back(reason)
             plan = MessagePlan(goal, claim, reason=reason)
             if thought_roles_enabled() and query.kind == "cause":
                 asked_key = repr(proposition_key(proof.thought, signed=False))
@@ -2737,7 +2852,18 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     return ()
                 explained_now = [*explained_run, asked_key]
                 story = _cause_story(meanings, proof.thought)
-                plan = replace(plan, deliberation={"cause_story": {
+                # (level three) the agent asks itself «а если бы не …?» of where the story
+                # begins: what of it would turn, on the remembered records alone
+                beginning = story["story"][0] if story["story"] else None
+                supposed = (_what_if(meanings, replace(beginning,
+                                                       negated=not beginning.negated))[0]
+                            if beginning is not None and story["beginning"] == "no_record"
+                            else ())
+                plan = replace(plan, deliberation={"what_if": {
+                    "without": ("не " if beginning.negated else "") + beginning.predicate.lemma,
+                    "then": [("не " if t.negated else "") + t.predicate.lemma
+                             for t, _ in supposed]} if supposed else None,
+                    "cause_story": {
                     "story": [" ".join(filter(None, (
                         "не" if t.negated else "", t.predicate.lemma,
                         *(d.argument.head.lemma for d in t.dependencies

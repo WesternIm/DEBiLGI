@@ -145,6 +145,12 @@ class KnowledgeLimit:
     question_word: str | None
 
 
+def _roles_enabled() -> bool:
+    from debilgi.config import thought_roles_enabled
+
+    return thought_roles_enabled()
+
+
 @dataclass(frozen=True, slots=True)
 class ClarificationNeed:
     ambiguous_slot: str
@@ -990,7 +996,12 @@ class ResponseComposer:
                     text += ", потому что " + r[:1].lower() + r[1:]
                 if condition:
                     c = condition[0].text.rstrip(".")
-                    text = "Если " + c[:1].lower() + c[1:] + ", " + text[:1].lower() + text[1:]
+                    opener = "Если "
+                    if (dict(plan.condition.predicate.features).get("mood") == "conditional"
+                            and " бы" in c and _roles_enabled()):
+                        # (roles) the «бы» of a supposition stands right after «если»
+                        opener, c = "Если бы ", c.replace(" бы", "", 1)
+                    text = opener + c[:1].lower() + c[1:] + ", " + text[:1].lower() + text[1:]
                 if follow_up:
                     text += ". " + follow_up[0].text.rstrip(".")
                 surface = ProductiveSurface(
