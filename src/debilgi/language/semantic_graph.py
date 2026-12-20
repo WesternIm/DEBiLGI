@@ -90,6 +90,11 @@ class MeaningRecord:
     premises: tuple[ClauseThought, ...]
     conclusions: tuple[ClauseThought, ...]
     claim_ids: tuple[str, ...] = ()
+    # (``DEBILGI_THOUGHT_KNOWLEDGE``) where it came from: "" — the person said it in so many
+    # words; "confirmed" — their yes or no to a guess of the agent's own; and the records it
+    # rests on besides their word
+    origin: str = ""
+    rests_on: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3278,6 +3283,8 @@ def meaning_from_data(data: dict) -> MeaningRecord:
         tuple(thought_from_data(t) for t in data["premises"]),
         tuple(thought_from_data(t) for t in data["conclusions"]),
         tuple(data.get("claim_ids", ())),
+        data.get("origin", ""),
+        tuple(data.get("rests_on", ())),
     )
 
 

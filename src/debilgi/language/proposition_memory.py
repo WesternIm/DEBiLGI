@@ -1210,8 +1210,9 @@ class PropositionMemory:
                                       _plain(thought_from_data(check["effect"])))
             except (KeyError, TypeError, ValueError):
                 return ()
-            return (_record(event.event_id, text, "cause" if yes else "refuted",
-                            (assumption,), (replace(effect, confidence=0.86),)),)
+            return (replace(_record(event.event_id, text, "cause" if yes else "refuted",
+                                    (assumption,), (replace(effect, confidence=0.86),)),
+                            origin="supposed", rests_on=tuple(check.get("rests_on") or ())),)
         if not (plan.get("deliberation") or {}).get("kin_cause") or not plan.get("reason"):
             return ()
 
@@ -1220,8 +1221,10 @@ class PropositionMemory:
         except (KeyError, TypeError, ValueError):
             return ()
         claim = replace(claim, confidence=0.86, evidence=())
-        return (_record(event.event_id, text, "cause" if yes else "refuted", (reason,),
-                        (claim,)),)
+        record = plan["deliberation"]["kin_cause"].get("record")
+        return (replace(_record(event.event_id, text, "cause" if yes else "refuted", (reason,),
+                                (claim,)),
+                        origin="confirmed", rests_on=(record,) if record else ()),)
 
     async def backfill_claims(self, batch_size: int = 256) -> None:
         """Drain versioned source receipts in bounded pages, including redacted legacy DBs.
@@ -2526,7 +2529,7 @@ class PropositionMemory:
         if event.channel_id is None or event.actor_id is None:
             return ()
         rows = await self._database.fetchall(
-            """SELECT m.record_json FROM language_meaning_records m
+            """SELECT m.record_json, m.observed_at FROM language_meaning_records m
                JOIN events e ON e.event_id = m.source_event_id
                WHERE m.guild_id = ? AND m.channel_id = ? AND m.speaker_id = ?
                  AND m.source_event_id != ? AND m.observed_at < ?
@@ -2541,11 +2544,12 @@ class PropositionMemory:
                 event.utc_timestamp.isoformat(),
             ),
         )
-        result = []
+        result, times = [], {}
         for row in rows:
             record = meaning_from_data(json.loads(row["record_json"]))
             if not any(contextual(t) for t in (*record.premises, *record.conclusions)):
                 result.append(record)
+                times[record.meaning_id] = row["observed_at"]
         predicates = await self._database.fetchall(
             """SELECT DISTINCT predicate FROM meaning_claims WHERE guild_id = ?
                AND channel_id = ? AND speaker_id = ? AND source_kind != 'corpus_form'""",
@@ -2573,7 +2577,41 @@ class PropositionMemory:
                         (claim.claim_id,),
                     )
                 )
+                times[claim.claim_id] = claim.source_time
+        from debilgi.config import thought_knowledge_enabled
+
+        if thought_knowledge_enabled():
+            # (knowledge) only what stands now: not what the person has since said otherwise
+            # of, nor what came from a message they deleted
+            from debilgi.language.generative_planner import standing_records
+
+            deleted = await self._deleted_messages(event)
+            # all they said of themselves, kept or expired: a state said an hour ago is no
+            # longer known as now, but it was said after the cause it denies
+            said = await self._database.fetchall(
+                """SELECT thought_json, source_time, source_event_id FROM meaning_claims
+                   WHERE guild_id = ? AND channel_id = ? AND speaker_id = ?
+                     AND source_kind != 'corpus_form' AND source_time < ?
+                   ORDER BY source_time DESC LIMIT 512""",
+                (event.guild_id, event.channel_id, event.actor_id,
+                 event.utc_timestamp.isoformat()))
+            return standing_records(
+                tuple(result), times, deleted,
+                tuple((r["source_time"], thought_from_data(json.loads(r["thought_json"])),
+                       r["source_event_id"]) for r in said), event.actor_id)
         return tuple(result)
+
+    async def _deleted_messages(self, event: Event) -> frozenset[str]:
+        """The messages of this channel their writers (or moderators) deleted, by the event id
+        of the message itself."""
+        rows = await self._database.fetchall(
+            "SELECT event_id FROM events WHERE guild_id = ? AND channel_id = ? AND event_type = ? "
+            "AND occurred_at <= ?",
+            (event.guild_id, event.channel_id, EventType.MESSAGE_DELETED.value,
+             event.utc_timestamp.isoformat()))
+        prefix = "discord:message-delete:"
+        return frozenset("discord:message:" + r["event_id"][len(prefix):] for r in rows
+                         if r["event_id"].startswith(prefix))
 
     async def relevant_reports(
         self, event: Event, query: str, *, current_only: bool = False

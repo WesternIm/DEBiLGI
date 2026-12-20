@@ -142,6 +142,16 @@ def thought_roles_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_ROLES", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_knowledge_enabled() -> bool:
+    """``DEBILGI_THOUGHT_KNOWLEDGE=1``: each record of meaning keeps where it came from (the
+    person said it, or said yes to the agent's own guess) and what it rests on. A record the
+    person has since said otherwise of is the past, not the present; a record from a message they
+    deleted is forgotten, and so is all that rested only on it. Off: every record stands as
+    before."""
+    return os.environ.get("DEBILGI_THOUGHT_KNOWLEDGE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were

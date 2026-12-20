@@ -2787,6 +2787,13 @@ class DialogueStructureLearning:
                     held.append(item)
             except (KeyError, TypeError, ValueError):
                 continue
+        from debilgi.config import thought_knowledge_enabled
+
+        if thought_knowledge_enabled():
+            # (knowledge) a position that rested on what no longer stands (the person has since
+            # said otherwise, or deleted it) is not held now: the honest limit stays
+            standing = {r.meaning_id for r in context.meaning_records}
+            held = [h for h in held if not set(h.get("grounds") or ()) - standing]
         if not held:
             return ()
         plans = [delivered_report_plan(reader_goal(context.structure), held[0])]
@@ -6059,7 +6066,10 @@ async def own_turn_history(database, guild_id: int, actor_id: int, before, limit
             # (roles) a guess put to the person to confirm («…, потому что …?») is no position
             and not (plan.get("clarification") and _roles_on_now())
             and not (basis_of(row) or {}).get("fantasy") else None,
-            "basis": basis_of(row) or {}})
+            "basis": basis_of(row) or {},
+            # (knowledge) the records the position rested on, when it kept them
+            "grounds": tuple(((plan.get("deliberation") or {}).get("grounds") or {}).get(
+                "records") or ())})
     hypotheses = await database.fetchall(
         "SELECT hypothesis_id,roles_json FROM continuous_cognition_hypotheses "
         "WHERE guild_id=? AND predicate_key='sleep_response'", (guild_id,))
