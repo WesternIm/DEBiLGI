@@ -149,6 +149,19 @@ def analyze_turn_form(
             link.relation == "ccomp" and linked.tokens[link.marker_index].lemma == "что"
             for link in linked.clause_links
         )
+        from debilgi.config import thought_roles_enabled
+
+        if question and thought_roles_enabled():
+            # (``DEBILGI_THOUGHT_ROLES``) asked «кто? что?», «что» that closes the marker
+            # opening a clause («потому что я не высыпаюсь») answers none: it joins the clause
+            joined = {
+                link.marker_index + 1 for link in linked.clause_links
+                if link.marker_index is not None
+                and link.marker_index + 1 < len(linked.tokens)
+                and linked.tokens[link.marker_index + 1].part_of_speech == "conjunction"
+            }
+            question = any(t.lemma == "что" and i not in joined
+                           for i, t in enumerate(linked.tokens))
     call = "attention_call" in functions or bool(words and len(words) <= 3 and re.fullmatch(
         r"а(?:л+[оауе]+|у+)", words[0]))
     # Surface inflections are cues, not a demand for a known predicate lemma.

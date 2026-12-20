@@ -2172,6 +2172,44 @@ def _says_otherwise(now: ClauseThought, then: ClauseThought, putting_right: bool
     return now.negated != then.negated
 
 
+def _cause_story(meanings, thought: ClauseThought) -> dict:
+    """(``DEBILGI_THOUGHT_ROLES``, causes) The whole story a cause belongs to, as remembered:
+    from its beginning (a cause memory holds no cause of) through the middle to its end (an
+    effect nothing further follows from). Each step is a record people said («X, потому что Y»);
+    the walk stops by what it finds, not by a count: no further record, or a step already in the
+    story (a circle). What stopped it is kept, so the agent knows where its knowing ends."""
+    causes = [r for r in meanings if r.kind == "cause" and len(r.premises) == 1 and r.conclusions]
+
+    def walk(key, back):
+        steps, seen, stop = [], {key}, "no_record"
+        while True:
+            nxt = next((r for r in causes if any(
+                proposition_key(t) == key for t in (r.conclusions if back else r.premises))), None)
+            if nxt is None:
+                break
+            following = nxt.premises[0] if back else nxt.conclusions[0]
+            k = proposition_key(following)
+            if k in seen:
+                stop = "circle"
+                break
+            seen.add(k)
+            steps.append((following, nxt.meaning_id))
+            key = k
+        return steps, stop
+
+    key = proposition_key(thought)
+    back, start_stop = walk(key, True)
+    forward, end_stop = walk(key, False)
+    told = {proposition_key(t) for t, _ in back}
+    if any(proposition_key(t) in told for t, _ in forward):
+        # a circle is one story: told once, from where it was asked
+        forward, end_stop = [], "circle"
+    story = [*(t for t, _ in reversed(back)), thought, *(t for t, _ in forward)]
+    return {"story": tuple(story), "asked_at": len(back),
+            "beginning": start_stop, "end": end_stop,
+            "records": tuple(m for _, m in (*back, *forward))}
+
+
 def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     recall = _plan_recall(context, goal)
     if recall:
@@ -2237,6 +2275,45 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return records
 
     query = meaning_query(context.prompt)
+    from debilgi.config import thought_roles_enabled
+
+    stepped_back, explained_run = False, []
+    if thought_roles_enabled() and query.kind == "cause" and context.prior_bot_turn:
+        # (causes) «а почему?» after the agent named a cause asks the cause of that cause: the
+        # story goes on a step back from where the agent stopped. The elliptical «почему?» is
+        # read as the request it follows, which the agent has just explained
+        prior_plan = context.prior_bot_turn.get("plan") or {}
+        said = prior_plan.get("reason")
+        if said and prior_plan.get("claim"):
+            from debilgi.language.dialogue_obligations import thought_from_data
+
+            try:
+                explained = proposition_key(thought_from_data(prior_plan["claim"]), signed=False)
+                from debilgi.language.dialogue_learning import ellipsis_variable
+
+                bare = ellipsis_variable(getattr(context, "turn_prompt", None) or context.prompt)
+                # the elliptical «а почему?» is read as the request it follows; what it asks of
+                # is the cause the agent just named, however far back the run has gone
+                if query.proposition is None or bare is not None and bare.get("role") == "cause":
+                    query = replace(query, proposition=thought_from_data(said))
+                    stepped_back = True
+                    # what this run of «а почему?» has already explained, from its first answer
+                    explained_run = list(((prior_plan.get("deliberation") or {}).get(
+                        "cause_story") or {}).get("explained") or [repr(explained)])
+                    asked = query.proposition
+                    # the goal follows the step back: it is the cause now asked of, not the
+                    # request the agent already answered
+                    goal = replace(
+                        goal, predicate=asked.predicate.lemma,
+                        subject=tuple(d.argument.head.lemma for d in asked.dependencies
+                                      if d.role == "subject"),
+                        topics=tuple(d.argument.head.lemma for d in asked.dependencies
+                                     if d.role != "subject"
+                                     and d.argument.head.part_of_speech == "noun"),
+                        known_roles=tuple((d.role, d.argument.head.lemma)
+                                          for d in asked.dependencies))
+            except (KeyError, TypeError, ValueError):
+                pass
     prompt_terms = tuple(content_lemmas(context.prompt))
     next_action_marker = next(
         (term for term in prompt_terms if term in _NEXT_ACTION_MARKERS),
@@ -2490,9 +2567,14 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             # Rules may still derive a new fact through the existing proof engine.
             if context.claim_result is not None and not proof.rule_ids and query.kind != "cause":
                 continue
-            if context.claim_result is not None:
+            if context.claim_result is not None and not stepped_back:
                 request = context.claim_result.query
                 roles = {d.role: argument_ref(d.argument) for d in proof.thought.dependencies}
+                if thought_roles_enabled() and request.speaker_id is not None:
+                    # (causes) these records are this person's own; an unbound «ты» in them is
+                    # the person («мне не нравится моя работа»: asked «кому?», the speaker)
+                    roles = {r: (f"discord:user:{request.speaker_id}" if ref == "concept:ты"
+                                 else ref) for r, ref in roles.items()}
                 if any(roles.get(role) != ref for role, ref in request.arguments if role != "*"):
                     continue
                 time = proof.thought.semantic_time
@@ -2582,9 +2664,44 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 proof.thought,
                 evidence=tuple(dict.fromkeys((*proof.claim_ids, *proof.source_event_ids))),
             )
+            if thought_roles_enabled() and query.kind == "cause":
+                # (causes) the records keep the person's own words («моя работа»); said back to
+                # them, «мой» is theirs, as the pronouns already are: «твоя работа»
+                def theirs(t):
+                    if t is None:
+                        return t
+                    return replace(t, dependencies=tuple(replace(d, argument=replace(
+                        d.argument, modifiers=tuple(
+                            replace(m, lemma=flip, surface=flip)
+                            if (flip := deictic_counterpart(m.lemma, possessives=True,
+                                                            inclusive_possessives=False))
+                            and m.part_of_speech in {"adjective", "pronoun"} else m
+                            for m in d.argument.modifiers)))
+                        for d in t.dependencies))
+
+                claim, reason = theirs(claim), theirs(reason)
+            plan = MessagePlan(goal, claim, reason=reason)
+            if thought_roles_enabled() and query.kind == "cause":
+                asked_key = repr(proposition_key(proof.thought, signed=False))
+                if stepped_back and asked_key in explained_run:
+                    # (causes) what is asked of now this run of «а почему?» already explained:
+                    # the story has closed on itself and a further step adds nothing new; the
+                    # walk stops here (a circle is said once, when it closes)
+                    return ()
+                explained_now = [*explained_run, asked_key]
+                story = _cause_story(meanings, proof.thought)
+                plan = replace(plan, deliberation={"cause_story": {
+                    "story": [" ".join(filter(None, (
+                        "не" if t.negated else "", t.predicate.lemma,
+                        *(d.argument.head.lemma for d in t.dependencies
+                          if d.role != "subject")))) for t in story["story"]],
+                    "beginning": story["beginning"], "end": story["end"],
+                    "asked_at": story["asked_at"], "length": len(story["story"]),
+                    "records": list(story["records"]), "stepped_back": stepped_back,
+                    "explained": explained_now}})
             return (
                 DerivedPlan(
-                    MessagePlan(goal, claim, reason=reason),
+                    plan,
                     "infer_from_learned_relations",
                     premises,
                     "почему" if query.kind == "cause" else "polarity",

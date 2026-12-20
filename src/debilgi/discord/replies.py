@@ -74,6 +74,7 @@ from debilgi.language.reference_answers import unrequested_definition
 from debilgi.language.request_focus import supported_alternative
 from debilgi.language.research_wait import LexicalResearchPending
 from debilgi.language.response_requirements import response_requirement
+from debilgi.config import thought_roles_enabled
 from debilgi.language.response_trace import ResponseTraceRepository
 from debilgi.language.semantic_assimilation import (
     SemanticAssimilationService,
@@ -160,6 +161,19 @@ def elided_subject(proposal):
         for d in claim.dependencies)
     return replace(proposal, plan=replace(proposal.plan, claim=replace(
         claim, dependencies=dependencies)))
+
+
+def _asks_of_the_person(plan, event) -> bool:
+    """(``DEBILGI_THOUGHT_ROLES``, causes) the not-knowing is about the person's own story: the
+    cause asked of is something they told of themselves, where the agent's memory ends."""
+    limit = plan.knowledge_limit
+    question = getattr(limit, "question", None) if limit is not None else None
+    if question is None:
+        return False
+    return any(d.role == "subject" and (
+        d.argument.head.participant_ref == f"discord:user:{event.actor_id}"
+        or d.argument.head.lemma == "ты" and not d.argument.head.participant_ref)
+        for d in question.dependencies)
 
 class _InnerFailure:
     """The first pass failed inside (4.40): the reason, for the repair pass."""
@@ -2084,6 +2098,13 @@ class SafeMentionReplyService:
                                 "unresolved_requirement": "explain_reason"
                                 if proposal.operation
                                 in {"ask_unbound_variable", "bind_delivered_variable", "repair"}
+                                # (``DEBILGI_THOUGHT_ROLES``) an honest limit leaves a required
+                                # explanation unresolved, as the night's limit does: the chain of
+                                # causes ends where memory has no further one
+                                or (thought_roles_enabled()
+                                    and proposal.plan.status == "express_limit"
+                                    and response_requirement(context.prompt) == "explain_reason"
+                                    and _asks_of_the_person(proposal.plan, event))
                                 else "review_prior_claim"
                                 if proposal.operation == "verify_reported_position"
                                 and not proposal.premises

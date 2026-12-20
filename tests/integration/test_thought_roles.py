@@ -121,3 +121,56 @@ def test_people_s_why_is_asked_where_they_asked_it():
 
 def test_the_cause_a_line_tells_answers_why():
     assert _roles("я устал, потому что работал")["cause_clause"] == ("потому что работал",)
+
+
+def test_the_what_of_because_does_not_make_a_question(monkeypatch):
+    line = "мне не нравится моя работа, потому что я не высыпаюсь"
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    assert analyze_turn_form(line).kind != "question"
+    assert analyze_turn_form("что ты делаешь").kind == "question"
+    monkeypatch.delenv("DEBILGI_THOUGHT_ROLES")
+    assert analyze_turn_form(line).kind == "question"
+
+
+def _causes(*lines):
+    from debilgi.language.semantic_graph import extract_meanings
+
+    return tuple(r for i, line in enumerate(lines) for r in extract_meanings(line, f"e{i}"))
+
+
+def test_a_cause_is_kept_with_the_subject_s_own_words(monkeypatch):
+    from debilgi.language.semantic_graph import meaning_query, proposition_key
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    records = _causes("мне не нравится моя работа, потому что я не высыпаюсь")
+    asked = meaning_query("почему мне не нравится моя работа?").proposition
+    assert any(r.kind == "cause" and proposition_key(r.conclusions[0]) == proposition_key(asked)
+               for r in records)
+
+
+def test_the_whole_story_has_a_beginning_and_an_end(monkeypatch):
+    from debilgi.language.generative_planner import _cause_story
+    from debilgi.language.semantic_graph import parse_proposition
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    records = _causes("мне не нравится работа, потому что я не высыпаюсь",
+                      "я не высыпаюсь, потому что не могу уснуть",
+                      "я не могу уснуть, потому что пью кофе")
+    story = _cause_story(records, parse_proposition("я не высыпаюсь"))
+    assert [t.predicate.lemma for t in story["story"]] == ["пить", "мочь", "высыпаться",
+                                                          "нравиться"]
+    assert story["asked_at"] == 2
+    assert (story["beginning"], story["end"]) == ("no_record", "no_record")
+
+
+def test_a_circle_of_causes_is_told_once(monkeypatch):
+    from debilgi.language.generative_planner import _cause_story
+    from debilgi.language.semantic_graph import parse_proposition
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    records = _causes("я не сплю, потому что не могу уснуть",
+                      "я не могу уснуть, потому что пью кофе",
+                      "я пью кофе, потому что не сплю")
+    story = _cause_story(records, parse_proposition("я не сплю"))
+    assert [t.predicate.lemma for t in story["story"]] == ["пить", "мочь", "спать"]
+    assert story["beginning"] == "circle"

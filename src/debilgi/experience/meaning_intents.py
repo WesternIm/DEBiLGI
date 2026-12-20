@@ -612,10 +612,15 @@ class MeaningIntentRepository:
         def causal_answer(proposal):
             from dataclasses import replace
 
+            stepped_back = ((proposal.plan.deliberation or {}).get("cause_story") or {}).get(
+                "stepped_back")
             return bool(
                 proposal.plan.reason and proposal.premises
                 and objective.question_word in {"почему", "зачем"}
-                and _supports(replace(objective, question_word=None), proposal.plan.claim)
+                # (``DEBILGI_THOUGHT_ROLES``) «а почему?» after a named cause asks of that cause:
+                # the claim is the cause just said, not the request it explained
+                and (stepped_back
+                     or _supports(replace(objective, question_word=None), proposal.plan.claim))
             )
 
         def committed_reaction(proposal):

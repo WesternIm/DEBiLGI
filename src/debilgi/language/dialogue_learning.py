@@ -4049,6 +4049,18 @@ class DialogueStructureLearning:
         if variable["role"] == "cause" and prior and prior["plan"].get(
             "claim", {}).get("predicate_class") == "dialogue_act":
             return None  # explain the observed act, not an invented event cause
+        from debilgi.config import thought_roles_enabled
+
+        beginning = False
+        if (thought_roles_enabled() and variable["role"] == "cause" and prior and not limited
+                and prior["plan"].get("reason")):
+            # (causes) the agent's last answer named a cause: «а почему?» asks the cause of that
+            # cause, a step further back in the story; the remembered records answer it, unless
+            # that cause is where the story begins: then the agent knows no further, and says so
+            story = (prior["plan"].get("deliberation") or {}).get("cause_story") or {}
+            if not (story.get("asked_at") == 1 and story.get("beginning") == "no_record"):
+                return None
+            beginning = True
         if variable["role"] == "cause" and prior and not limited and prior.get("basis"):
             explained = await self.explain_delivered_basis(event, context, prior)
             if explained is not None:
@@ -4064,6 +4076,7 @@ class DialogueStructureLearning:
             # The cause asked after an admitted limit is the cause of the limit itself
             # (the epistemic statement), never of the queried event it did not assert.
             content = (data.get("claim") if limited else
+                       data.get("reason") if beginning else
                        (data.get("knowledge_limit") or {}).get("question") or data.get("claim"))
             if (variable["role"] == "attribute" and content
                     and content.get("predicate_class") == "dialogue_act"):
@@ -5994,6 +6007,14 @@ def own_turn_plan(context, decision):
 
     prior = context.prior_bot_turn
     data = prior["plan"]
+    from debilgi.config import thought_roles_enabled
+
+    if thought_roles_enabled() and data.get("reason") and not data.get("knowledge_limit"):
+        variable = ellipsis_variable(context.prompt)
+        if variable is not None and variable["role"] == "cause":
+            # (causes) «а почему?» after a named cause asks for the next step back in the
+            # story, not for a retelling of what was said
+            return None
     evidence = (prior.get("receipt_id", prior["prompt_event_id"]),)
     goal = reader_goal(context.structure)
     limit = data.get("knowledge_limit")

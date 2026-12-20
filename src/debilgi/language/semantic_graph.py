@@ -2741,7 +2741,11 @@ def parse_proposition(
     if language and predicate_class == "copular" and nominal and not argument(
             tuple(c.predicate_complement_indices), "predicate_complement"):
         return None
-    if language and subjects:
+    from debilgi.config import thought_roles_enabled
+
+    if (language or thought_roles_enabled()) and subjects:
+        # (``DEBILGI_THOUGHT_ROLES``: also in what is kept as a fact, asked «какой?» the
+        # subject's own word answers it: «мне не нравится моя работа»)
         # «Как твои дела?»: a word that only modifies the subject (an «amod» arc to it and no
         # copular arc of its own) belongs to the subject, not to what is said about it
         head_index = subjects[0].index
@@ -2750,7 +2754,13 @@ def parse_proposition(
         attached = [t for t in tokens if t.index not in used and t.index not in copular
                     and t.part_of_speech == "adjective" and any(
                         a.head_index == head_index and a.dependent_index == t.index
-                        and a.relation == "amod" for a in structure.dependencies)]
+                        and a.relation == "amod" for a in structure.dependencies)
+                    # (roles, outside the thought reader) only a content word standing before
+                    # a noun subject: «моя работа», never «такое» in «что такое плед?» or the
+                    # «сам» of «сам ты тупой»
+                    and (language or (subjects[0].part_of_speech == "noun"
+                                      and t.index < head_index
+                                      and t.semantic_role == "unassigned_content"))]
         if attached:
             at = next(i for i, d in enumerate(dependencies) if d.role == "subject")
             subject_argument = dependencies[at].argument
