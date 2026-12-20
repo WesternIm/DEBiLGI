@@ -784,6 +784,10 @@ def evaluation_tone_forms(prompt, rows, *, reaction="evaluation", recovery=False
     return tuple(result)
 
 
+# the role a part opened by a learned word plays for the part it belongs to (the relation of
+# people's clause links); a cause is kept apart from the verb's own «почему?» argument
+_OPENED_ROLE = {"cause": "cause_clause", "cause_or_condition": "condition"}
+OPENED_ROLES = frozenset({"time", "condition", "concession", "cause_clause"})
 _QUESTION_WORDS = frozenset({"когда", "где", "куда", "откуда", "кому", "кого", "кем", "чем",
                              "сколько", "почему", "зачем", "кто", "что", "как"})
 # The agent's own role labels, with the parser roles that carry them in Russian and the
@@ -901,6 +905,21 @@ class AskedWords:
         markers = {lemma: role for (lemma, role), people in sorted(opened.items())
                    if len(people) >= 3}
         return cls(tuple(sorted(result.items())), tuple(sorted(markers.items())))
+
+
+def unfinished_part(structure, asked: AskedWords | None):
+    """(``DEBILGI_THOUGHT_ROLES``) The role of a line that is only a part opened by a word people
+    open such parts with («если придёшь» → condition), with no clause of its own besides; None
+    for any other line."""
+    words = [t for t in structure.tokens if t.semantic_role != "punctuation"]
+    if (asked is None or len(structure.clauses) != 1 or not words
+            or structure.clauses[0].clause_kind == "question"
+            or structure.clauses[0].predicate_index is None):
+        return None
+    verb = structure.tokens[structure.clauses[0].predicate_index]
+    if verb.part_of_speech != "verb" or not verb.morphology_known:
+        return None
+    return dict(asked.markers).get(words[0].lemma)
 
 
 def role_answers(structure, asked: AskedWords | None = None) -> tuple[tuple[str, tuple], ...]:
@@ -4241,32 +4260,39 @@ class DialogueStructureLearning:
 
     async def _unfinished_clause_plan(self, event, context, reason, *, allowed, irritation,
                                       boredom) -> tuple:
-        """(``DEBILGI_THOUGHT_ROLES``) A line that is only the time of something left unsaid
-        («пока ты спал»): asked of itself, it answers «когда?» and nothing answers «что?». It is
-        opened by a word people of this server open such a clause with, and has no clause of
-        its own besides. The agent asks the missing part back in the person's words, turned to
-        itself: «что пока я спал?»."""
+        """(``DEBILGI_THOUGHT_ROLES``) A line that is only the time, the condition or the cause
+        of something left unsaid («пока ты спал», «если придёшь», «потому что ты опоздал»):
+        asked of itself, it answers «когда?», «при каком условии?» or «почему?», and nothing
+        answers «что?». It is opened by a word people of this server open such a part with,
+        and has no clause of its own besides. Said right after the agent's question it is an
+        answer, not a part left unsaid. The agent asks the missing part back in the person's
+        words, turned to itself: «Что пока я спал?», «Что если я приду?»."""
         from debilgi.config import thought_roles_enabled
 
         form = context.turn_form
         if (not thought_roles_enabled() or not allowed or boredom is None or form is None
                 or not form.addressed or event.guild_id is None
+                or getattr(form, "prior_bot_move", None) == "question"
                 or (irritation is not None
                     and (irritation.hostile or irritation.value > irritation.sensitivity))):
             return ()
         structure = context.structure
+        role = unfinished_part(structure, await self.asked_words(event))
+        if role is None:
+            return ()
         words = [t for t in structure.tokens if t.semantic_role != "punctuation"]
-        if (len(structure.clauses) != 1 or structure.clauses[0].clause_kind == "question"
-                or not words or structure.clauses[0].predicate_index is None):
-            return ()
-        verb = structure.tokens[structure.clauses[0].predicate_index]
-        asked = await self.asked_words(event)
-        if (asked is None or dict(asked.markers).get(words[0].lemma) != "time"
-                or verb.part_of_speech != "verb" or not verb.morphology_known):
-            return ()
+        clause = structure.clauses[0]
+        verb = structure.tokens[clause.predicate_index]
+        opener = []
+        for token in words:
+            if token.semantic_role not in {"function_word", "pragmatic_marker"}:
+                break
+            opener.append(token)
         turned = {"ты": ("я", "first"), "я": ("ты", "second")}
-        subject = next((structure.tokens[i] for i in structure.clauses[0].subject_indices), None)
-        if subject is None or subject.lemma not in turned:
+        subject = next((structure.tokens[i] for i in clause.subject_indices), None)
+        said = (subject.lemma if subject is not None
+                else {"addressee": "ты", "speaker": "я"}.get(clause.implicit_subject))
+        if said not in turned:
             return ()
         from debilgi.language.communication import MessagePlan, reader_goal
         from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
@@ -4280,14 +4306,15 @@ class DialogueStructureLearning:
         source = await self._words_seen(event, "что", "что")
         if source is None:
             return ()
-        pronoun, person = turned[subject.lemma]
+        pronoun, person = turned[said]
         features = dict(verb.grammatical_features)
         if "person" in features:
             features["person"] = person
+        marker = " ".join(t.surface.casefold() for t in opener)
         thought = ClauseThought(
             ConceptLexeme(verb.lemma, verb.surface, "verb", tuple(features.items())),
-            (SemanticDependency("time", ConceptArgument(ConceptLexeme(
-                words[0].lemma, words[0].surface.casefold(), words[0].part_of_speech or "adverb"))),
+            (SemanticDependency(_OPENED_ROLE.get(role, role), ConceptArgument(
+                ConceptLexeme(marker, marker, "adverb"))),
              SemanticDependency("subject", ConceptArgument(ConceptLexeme(
                  pronoun, pronoun, "pronoun", (("number", "singular"), ("person", person))))),
              SemanticDependency("topic", ConceptArgument(ConceptLexeme("что", "что", "pronoun")))),
@@ -5170,6 +5197,15 @@ class DialogueStructureLearning:
         answer this one, through the existing bridge (activation × 0.45), when the form shares
         content with this turn. Off, nothing changes."""
         await self._load_analysis_cache()
+        from debilgi.config import thought_roles_enabled
+
+        if (thought_roles_enabled() and event.turn_form.addressed
+                and (await self.turn_form_for(event)).prior_bot_move != "question"
+                and unfinished_part(exchange_analysis(prompt)[0],
+                                    await self.asked_words(event)) is not None):
+            # (``DEBILGI_THOUGHT_ROLES``) a part with its main part left unsaid («потому что ты
+            # опоздал») takes no ready reaction («ок!»): the missing part is asked back
+            return ()
         _, act, features = exchange_analysis(prompt)
         reaction = ("acknowledgment" if accepting_report else
                     reactive_act(prompt) or analyze_turn_form(prompt).kind)

@@ -590,10 +590,14 @@ def _realize_thought_deterministic(
     predicate_roles -= {*heads, "comparison"} - {"action_complement"}
     from debilgi.config import thought_roles_enabled
 
-    # (``DEBILGI_THOUGHT_ROLES``) the time of a clause («пока я спал») is no argument of its
-    # verb: it is said, before the clause, and the verb's valency is not asked about it.
-    timed = thought_roles_enabled() and "time" in role_values
-    predicate_roles -= {"time"} if timed else set()
+    # (``DEBILGI_THOUGHT_ROLES``) the time, the condition or the cause of a clause («пока я
+    # спал», «если я приду») is no argument of its verb: it is said before the clause, and the
+    # verb's valency is not asked about it.
+    from debilgi.language.dialogue_learning import OPENED_ROLES
+
+    opened = [r for r in role_values if r in OPENED_ROLES] if thought_roles_enabled() else []
+    timed = bool(opened)
+    predicate_roles -= set(opened)
     valency = assess_predicate_valency(
         thought.predicate.lemma,
         present_roles=frozenset(predicate_roles),
@@ -673,7 +677,7 @@ def _realize_thought_deterministic(
     )
     default = tuple(role for role in base_order if role in present_roles)
     if timed:
-        default = ("time", *default)
+        default = (*opened, *default)
     orders.append((default, 0.86, "productive_grammar", None))
     if (thought.focus_role in present_roles and thought.focus_role != "predicate"
             and (thought.focus_role != "subject" or thought.clause_kind == "question")):

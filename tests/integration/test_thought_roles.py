@@ -82,3 +82,13 @@ def test_the_time_of_a_clause_is_said_before_it(monkeypatch):
     assert realize_thought(thought, limit=1)[0].text == "Что пока я спал?"
     monkeypatch.delenv("DEBILGI_THOUGHT_ROLES")
     assert "пока" not in realize_thought(thought, limit=1)[0].text.casefold()
+
+
+def test_a_line_that_is_only_an_opened_part_is_unfinished():
+    from debilgi.language.dialogue_learning import unfinished_part
+
+    asked = AskedWords(markers=(("если", "condition"), ("пока", "time"), ("потому", "cause")))
+    assert unfinished_part(exchange_analysis("если придёшь")[0], asked) == "condition"
+    assert unfinished_part(exchange_analysis("потому что ты опоздал")[0], asked) == "cause"
+    assert unfinished_part(exchange_analysis("пока ты спал, я поел")[0], asked) is None
+    assert unfinished_part(exchange_analysis("если придёшь")[0], AskedWords()) is None
