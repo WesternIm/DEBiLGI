@@ -152,6 +152,14 @@ def thought_knowledge_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_concepts_enabled() -> bool:
+    """``DEBILGI_THOUGHT_CONCEPTS=1`` (Я8): the agent's thinking goes by what a reading marked
+    (a link of identity, a name) and not by Russian words, so that it can reason the same on its
+    own concept numbers, the words being only bound to them. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_CONCEPTS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were

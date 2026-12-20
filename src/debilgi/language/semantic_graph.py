@@ -1178,6 +1178,12 @@ def _owned_by_speaker(argument: ConceptArgument) -> bool:
         m.lemma in _SPEAKER_OWNERS for m in argument.modifiers)
 
 
+def _concepts() -> bool:
+    from debilgi.config import thought_concepts_enabled
+
+    return thought_concepts_enabled()
+
+
 def named(lemma: str) -> bool:
     """The word, as its own lemma, is a name of a person or a place («Света», not «свет»)."""
     return any(r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(
@@ -1196,8 +1202,8 @@ def _identities(facts) -> tuple[tuple[ConceptArgument, ConceptArgument], ...]:
     found = []
     for fact in facts:
         if (fact.predicate_class != "copular" or fact.clause_kind == "question" or fact.negated
-                or fact.predicate.lemma != "быть"):
-            continue
+                or (fact.predicate.lemma != "быть" and not _concepts())):
+            continue  # (Я8) the reading's mark of identity, not the Russian copula, says it
         roles = {d.role: d.argument for d in fact.dependencies}
         if set(roles) != {"subject", "predicate_complement"}:
             continue
@@ -1355,6 +1361,10 @@ def rule_key(premises: tuple[ClauseThought, ...], conclusion: ClauseThought) -> 
 
 
 def _name(lexeme: ConceptLexeme) -> bool:
+    if lexeme.entity_kind == "name" and _concepts():
+        # (Я8) a concept the binding of words marked as a name: no dictionary of Russian names
+        # is asked in thinking
+        return lexeme.part_of_speech in _NOUNS
     return (lexeme.entity_kind != _VARIABLE and lexeme.part_of_speech in _NOUNS
             and named(lexeme.lemma))
 
