@@ -72,6 +72,12 @@ _RELATIVE = {
     "здесь",
 }
 _MODALS = {"мочь", "уметь", "хотеть"}
+
+
+def _roles_reading() -> bool:
+    from debilgi.config import thought_roles_enabled
+
+    return thought_roles_enabled()
 _THIRD_PERSON = {"он", "она", "оно", "они"}
 
 
@@ -2639,8 +2645,16 @@ def parse_proposition(
         # (4.41, opt-in, flag only) the object of a question retold by the agent is kept:
         # «ты любишь спать?» asks about «спать», whatever the verb that governs the infinitive
         action_object and marker_free and predicate is not None and len(infinitives) == 1
+    ) or (
+        # (roles) any verb that governs an action («пытаюсь бросить курить»): the action is what
+        # it is about; a second infinitive right after the first is the first one's own object
+        _roles_reading() and predicate is not None and infinitives
+        and "?" not in text and c.clause_kind == "statement" and predicate.lemma != "быть"
+        and infinitives[0].index > predicate.index and (
+            len(infinitives) == 1 or len(infinitives) == 2
+            and infinitives[1].index == infinitives[0].index + 1)
     ):
-        if len(infinitives) != 1:
+        if len(infinitives) != 1 and not (_roles_reading() and len(infinitives) == 2):
             return None
         predicate_class = "modal"
         action = infinitives[0]
@@ -2652,6 +2666,13 @@ def parse_proposition(
         )
         used.add(action.index)
         action_index = action.index
+        if len(infinitives) == 2:
+            inner = infinitives[1]
+            dependencies.append(SemanticDependency(
+                "direct_object", ConceptArgument(ConceptLexeme(
+                    inner.lemma, inner.lemma, "verb", (("mood", "infinitive"),))),
+                head="action_complement"))
+            used.add(inner.index)
     elif infinitives:
         return None
     positions: dict[str, int] = {}

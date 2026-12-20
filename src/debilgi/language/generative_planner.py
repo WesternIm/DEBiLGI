@@ -989,13 +989,21 @@ def self_inquiry(context, roles=()) -> tuple[dict, ...]:
     turn beside the other self-questions."""
     from debilgi.language.semantic_graph import read_thoughts
 
-    said = [t for t in read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    read = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    said = [t for t in read
             if t.clause_kind == "statement" and any(
                 d.role in {"subject", "indirect_object"} and d.argument.head.lemma == "ты"
                 and not d.argument.modifiers for d in t.dependencies)]
     if not said:
         return ()
     meanings = tuple(context.meaning_records)
+    frame = None
+    if any(link.relation == "ccomp" for link in context.structure.clause_links) and said[0] in read:
+        # «я считаю, что ты не прав»: what the person holds is the clause after «что»; it is
+        # what «почему?» is asked of, while the verb that frames it is what invites the question
+        content = read[read.index(said[0]) + 1:]
+        if content and not any(d.role != "subject" for d in said[0].dependencies):
+            frame, said = said[0], [content[0]]
     # «я опять не высыпаюсь» is the same state as «я не высыпаюсь»: a word that only says how
     # or how often does not make it another one
     thought = replace(said[0], dependencies=tuple(
@@ -1033,7 +1041,9 @@ def self_inquiry(context, roles=()) -> tuple[dict, ...]:
             opened_by=len(steps) - 1)
         steps[-1]["only_the_person_knows"] = True
         steps_of[id(steps)] = (thought, None, None)
-        return _with_thought(steps, steps_of)
+        result = _with_thought(steps, steps_of)
+        result.frame = frame
+        return result
     ask("cause", f"почему {name(thought)}?", name(before), story["records"][:1])
     steps_of[id(steps)] = (thought, before, story["records"][0])
     turned, kept = _what_if(meanings, replace(before, negated=not before.negated))
@@ -1059,6 +1069,7 @@ class Inquiry(tuple):
     thought = None
     cause = None
     record = None
+    frame = None  # the verb that frames what the person holds («считаю, что …»), if any
 
 
 def _with_thought(steps, steps_of):
@@ -1097,8 +1108,9 @@ def inquiry_plans(context, inquiry, asked=None) -> tuple:
                            deliberation={"self_inquiry": list(inquiry)})
         return (DerivedPlan(plan, "check_told_cause", (SemanticEvidence(
             inquiry.record, "learned_cause", context.prompt, said),), "почему"),)
+    invites = (getattr(inquiry, "frame", None) or thought).predicate.lemma
     if any(step.get("only_the_person_knows") for step in inquiry) and asked is not None and (
-            thought.predicate.lemma in asked.why_of):
+            invites in asked.why_of):
         why = SemanticDependency("cause", ConceptArgument(ConceptLexeme(
             "почему", "почему", "adverb")))
         question = replace(said, clause_kind="question", focus_role="cause",

@@ -532,6 +532,12 @@ def _close_sentence(thought: ClauseThought, body: str) -> str:
     return body[:1].upper() + body[1:] + punctuation if body else ""
 
 
+def _roles() -> bool:
+    from debilgi.config import thought_roles_enabled
+
+    return thought_roles_enabled()
+
+
 def _thought_content() -> bool:
     from debilgi.config import thought_content_enabled
 
@@ -997,6 +1003,10 @@ def _case_for_role(
 def _render_argument(
     argument: ConceptArgument, *, case: str | None, predicative: bool = False
 ) -> str:
+    if (argument.head.part_of_speech == "verb"
+            and dict(argument.head.features).get("mood") == "infinitive" and _roles()):
+        # (roles) an action inside another («бросить курить»): said as it is, unchanged
+        return " ".join((argument.preposition or "", argument.head.lemma)).strip()
     head_features = _inferred_head_features(argument.head)
     requested: dict[str, str] = {}
     if case:

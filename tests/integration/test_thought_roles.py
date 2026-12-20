@@ -438,3 +438,27 @@ def test_a_book_is_read_not_lived():
     book = SimpleNamespace(source="corpus_book_telegram_why")
     assert is_book(book) and not is_book(SimpleNamespace(source="discord"))
     assert source_kind(SimpleNamespace(source="book:telegram")) == "corpus_form"  # no one's fact
+
+
+def test_why_is_asked_of_an_attempt_and_of_what_is_held(monkeypatch):
+    from types import SimpleNamespace
+
+    from debilgi.language.communication import ResponseComposer
+    from debilgi.language.dialogue_learning import role_answers
+    from debilgi.language.generative_planner import inquiry_plans, self_inquiry
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_ROLES", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
+    asked = AskedWords(why=("почему",), why_of=("пытаться", "считать"))
+
+    def say(line):
+        structure = analyze_structured_utterance(line)
+        context = SimpleNamespace(prompt=line, written_prompt=line, structure=structure,
+                                  meaning_records=(), source_event_id="now")
+        found = self_inquiry(context, role_answers(exchange_analysis(line)[0]))
+        return [s.text for p in inquiry_plans(context, found, asked)
+                for s in ResponseComposer(structure).compose(p.plan, ())][:1]
+
+    assert say("я пытаюсь бросить курить") == ["Почему ты пытаешься бросить курить?"]
+    assert say("я считаю, что ты не прав") == ["Почему я не прав?"]
