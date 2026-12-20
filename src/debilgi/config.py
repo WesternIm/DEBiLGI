@@ -160,6 +160,14 @@ def thought_concepts_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_self_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SELF=1``: the agent holds no ready view of itself (that it is a learning
+    companion, that its thinking develops, that it feels interest); it knows of itself only what
+    its own record shows, as of anyone else, and may not know. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SELF", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were

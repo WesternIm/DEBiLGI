@@ -2780,8 +2780,9 @@ class DialogueStructureLearning:
             return ()
         key = meaning_key(asked)
         held = []
-        for item in await own_turn_history(
-                self._database, event.guild_id, event.actor_id, event.utc_timestamp):
+        history = await own_turn_history(
+            self._database, event.guild_id, event.actor_id, event.utc_timestamp)
+        for item in history:
             try:
                 if item["claim"] and meaning_key(thought_from_data(item["claim"])) == key:
                     held.append(item)
@@ -2794,6 +2795,10 @@ class DialogueStructureLearning:
             # said otherwise, or deleted it) is not held now: the honest limit stays
             standing = {r.meaning_id for r in context.meaning_records}
             held = [h for h in held if not set(h.get("grounds") or ()) - standing]
+        if not held and _self_on():
+            # (self) the agent is one more one it knows of by its own record: a question about
+            # it is answered on what it itself said before, as one about anyone on what they did
+            return self._answer_on_own_record(event, context, asked, history)
         if not held:
             return ()
         plans = [delivered_report_plan(reader_goal(context.structure), held[0])]
@@ -2803,6 +2808,49 @@ class DialogueStructureLearning:
             if explained is not None:
                 plans.append(explained)
         return tuple(plans)
+
+    def _answer_on_own_record(self, event, context, asked, history) -> tuple:
+        """(``DEBILGI_THOUGHT_SELF``) «что ты любишь?» answered on the agent's own earlier
+        statements about itself, the same way a question about anyone is answered on their
+        records (``moves_on_records``): only an answer, never a guess about itself."""
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
+        from debilgi.language.semantic_graph import (
+            _ME,
+            _about,
+            moves_on_records,
+            proposition_key,
+        )
+
+        if asked.clause_kind != "question" or not _about(asked, _ME):
+            return ()
+        own = []
+        for item in history:
+            try:
+                thought = thought_from_data(item["claim"]) if item["claim"] else None
+            except (KeyError, TypeError, ValueError):
+                continue
+            if thought is not None and _about(thought, _ME):
+                own.append((replace(thought, evidence=(item["receipt_id"],)), item))
+        if not own:
+            return ()
+        kind, answer = moves_on_records(asked, tuple(t for t, _ in own))[0]
+        if kind != "answer":
+            return ()
+        used = [item for t, item in own
+                if f"answer_on:{proposition_key(t)!r}" in answer.evidence]
+        if not used:
+            return ()
+        plan = MessagePlan(reader_goal(context.structure),
+                           replace(answer, clause_kind="statement", confidence=0.86),
+                           mixture=(("known", 1.0),),
+                           deliberation={"grounds": {"kind": "own_record", "records": [
+                               u["receipt_id"] for u in used], "steps": 1, "enough": True,
+                               "missing": []}})
+        return (DerivedPlan(plan, "infer_on_records", tuple(
+            SemanticEvidence(u["receipt_id"], "sent_turn", u["text"], thought_from_data(
+                u["claim"])) for u in used)),)
 
     async def supposition_plans(self, event, context, planning) -> tuple:
         """A marked supposition instead of a bare limit, when the person asks for one.
@@ -7101,3 +7149,9 @@ def computed_contact_form(event, prompt, rows):
                         ("meaning:perform_contact",), (), (), (), (), (("reaction", 1.0),),
                     ),)
     return ()
+
+
+def _self_on() -> bool:
+    from debilgi.config import thought_self_enabled
+
+    return thought_self_enabled()

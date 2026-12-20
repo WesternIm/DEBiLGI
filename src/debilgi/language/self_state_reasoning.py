@@ -202,6 +202,15 @@ def reason_about_self_state(
             ("discord_runtime_environment", "non_physical_agent_location"),
         )
 
+    from debilgi.config import thought_self_enabled
+
+    if thought_self_enabled() and frame.state in {
+            "self_reflection", "affective_state", "cognitive_level"}:
+        # (self) no ready view of itself: what it is, feels or how it thinks is for its own
+        # record to show, as of anyone; with nothing there it does not know yet
+        return SelfStateResolution(None, frame.state, None, frame.confidence * 0.6,
+                                   ("self_not_observed",))
+
     if frame.state == "self_reflection":
         return SelfStateResolution(
             _self_reflection_thought(frame),
