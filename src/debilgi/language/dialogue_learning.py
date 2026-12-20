@@ -2809,6 +2809,52 @@ class DialogueStructureLearning:
                 plans.append(explained)
         return tuple(plans)
 
+    async def reasoning_record(self, event) -> tuple:
+        """(``DEBILGI_THOUGHT_SURPRISE``) The agent's own record of its ways of guessing with
+        this person: each guess it said, and whether what the person said after it confirmed
+        it, refuted it, or left it open (``guess_outcomes``)."""
+        from debilgi.config import thought_surprise_enabled
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.generative_planner import guess_outcomes
+
+        if not thought_surprise_enabled() or event.actor_id is None:
+            return ()
+        history = await own_turn_history(
+            self._database, event.guild_id, event.actor_id, event.utc_timestamp)
+        guesses = []
+        for item in history:
+            if not item.get("guess"):
+                continue
+            way, data = item["guess"]
+            try:
+                guesses.append((item["sent_at"], way, thought_from_data(data)))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not guesses:
+            return ()
+        rows = await self._database.fetchall(
+            "SELECT thought_json, source_time FROM meaning_claims WHERE guild_id = ? "
+            "AND speaker_id = ? AND source_kind != 'corpus_form' AND source_time < ? "
+            "ORDER BY source_time DESC LIMIT 512",
+            (event.guild_id, event.actor_id, event.utc_timestamp.isoformat()))
+        said = [(r["source_time"], thought_from_data(json.loads(r["thought_json"])))
+                for r in rows]
+        answers = await self._database.fetchall(
+            "SELECT kind, observed_at, record_json FROM language_meaning_records "
+            "WHERE guild_id = ? AND speaker_id = ? AND kind IN ('cause', 'refuted') "
+            "AND observed_at < ?",
+            (event.guild_id, event.actor_id, event.utc_timestamp.isoformat()))
+        for row in answers:
+            data = json.loads(row["record_json"])
+            if data.get("origin") != "supposed":
+                continue
+            for thought in data.get("conclusions") or ():
+                effect = thought_from_data(thought)
+                if row["kind"] == "refuted":
+                    effect = replace(effect, negated=not effect.negated)
+                said.append((row["observed_at"], effect))
+        return guess_outcomes(guesses, said, event.actor_id)
+
     def _answer_on_own_record(self, event, context, asked, history) -> tuple:
         """(``DEBILGI_THOUGHT_SELF``) «что ты любишь?» answered on the agent's own earlier
         statements about itself, the same way a question about anyone is answered on their
@@ -6117,7 +6163,9 @@ async def own_turn_history(database, guild_id: int, actor_id: int, before, limit
             "basis": basis_of(row) or {},
             # (knowledge) the records the position rested on, when it kept them
             "grounds": tuple(((plan.get("deliberation") or {}).get("grounds") or {}).get(
-                "records") or ())})
+                "records") or ()),
+            # (surprise) what kind of guess the turn was, and what it guessed
+            "guess": _guess_way(plan)})
     hypotheses = await database.fetchall(
         "SELECT hypothesis_id,roles_json FROM continuous_cognition_hypotheses "
         "WHERE guild_id=? AND predicate_key='sleep_response'", (guild_id,))
@@ -7155,3 +7203,16 @@ def _self_on() -> bool:
     from debilgi.config import thought_self_enabled
 
     return thought_self_enabled()
+
+
+def _guess_way(plan: dict):
+    """(surprise) (way, guessed thought data) of a turn that said a guess of the agent's own:
+    a doing carried over from like things, or a world supposed «а если бы»; else ``None``."""
+    claim = plan.get("claim") or {}
+    evidence = claim.get("evidence") or ()
+    if any(str(e).startswith("carried_from:") for e in evidence):
+        return ("carried", claim)
+    what_if = ((plan.get("deliberation") or {}).get("what_if") or {}).get("check")
+    if what_if:
+        return ("supposed", what_if.get("effect"))
+    return None

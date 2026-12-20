@@ -65,6 +65,9 @@ class ReplyContext:
     hedges: tuple[tuple[str, int], ...] = ()
     # (dispute) places this server's people keep one thing in: (verb, role, tense)
     single_places: frozenset = frozenset()
+    # (surprise) the agent's own record of its ways of guessing with this person:
+    # way → (confirmed, refuted, not known yet)
+    reasoning_record: tuple[tuple[str, tuple[int, int, int]], ...] = ()
     # (answer on records) the turn as written, its capitals kept: names are read by them
     written_prompt: str = ""
     # (answer on records) this server's word vectors (Н6), for a rule to reach a word alike

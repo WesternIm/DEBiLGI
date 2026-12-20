@@ -168,6 +168,15 @@ def thought_self_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_surprise_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
+    person says after it confirms or refutes it, and the agent keeps the record of each way of
+    guessing (carrying a doing over, supposing «а если бы»). A way it was more often wrong in
+    than right with this person it no longer says as a guess, but asks. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SURPRISE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were
