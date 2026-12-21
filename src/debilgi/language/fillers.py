@@ -43,6 +43,7 @@ class Openers:
 
     lines: int = 0
     words: Counter = field(default_factory=Counter)
+    people: dict = field(default_factory=dict)
     commas: Counter = field(default_factory=Counter)
     capitals: Counter = field(default_factory=Counter)
 
@@ -62,10 +63,10 @@ def opener(line: str) -> tuple[str, bool, bool] | None:
 
 
 def learn_openers(lines) -> dict[str, Openers]:
-    """``lines``: (text, kind) of people's lines; kind is "answer", "question" or "statement".
-    Returns kind → :class:`Openers`."""
+    """``lines``: (text, kind) or (text, kind, person) of people's lines; kind is "answer",
+    "question" or "statement". Returns kind → :class:`Openers`."""
     learned: dict[str, Openers] = {}
-    for text, kind in lines:
+    for text, kind, *who in lines:
         seen = learned.setdefault(kind, Openers())
         seen.lines += 1
         found = opener(text)
@@ -73,6 +74,8 @@ def learn_openers(lines) -> dict[str, Openers]:
             continue
         word, comma, capital = found
         seen.words[word] += 1
+        if who:
+            seen.people.setdefault(word, set()).add(who[0])
         seen.commas[word] += comma
         seen.capitals[word] += capital
     return learned
@@ -89,13 +92,18 @@ def with_opener(text: str, kind: str, learned: dict[str, Openers], key: str) -> 
     the same way), its comma and capital as they mostly write it. A line that already opens with
     one, or no lines of that kind seen: as it is."""
     seen = learned.get(kind)
-    if not seen or not seen.lines or not seen.words or opener(text) is not None:
+    if not seen or not seen.lines or opener(text) is not None:
         return text
-    total = sum(seen.words.values())
+    # One person's habit is theirs: a word is taken up once two people open lines with it
+    # (lines read without who said them count as one voice each).
+    words = {w: n for w, n in seen.words.items() if len(seen.people.get(w, ())) != 1}
+    if not words:
+        return text
+    total = sum(words.values())
     if _point(key, "open") >= total / seen.lines:
         return text
     point, running = _point(key, "word") * total, 0
-    word = next(w for w, count in sorted(seen.words.items(), key=lambda i: (-i[1], i[0]))
+    word = next(w for w, count in sorted(words.items(), key=lambda i: (-i[1], i[0]))
                 if (running := running + count) > point)
     count = seen.words[word]
     comma = seen.commas[word] * 2 > count

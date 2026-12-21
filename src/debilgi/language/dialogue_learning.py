@@ -2483,7 +2483,7 @@ class DialogueStructureLearning:
             kind = ("question" if text.endswith("?") else
                     "answer" if before and before[0] != row["actor_id"] and before[1].endswith("?")
                     else "statement")
-            lines.append((text, kind))
+            lines.append((text, kind, row["actor_id"]))
             last[row["channel_id"]] = (row["actor_id"], text)
         cache.clear()
         cache[key] = learn_openers(lines)
