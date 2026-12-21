@@ -2061,6 +2061,26 @@ def align_graphs(
     return matched
 
 
+def label_guess(theirs: Counter, mine: Counter, matched: dict, node: str):
+    """For a node of theirs ``align_graphs`` left out: the one node of mine that stands in more
+    of its places (counted through nodes already matched) than any other, as a guess to ask
+    about («coffee — это кофе?»), or ``None`` where it shares no place with mine or two of mine
+    share as many. Never taken as a match on its own: only the person's yes makes it one."""
+    mapped = {n: other for n, (other, _) in matched.items()}
+    taken = set(mapped.values())
+    around = _typed_neighbors(theirs).get(node, Counter())
+    mine_around = _typed_neighbors(mine)
+    places = {(role, direction, mapped[neighbor]) for (role, direction, neighbor) in around
+              if neighbor in mapped}
+    if not places:
+        return None
+    shared = sorted(((len(places & set(mine_around[other])), other) for other in mine_around
+                     if other not in taken), reverse=True)
+    if not shared or not shared[0][0] or (len(shared) > 1 and shared[1][0] == shared[0][0]):
+        return None
+    return shared[0][1], shared[0][0]
+
+
 def graph_nodes(edges: Counter) -> frozenset[str]:
     """Every node that stands at either end of an edge of a graph of meaning."""
     return frozenset(node for head, _role, dependent in edges for node in (head, dependent))
