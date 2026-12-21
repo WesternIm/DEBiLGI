@@ -204,6 +204,17 @@ def thought_record_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_ear_enabled() -> bool:
+    """``DEBILGI_THOUGHT_EAR=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): before a wording is said
+    the agent reads it with its own reader, the one it reads people with, and says it only if
+    what it reads back is the thought it meant to say (the same doing, the same yes or no, the
+    same kind of clause, each participant in its own role). Where a part of a reply has several
+    wordings, the first one that reads back right is taken, not only the first one made.
+    Off: as before."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_EAR", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the

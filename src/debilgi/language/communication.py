@@ -555,6 +555,79 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     return tuple(issues)
 
 
+_EAR_ROLES = frozenset({"subject", "direct_object", "indirect_object", "predicate_complement"})
+
+
+def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
+    """What the agent's own ear hears wrong in a wording of its thought (``DEBILGI_THOUGHT_EAR``).
+
+    The wording is read back with the same reader people are read with, as the agent's own line
+    (no swap of «я» and «ты»). Where the reader finds the same doing, the wording must give back
+    the thought: the same yes or no, the same kind of clause, and no participant heard in
+    another participant's role («Что любит Наташу?» for «кого любит Наташа»). A wording the
+    reader cannot read at all is not heard wrong: that is a gap of the ear, not of the mouth.
+    Off: ``()``."""
+    from debilgi.config import thought_ear_enabled
+
+    if not thought_ear_enabled() or not text:
+        return ()
+    from debilgi.language.semantic_graph import read_thoughts
+
+    try:
+        heard = read_thoughts(text, perspective="self")
+    except Exception:  # the ear must never stop the mouth by failing itself
+        return ()
+    lemma = thought.predicate.lemma.casefold()
+    same = [t for t in heard if t.predicate.lemma.casefold() == lemma]
+    if not same:
+        return ()
+
+    def word(argument) -> str:
+        head = argument.head
+        return DEFAULT_MORPHOLOGY.lemma(head.lemma).casefold() if head.lemma else ""
+
+    meant = {d.role: word(d.argument) for d in thought.dependencies if d.role in _EAR_ROLES}
+    best: tuple[str, ...] | None = None
+    for back in same:
+        issues = []
+        if back.negated != thought.negated:
+            issues.append("heard_other_negation")
+        if thought.clause_kind in {"statement", "question"} and back.clause_kind != (
+                thought.clause_kind):
+            # (an embedded «что …» clause is said on its own as a statement: not a change)
+            issues.append("heard_other_clause_kind")
+        got = {d.role: word(d.argument) for d in back.dependencies if d.role in _EAR_ROLES}
+        for role, value in meant.items():
+            if not value or not value.isalpha():
+                continue
+            elsewhere = [r for r, v in got.items() if v == value and r != role]
+            if elsewhere and got.get(role) != value:
+                issues.append(f"heard_{role}_as_{elsewhere[0]}")
+        if best is None or len(issues) < len(best):
+            best = tuple(issues)
+        if not issues:
+            return ()
+    return best or ()
+
+
+def said_well(thought: ClauseThought, patterns=(), *, limit: int = 1):
+    """One wording of a part of a reply (a reason, a condition, a follow-up, an added claim).
+
+    Off (``DEBILGI_THOUGHT_EAR``): the first wording made, as before. On: a few wordings are
+    made and the first that both checks pass is taken, so a part is not lost only because its
+    first wording read back wrong; when none passes, the first one, and the check after drops
+    the reply as before."""
+    from debilgi.config import thought_ear_enabled
+
+    if not thought_ear_enabled():
+        return realize_thought(thought, patterns, limit=limit)
+    made = realize_thought(thought, patterns, limit=max(limit, 4))
+    for surface in made:
+        if not surface_issues(thought, surface.text) and not heard_issues(thought, surface.text):
+            return (surface,)
+    return made[:limit]
+
+
 @dataclass(frozen=True, slots=True)
 class PendingText:
     """A render request. It deliberately contains no generated answer string."""
@@ -916,20 +989,20 @@ class ResponseComposer:
                         evidence_count=8,
                     ),
                 )
-            embedded = realize_thought(question, embedded_patterns, limit=1)
+            embedded = said_well(question, embedded_patterns, limit=1)
             if not embedded:
                 record["status"] = "unrealized_knowledge_subject"
                 return ()
-        reason = realize_thought(plan.reason, limit=1) if plan.reason else ()
-        recalled = realize_thought(plan.recalled, limit=1) if plan.recalled else ()
+        reason = said_well(plan.reason, limit=1) if plan.reason else ()
+        recalled = said_well(plan.recalled, limit=1) if plan.recalled else ()
         if plan.recalled and not recalled:
             record["status"] = "unrealized_recalled"
             return ()
-        condition = realize_thought(plan.condition, limit=1) if plan.condition else ()
-        follow_up = realize_thought(plan.follow_up, limit=1) if plan.follow_up else ()
-        extras = tuple(realize_thought(t, limit=1) for t in plan.additional_claims)
+        condition = said_well(plan.condition, limit=1) if plan.condition else ()
+        follow_up = said_well(plan.follow_up, limit=1) if plan.follow_up else ()
+        extras = tuple(said_well(t, limit=1) for t in plan.additional_claims)
         reason_condition = (
-            realize_thought(plan.reason_condition, limit=1) if plan.reason_condition else ()
+            said_well(plan.reason_condition, limit=1) if plan.reason_condition else ()
         )
         if (
             (plan.reason and not reason)
@@ -961,7 +1034,8 @@ class ResponseComposer:
             problems = tuple(
                 issue
                 for thought, surface in checked
-                for issue in surface_issues(thought, surface.text)
+                for issue in (*surface_issues(thought, surface.text),
+                              *heard_issues(thought, surface.text))
             )
             record["surface_checks"].append({"text": claim.text, "issues": problems})
             if problems:
