@@ -226,6 +226,19 @@ def thought_unsaid_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_night_enabled() -> bool:
+    """``DEBILGI_THOUGHT_NIGHT=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the night works on a line
+    the agent was silent on as on what it heard, not as on a question. Lines people said of the
+    same shape (the same kind of clause and roles; the same doing first, another doing only if it
+    is among the nearest words of this one learned on the server, and with the same sign of
+    feeling: «Петя встретил Васю» for «Маша встретила Олю») lend the moves people answered them
+    with: a move, never a fact. A line that asks nothing is not guessed back at the person
+    («Наверное, Маша не встретила Олю») nor met with «Я не знаю ответа на этот вопрос».
+    Off: as before."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_NIGHT", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the
