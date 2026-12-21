@@ -554,7 +554,13 @@ class ResponseArbitrator:
                 continue
             thought = thought_from_data(plan["claim"])
             supported = supported_alternative(kwargs["prompt"], options, thought)
-            if supported is not None and candidate.text.casefold() == supported.casefold():
+            from debilgi.config import thought_either_enabled
+            from debilgi.language.request_focus import offers_things
+
+            if supported is not None and (
+                    candidate.text.casefold() == supported.casefold()
+                    # (either) the offered thing said in its whole statement: «Маша пьёт кофе.»
+                    or thought_either_enabled() and offers_things(options)):
                 usable.append(score)
         # Keep the deliberate choice if it already belongs to the answer domain.
         selected = next((s for s in usable if decision.winner and
