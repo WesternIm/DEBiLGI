@@ -3814,6 +3814,18 @@ def extract_meanings(
                 results.append(_record(source_event_id, sentence, "cause", cause, effect))
                 results.append(_record(source_event_id, sentence, "fact", (), (*cause, *effect)))
             continue
+        from debilgi.config import thought_beliefs_enabled
+
+        if thought_beliefs_enabled():
+            # (beliefs) a clause that holds another: the holding and what it holds are one
+            # record, the held thought kept as the holder's content, never a fact of its own
+            from debilgi.language.held_thoughts import CONTENT
+
+            nested = read_thoughts(structure if structure is not None and sentence == text
+                                   else sentence, perspective=perspective)
+            if any(t.clause_kind == CONTENT for t in nested):
+                results.append(_record(source_event_id, sentence, "fact", (), nested))
+                continue
         thoughts = _group(sentence, perspective, structure=structure if sentence == text else None)
         if thoughts and not any(
             subject_of(t).head.entity_kind == "semantic_variable" for t in thoughts
