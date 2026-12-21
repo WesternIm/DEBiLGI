@@ -2353,8 +2353,10 @@ def _either_on_records(asked, held, goal) -> tuple[DerivedPlan, ...]:
     said = []
     for question in asked:
         kind, thought = moves_on_records(question, facts)[0]
-        # only a yes to this offered thing: «Маша пьёт кофе» answers «кофе?», not «чай?»
+        # only a yes to this offered thing: «Маша пьёт кофе» answers «кофе?», not «чай?»;
+        # a record that corrects the offer («чёрный чай» to «зелёный чай?») is no yes to it
         if (kind == "answer" and not thought.negated and thought.response_polarity is not False
+                and "correction" not in thought.evidence
                 and roles(thought) == roles(question)
                 and all(roles(thought) != roles(other) for other in said)):
             said.append(replace(thought, clause_kind="statement", response_polarity=None))
