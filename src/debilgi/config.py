@@ -249,6 +249,16 @@ def thought_guesses_enabled() -> bool:
         "DEBILGI_THOUGHT_GUESSES", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_grounds_enabled() -> bool:
+    """``DEBILGI_THOUGHT_GROUNDS=1`` (with ``DEBILGI_THOUGHT_RECORD``): the agent keeps its track
+    record with each person also by how it came to a thought (a guess, or said as known), and
+    a verb it has no record of is said as that way has fared: if its guesses were put right
+    more often than they held, a new guess stays careful; if its plain words were, a new plain
+    word is said as a guess. Off: as before."""
+    return thought_record_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_GROUNDS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_order_enabled() -> bool:
     """``DEBILGI_THOUGHT_ORDER=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a statement worded with
     its subject behind the verb («Пьёт Маша кофе.») never beats the same plan in the neutral
