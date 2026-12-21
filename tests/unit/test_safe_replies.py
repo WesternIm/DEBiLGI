@@ -551,7 +551,15 @@ async def test_language_graph_without_reactive_pairs_withholds_social_content(tm
         prepared = await service.prepare_guaranteed_reply(current)
         # These are isolated corpus sentences, not demonstrations of how to
         # react. Their first-person content cannot become the agent's activity.
-        assert prepared is None
+        from debilgi.config import thought_roles_enabled, thought_speech_enabled
+
+        if prompt == "Почему робот скучает?" and thought_speech_enabled() and (
+                thought_roles_enabled()):
+            # (speech) what was told here has no cause the agent knows: it says so, honestly
+            assert prepared is not None
+            assert prepared.text == "Я не знаю, почему робот скучает."
+        else:
+            assert prepared is None
         generator.generate.assert_not_called()
         consultant.should_consult.assert_not_called()
         consultant.consult.assert_not_awaited()
