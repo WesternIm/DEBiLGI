@@ -239,6 +239,16 @@ def thought_night_enabled() -> bool:
         "DEBILGI_THOUGHT_NIGHT", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_order_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ORDER=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a statement worded with
+    its subject behind the verb («Пьёт Маша кофе.») never beats the same plan in the neutral
+    order («Маша пьёт кофе.»), whoever the subject is. Before, only я/ты/мы/вы counted, so a
+    named subject moved behind the verb could win only because it looked less like a repeat.
+    Off: as before."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_ORDER", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_ears_enabled() -> bool:
     """``DEBILGI_THOUGHT_EARS=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): where a line can be read
     two ways and the words alone do not settle it («Что пугает дочь?»: who frightens whom), the
