@@ -1957,6 +1957,9 @@ def thought_graph(thoughts) -> Counter:
     """An agent's own graph of meaning (Я5): how often a node stands in a role of another, from
     its thoughts. Edges are (verb, role, argument head) and (head, «modifier», modifier). The
     nodes are the agent's own; their names are its own business."""
+    from debilgi.config import thought_events_enabled
+
+    events = thought_events_enabled()
     edges: Counter = Counter()
     for thought in thoughts:
         verb = thought.predicate.lemma
@@ -1965,7 +1968,38 @@ def thought_graph(thoughts) -> Counter:
             edges[verb, dependency.role, head] += 1
             for modifier in dependency.argument.modifiers:
                 edges[head, "modifier", modifier.lemma] += 1
+        if events:
+            # (events) each participant also stands in the event as the rest of it: «кофе» is
+            # what is drunk by Петя, «Петя» the one who drinks кофе
+            taking = sorted((d.role, d.argument.head.lemma) for d in thought.dependencies
+                            if d.argument.head.part_of_speech in {"noun", "proper_noun"})
+            for index, (role, head) in enumerate(taking):
+                rest = taking[:index] + taking[index + 1:]
+                if rest:
+                    edges[_frame(verb, rest), role, head] += 1
     return edges
+
+
+def _frame(verb: str, rest) -> str:
+    """An event as a node: its doing and its participants but one (``thought_graph``)."""
+    return "⟨" + verb + "|" + ";".join(f"{role}={head}" for role, head in rest) + "⟩"
+
+
+def _frame_mapped(node: str, mapped: dict):
+    """A node of an event of theirs named in my nodes, where its doing and every participant
+    in it are already matched; else ``None``."""
+    if not node.startswith("⟨"):
+        return mapped.get(node)
+    verb, _, rest = node[1:-1].partition("|")
+    if verb not in mapped:
+        return None
+    parts = []
+    for part in rest.split(";"):
+        role, _, head = part.partition("=")
+        if head not in mapped:
+            return None
+        parts.append((role, mapped[head]))
+    return _frame(mapped[verb], sorted(parts))
 
 
 def _typed_neighbors(edges: Counter) -> dict:
@@ -2006,35 +2040,55 @@ def align_graphs(
 
     if not thought_language_enabled():
         return {}
+    from debilgi.config import thought_events_enabled
+
     matched = {node: (other, 1.0) for node, other in anchors.items()}
     their_around, my_around = _typed_neighbors(theirs), _typed_neighbors(mine)
     by_context: dict = {}
     for node, around in my_around.items():
         for (role, direction, neighbor) in around:
             by_context.setdefault((role, direction, neighbor), set()).add(node)
+    # (events) a place many of my nodes stand in says little of which one this is: «Петя did
+    # something to it» is true of half the world. Each place weighs by how few share it.
+    rare = thought_events_enabled()
+    nodes = max(1, len(my_around))
+
+    def weight(key) -> float:
+        if not rare:
+            return 1.0
+        return math.log((1 + nodes) / (1 + len(by_context.get(key, ()))))
     taken = {other for other, _ in matched.values()}
     for _ in range(_ALIGN_ROUNDS):
         mapped = {node: other for node, (other, _) in matched.items()}
         best: dict = {}
         for node, around in their_around.items():
-            if node in matched:
-                continue
+            if node in matched or node.startswith("⟨"):
+                continue  # an event is named by its parts, not matched on its own
             context: Counter = Counter()
             for (role, direction, neighbor), count in around.items():
                 if neighbor in mapped:
                     context[role, direction, mapped[neighbor]] += count
+                elif rare and (named := _frame_mapped(neighbor, mapped)) is not None:
+                    # (events) an event whose doing and other participants are matched
+                    context[role, direction, named] += count
             if not context:
                 continue
-            candidates = set().union(*(by_context.get(key, ()) for key in context)) - taken
+            candidates = {c for c in set().union(*(by_context.get(key, ()) for key in context))
+                          if not c.startswith("⟨")} - taken
             scored = []
             for other in candidates:
                 mine_around = my_around[other]
                 common = [k for k in context if k in mine_around]
-                if len(common) < _ALIGN_SHARED:
+                # (events) an event repeats its doing: toward the least it counts as its doing,
+                # so a match never rests on events alone (with little told, «Лена моет» fits
+                # the car as well as the window); events weigh in the score and the margin
+                if len({k[2].split("|")[0].lstrip("⟨") if k[2].startswith("⟨") else k[2]
+                        for k in common} if rare else common) < _ALIGN_SHARED:
                     continue
-                shared = sum(math.log1p(min(context[k], mine_around[k])) for k in common)
-                union = sum(math.log1p(c) for c in context.values()) + sum(
-                    math.log1p(c) for k, c in mine_around.items()
+                shared = sum(weight(k) * math.log1p(min(context[k], mine_around[k]))
+                             for k in common)
+                union = sum(weight(k) * math.log1p(c) for k, c in context.items()) + sum(
+                    weight(k) * math.log1p(c) for k, c in mine_around.items()
                     if k[2] in taken and k not in context)
                 score = shared / union if union else 0.0
                 if their_profiles and my_profiles and node in their_profiles and (
@@ -2070,12 +2124,13 @@ def label_guess(theirs: Counter, mine: Counter, matched: dict, node: str):
     taken = set(mapped.values())
     around = _typed_neighbors(theirs).get(node, Counter())
     mine_around = _typed_neighbors(mine)
-    places = {(role, direction, mapped[neighbor]) for (role, direction, neighbor) in around
-              if neighbor in mapped}
+    # (events) an event whose doing and other participants are matched is a place too
+    places = {(role, direction, named) for (role, direction, neighbor) in around
+              if (named := _frame_mapped(neighbor, mapped)) is not None}
     if not places:
         return None
     shared = sorted(((len(places & set(mine_around[other])), other) for other in mine_around
-                     if other not in taken), reverse=True)
+                     if other not in taken and not other.startswith("⟨")), reverse=True)
     if not shared or not shared[0][0] or (len(shared) > 1 and shared[1][0] == shared[0][0]):
         return None
     return shared[0][1], shared[0][0]
