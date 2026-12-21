@@ -1,4 +1,4 @@
-"""Talk words the agent takes up from people (``DEBILGI_THOUGHT_FILLERS``, ``language/fillers.py``)."""
+"""Talk words the agent takes up from people (``DEBILGI_THOUGHT_FILLERS``)."""
 
 from debilgi.language.fillers import learn_openers, opener, with_opener
 
@@ -54,3 +54,12 @@ def test_comma_capital_and_the_next_word_as_people_write_them():
     assert with_opener("Ты живёшь в Омске.", "answer", plain, "e") == "ну ты живёшь в Омске."
     assert with_opener("Маша живёт в Лондоне.", "answer", plain, "e") == (
         "ну Маша живёт в Лондоне.")
+
+
+def test_one_persons_habit_is_not_taken_up():
+    lines = [("кстати он тут", "answer", "a")] * 5
+    keys = [f"e{i}" for i in range(50)]
+    learned = learn_openers(lines)
+    assert all(with_opener("Ты тут.", "answer", learned, k) == "Ты тут." for k in keys)
+    learned = learn_openers(lines + [("кстати она тут", "answer", "b")])
+    assert any(with_opener("Ты тут.", "answer", learned, k) != "Ты тут." for k in keys)
