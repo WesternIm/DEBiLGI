@@ -484,14 +484,19 @@ def _clause_texts(structure: StructuredUtterance) -> tuple[str, ...]:
     Tokens carry no offsets, so each is found again in the text after the one before it; the
     writing (capitals of a name, «ё») stays as the person wrote it.
     """
+    return tuple(_clause_texts_by_index(structure).values())
+
+
+def _clause_texts_by_index(structure: StructuredUtterance) -> dict[int, str]:
+    """``_clause_texts`` by the index of each clause."""
     text, low, cursor, spans = structure.text, structure.text.lower(), 0, []
     for token in structure.tokens:
         found = low.find(token.surface.lower(), cursor) if token.surface else -1
         if found < 0:
-            return ()
+            return {}
         spans.append((found, found + len(token.surface)))
         cursor = found + len(token.surface)
-    pieces = []
+    pieces = {}
     for clause in structure.clauses:
         end = clause.token_end
         while end < len(structure.tokens) and not structure.tokens[end].surface[:1].isalnum() \
@@ -501,8 +506,8 @@ def _clause_texts(structure: StructuredUtterance) -> tuple[str, ...]:
             continue
         piece = text[spans[clause.token_start][0]:spans[end - 1][1]].strip(" ,;:-—")
         if piece:
-            pieces.append(piece)
-    return tuple(pieces)
+            pieces[clause.clause_index] = piece
+    return pieces
 
 
 def read_thoughts(
@@ -576,6 +581,22 @@ def _read_thoughts(
     whole = read_thought(structure, perspective=perspective)
     if whole is not None and len(structure.clauses) <= 1 and not _returns(structure.text):
         return (whole,)
+    from debilgi.config import thought_beliefs_enabled
+
+    if thought_beliefs_enabled() and len(structure.clauses) > 1:
+        # (beliefs) a clause that holds another («Вася думает, что …»): the held one is a
+        # thought of its own, the holder's content, not a fact
+        from debilgi.language.held_thoughts import nest
+
+        in_verb_line = any(t.part_of_speech == "verb" for t in structure.tokens)
+        by_clause = {}
+        for index, piece in _clause_texts_by_index(structure).items():
+            found = read_thought(piece, perspective=perspective, in_verb_line=in_verb_line)
+            if found is not None:
+                by_clause[index] = found
+        nested = nest(structure, by_clause)
+        if nested is not None:
+            return nested
     pieces = _clause_texts(structure) if len(structure.clauses) > 1 else (structure.text,)
     thoughts: list[ClauseThought] = []
     _read_pieces(pieces, thoughts, perspective, heard, before,
@@ -1729,6 +1750,14 @@ def moves_on_records(
     so, and only when one guess stands above the others. ``alike(word, other)``: whether people
     use the two words alike; a rule then reaches records with the other word, only as a guess.
     """
+    from debilgi.language.held_thoughts import asserted
+
+    # (beliefs) what someone holds is theirs: it answers nothing as a fact
+    with_held, facts = facts, asserted(facts)
+    held = _held_moves(question, with_held)
+    if held:
+        return held
+
     def made(answer: ClauseThought, used: tuple[ClauseThought, ...],
              *marks: str) -> ClauseThought:
         return replace(answer, evidence=(*question.evidence, *marks, *(
@@ -1840,7 +1869,37 @@ def moves_on_records(
         ask, used = min(asks, key=lambda item: (sum(
             len(_chain(d.argument)) for d in item[0].dependencies), -len(item[1])))
         return ("ask", ask), *steps(used)
-    return (("unknown", replace(question, evidence=(*question.evidence, "unknown:records"))),)
+    unknown = ("unknown", replace(question, evidence=(*question.evidence, "unknown:records")))
+    from debilgi.config import thought_beliefs_enabled
+
+    if thought_beliefs_enabled() and question.focus_role is None and any(
+            t.clause_kind == CONTENT_ROLE for t in with_held):
+        # (beliefs) nobody told it as so, but someone holds it: the agent's own view, a
+        # thought of its own («не знаю», with whose thinking it rests on)
+        from debilgi.language.held_thoughts import own_view
+
+        view = own_view(replace(question, clause_kind="statement", evidence=()), with_held)
+        if view.held_for or view.held_against:
+            return unknown, ("view", view.as_thought())
+    return (unknown,)
+
+
+def _held_moves(question: ClauseThought, told) -> tuple:
+    """(``DEBILGI_THOUGHT_BELIEFS``) «Что думает Вася?»: the thoughts Вася holds by that doing,
+    each as a move ``held``: the content itself, marked whose it is and by what doing."""
+    from debilgi.config import thought_beliefs_enabled
+
+    if not thought_beliefs_enabled() or question.clause_kind != "question" or (
+            question.focus_role not in {"direct_object", CONTENT_ROLE}):
+        return ()
+    from debilgi.language.held_thoughts import what_holds
+
+    return tuple(("held", replace(h.content, evidence=(
+        *h.content.evidence, f"held_by:{h.holder}", f"attitude:{h.attitude}",
+        *(["held_not"] if h.negated else [])))) for h in what_holds(question, told))
+
+
+CONTENT_ROLE = "content"
 
 
 def _carried_over(question: ClauseThought, facts: tuple[ClauseThought, ...]):
