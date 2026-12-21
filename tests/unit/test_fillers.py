@@ -95,7 +95,8 @@ def test_a_feeling_word_only_with_the_agents_own_feeling_and_as_likely_as_unexpe
 def _said(kind="statement", confidence=0.9, evidence=()):
     from types import SimpleNamespace
 
-    return SimpleNamespace(clause_kind=kind, confidence=confidence, evidence=evidence)
+    return SimpleNamespace(clause_kind=kind, confidence=confidence, evidence=evidence,
+                           predicate=SimpleNamespace(lemma="жить"))
 
 
 def test_own_feeling_at_the_answer_to_its_own_last_turn():
@@ -137,6 +138,8 @@ def test_verdict_and_the_record_make_it_careful_or_bold():
     assert verdict(plain, "да") == "held"
     assert verdict(plain, "нет, я живу в Томске", corrected=True) == "put_right"
     assert verdict(plain, "я вообще-то про другое хотел спросить") is None
+    # a longer no about another doing is no answer to its word
+    assert verdict(plain, "нет, я работаю в Москве", corrected=True) is None
 
     # put right more often than it held: said carefully, with the people's hedge word
     careful = with_record(plain, {plain.predicate.lemma: (0, 1)}, "наверное")

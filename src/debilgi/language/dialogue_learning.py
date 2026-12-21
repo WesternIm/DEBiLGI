@@ -2489,15 +2489,25 @@ class DialogueStructureLearning:
         for turn in turns:
             by_place.setdefault((turn["channel_id"], turn["actor_id"]), []).append(turn)
         record: dict = {}
+        # each answer judges only the agent's latest word to that person before it: the window of
+        # a delivered turn ends at the next one in the same channel
+        ends = {}
+        last: dict = {}
+        for row in sorted(rows, key=lambda r: r["sent_at"]):
+            place = (row["channel_id"], row["user_id"])
+            if place in last:
+                ends[id(last[place])] = row["sent_at"]
+            last[place] = row
         for row in rows:
             try:
                 said = thought_from_data((json.loads(row["plan_json"]) or {}).get("claim") or {})
             except (KeyError, TypeError, ValueError, AttributeError):
                 continue
             sent = datetime.fromisoformat(row["sent_at"])
+            until = min((sent + timedelta(minutes=10)).isoformat(),
+                        ends.get(id(row), "9999"))
             reply = next((t for t in by_place.get((row["channel_id"], row["user_id"]), ())
-                          if row["sent_at"] < t["observed_at"]
-                          <= (sent + timedelta(minutes=10)).isoformat()), None)
+                          if row["sent_at"] < t["observed_at"] <= until), None)
             if reply is None:
                 continue
             found = verdict(said, reply["content"] or "", corrected=bool(
@@ -2511,15 +2521,17 @@ class DialogueStructureLearning:
 
     async def line_openers(self, event) -> dict:
         """How the people of this server open their lines before this event (the latest 3000 of
-        them, read once a day): the kind of each line (a question, an answer to another person's
+        them, read once an hour for each server): the kind of each line (a question, an answer to
+        another person's
         question just before it in the channel, a statement) and the talk word it opens with
         (``fillers.learn_openers``)."""
         from debilgi.language.fillers import learn_openers
 
-        key = (event.guild_id, event.utc_timestamp.date())
+        stamp = event.utc_timestamp
+        key = (stamp.date(), stamp.hour)
         cache = self.__dict__.setdefault("_openers_cache", {})
-        if key in cache:
-            return cache[key]
+        if cache.get(event.guild_id, (None,))[0] == key:
+            return cache[event.guild_id][1]
         rows = await self._database.fetchall(
             "SELECT d.channel_id,d.actor_id,d.content FROM language_discourse_turns d "
             "JOIN events e ON e.event_id=d.source_id WHERE d.guild_id=? AND d.observed_at<? "
@@ -2536,9 +2548,12 @@ class DialogueStructureLearning:
                     else "statement")
             lines.append((text, kind, row["actor_id"]))
             last[row["channel_id"]] = (row["actor_id"], text)
-        cache.clear()
-        cache[key] = learn_openers(lines)
-        return cache[key]
+        learned = learn_openers(lines)
+        if len(lines) >= 100:
+            # read again each hour, each server apart; a server that has said little yet is read
+            # again on its next line
+            cache[event.guild_id] = (key, learned)
+        return learned
 
     async def own_tastes(self, event: Event) -> tuple[dict, frozenset]:
         """(``DEBILGI_THOUGHT_PREFERENCES``) What the agent took over what else it could have

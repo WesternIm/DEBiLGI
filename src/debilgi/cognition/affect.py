@@ -81,7 +81,14 @@ def lexical_valence(text: str) -> float | None:
         tokens = structure.tokens[clause.token_start:clause.token_end]
         counts = evidence_counts(tuple(t.surface for t in tokens))
         score = counts["approval"] - counts["disapproval"] - counts["aversion"]
+        from debilgi.config import thought_reading_enabled
+
         for token in tokens:
+            if thought_reading_enabled() and token.part_of_speech == "noun" and (
+                    token.semantic_role or "").startswith("complement"):
+                # («на работе»: a place or a thing the clause is about is no word of approval
+                # by kin to one («рабочий»); only its own word counts, read above)
+                continue
             for words, direction in ((APPROVAL, 1), (DISAPPROVAL | AVERSION, -1)):
                 if token.surface not in words and any(
                     same_lexical_family(token.lemma, word) for word in words

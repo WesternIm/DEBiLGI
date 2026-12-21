@@ -262,6 +262,16 @@ def is_invention_request(text: str, *, bare: bool = True) -> bool:
     )
 
 
+def _own_clause(text: str) -> bool:
+    """The question is a clause of its own: its own verb with its own subject or question word
+    («что я люблю?»), not an ellipsis that leans on the open one («а чай?», «люблю?»)."""
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    tokens = analyze_structured_utterance(text).tokens
+    return any(t.part_of_speech == "verb" and t.semantic_role == "predicate" for t in tokens) and (
+        any(t.semantic_role in {"subject", "question_target"} for t in tokens))
+
+
 def focus_request(
     text: str, turns: tuple[str, ...], *, open_request: str | None = None
 ) -> RequestFocus:
@@ -283,6 +293,11 @@ def focus_request(
             if content_lemmas(candidate):
                 break
     prior_options = response_alternatives(previous) if previous else ()
+    if previous and question and prior_options and thought_content_enabled() and _own_clause(text):
+        # «что я люблю?» after «ты любишь чай или кофе?»: a question with its own verb is a
+        # question of its own, not the open one carried on; only one that leans on it for its
+        # verb («а чай?», «оба?») continues it
+        prior_options = ()
     terms = set(content_lemmas(text))
     prior_terms = set(content_lemmas(previous or ""))
     elliptical = bool(

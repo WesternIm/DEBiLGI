@@ -475,6 +475,16 @@ class RussianMorphology:
             # At a clause opening before a finite predicate, this is the
             # instrumental interrogative, rather than comparative conjunction.
             score += 1.40
+        if (candidate.part_of_speech == "noun" and candidate.case == "nominative"
+                and not any(r.part_of_speech in {"preposition", "conjunction", "particle"}
+                            for r in alternatives[index])
+                and _object_asked_before(index, tokens, alternatives)
+                and any(r.lemma == candidate.lemma and r.case == "accusative"
+                        for r in alternatives[index])):
+            # (``DEBILGI_THOUGHT_READING``) «Что любит дочь Тани?», «Кого любит дочь?»: the
+            # question word already stands for the object, so a noun that may be either is the
+            # subject
+            score += 1.10
         likely_finite_predicate = _has_likely_finite_predicate(alternatives)
         infinitive_governor = _infinitive_governor(index, alternatives)
         has_infinitive_alternative = any(
@@ -915,6 +925,34 @@ def _nearest_verb(
         if verbs:
             return candidate_index, max(verbs, key=lambda reading: reading.score)
     return None
+
+
+def _asks_what(index: int, tokens, alternatives) -> bool:
+    """(``DEBILGI_THOUGHT_READING``) «что» opens a question (first, or after «а»/«и»/«ну»), the
+    line ends with «?», and a finite verb follows. Off: ``False``."""
+    from debilgi.config import thought_reading_enabled
+
+    if not thought_reading_enabled() or not tokens or tokens[-1] != "?":
+        return False
+    before = [normalize_word(t) for t in tokens[:index] if t[:1].isalnum()]
+    if any(w not in {"а", "и", "ну"} for w in before):
+        return False
+    return any(r.part_of_speech == "verb" and "INFN" not in r.grammemes
+               for options in alternatives[index + 1:] for r in options)
+
+
+def _object_asked_before(index: int, tokens, alternatives) -> bool:
+    """(``DEBILGI_THOUGHT_READING``) an opening «что» or «кого» of a question stands before this
+    word, with a finite verb between them."""
+    for at in range(index):
+        word = normalize_word(tokens[at])
+        if word == "кого" or (word == "что" and _asks_what(at, tokens, alternatives)):
+            from debilgi.config import thought_reading_enabled
+
+            return thought_reading_enabled() and tokens[-1] == "?" and any(
+                r.part_of_speech == "verb" and "INFN" not in r.grammemes
+                for options in alternatives[at + 1:index] for r in options)
+    return False
 
 
 def _governs_next(index: int, alternatives) -> bool:
