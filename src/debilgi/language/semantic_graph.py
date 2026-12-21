@@ -1675,9 +1675,28 @@ def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
 _INFERENCE_DEPTH = 4
 
 
+def _state_key(thought: ClauseThought) -> tuple:
+    """A told state apart from its sign and from words that only qualify it («теперь», «уже»):
+    the doing, its time and what stands in its roles."""
+    return (thought.predicate.lemma, dict(thought.predicate.features).get("tense", "present"),
+            tuple(sorted((d.role, d.argument.head.lemma) for d in thought.dependencies
+                         if d.argument.head.part_of_speech != "adverb"
+                         and d.role not in {"manner", "time", "frequency", "degree"})))
+
+
+def standing_facts(facts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
+    """Facts in the order they were told, without those a later one says the other way of («Маша
+    работает в Москве», later «Маша не работает в Москве»): what was said last of a state is
+    what stands."""
+    last = {}
+    for index, fact in enumerate(facts):
+        last[_state_key(fact)] = (index, fact.negated)
+    return tuple(f for f in facts if last[_state_key(f)][1] == f.negated)
+
+
 def moves_on_records(
     question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
-    rules: tuple[LearnedRule, ...] = (), alike=None,
+    rules: tuple[LearnedRule, ...] = (), alike=None, single=None,
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
     picked.
@@ -1699,6 +1718,11 @@ def moves_on_records(
       the same steps on records of their own;
     - ``unknown``: the question itself, marked: nothing here answers it, and nothing is guessed.
 
+    ``single`` (the places, as (doing, role), people keep one thing in) also says that ``facts``
+    come in the order they were told: a fact a later one says the other way of no longer stands,
+    and two answers are no conflict: in a kept-one place the latest told is the answer, in any
+    other each is.
+
     With learned ``rules`` (``DEBILGI_THOUGHT_RULES``), when no record answers, what the rules
     people confirmed give on the records answers too; a correction comes after that, and last
     ``guess``: an answer that rests on a rule not yet confirmed or on someone's guess, marked
@@ -1715,6 +1739,11 @@ def moves_on_records(
 
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
         return [("step", f) for f in used if _identities((f,))]
+
+    told = facts
+    if single is not None:
+        # facts in told order: what a later word said the other way of no longer stands
+        facts = standing_facts(facts)
 
     def search(facts):
         answers: dict = {}
@@ -1774,6 +1803,20 @@ def moves_on_records(
                 if not corrections:
                     guesses.update({k: v for k, v in found.items()
                                     if any(_guessed(f) for f in v[1])})
+    if len(answers) > 1 and single is not None:
+        # facts in told order and the places people keep one thing in are known: where one
+        # thing is kept, the latest told is what stands now («теперь живёт в Москве»); where
+        # several can be, each is an answer («пьёт кофе», «пьёт квас»)
+        latest = max(answers.values(), key=lambda item: max(
+            (told.index(f) for f in item[1] if f in told), default=-1))
+        if (question.predicate.lemma, question.focus_role) in single:
+            answer, used = latest
+            return ("answer", replace(answer, evidence=(*answer.evidence, "latest_told"))), \
+                *steps(used)
+        ordered = sorted(answers.values(), key=lambda item: max(
+            (told.index(f) for f in item[1] if f in told), default=-1))
+        return (*(("answer", a) for a, _ in ordered),
+                *dict.fromkeys(m for _, used in ordered for m in steps(used)))
     if len(answers) > 1:
         moves = [("conflict", replace(a, evidence=(*a.evidence, "conflict")))
                  for a, _ in answers.values()]
