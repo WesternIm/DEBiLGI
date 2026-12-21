@@ -10,10 +10,15 @@ taste («весь сервер говорит о доте» is not a liking).
 How a liking is said is not named either. A verb is one people use for what they like when the
 people who say it of a thing («я люблю собак») come back to that thing later, in other words of
 their own, more often than people do after their other words about themselves.
+
+What it likes draws its next choices, and so does what talk of a thing still teaches it: a thing
+whose last turns brought something new is an interest that grows; one whose turns bring nothing
+new any more (learnt, or nothing comes of it) fades, whatever it liked.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass
 
@@ -87,3 +92,65 @@ def liking_verbs(said_by_person) -> frozenset:
     base = (sum(back.values()) + 1) / (sum(told.values()) + 2)
     return frozenset(verb for verb in told
                      if len(people[verb]) >= 2 and (back[verb] + 1) / (told[verb] + 2) > base)
+
+
+@dataclass(frozen=True, slots=True)
+class Interest:
+    """How talking of a thing has taught the agent: its turns that took the thing up, and how
+    many of them the people answered with something new about it (before its next turn there),
+    over its last :data:`_RECENT` such turns."""
+
+    visits: int
+    taught: int
+    base: float
+
+    @property
+    def rate(self) -> float:
+        return (self.taught + 1) / (self.visits + 2)
+
+    @property
+    def lift(self) -> float:
+        """Taught over its usual (Laplace): above 1 the thing still teaches it more than talk
+        does on the whole; below 1 it has stopped teaching (learnt, or nothing comes of it)."""
+        return self.rate / self.base
+
+    @property
+    def known(self) -> bool:
+        return self.visits >= _OFFERED
+
+
+# its last turns on a thing that say whether it still teaches: interest follows what talk of
+# it gives now, not what it gave once
+_RECENT = 5
+
+
+def interests(visits, learned) -> dict[str, Interest]:
+    """``visits``: (time, things, the time of its next turn in that channel or ``None``) of the
+    agent's delivered turns; ``learned``: (time, things) of what people said that it did not
+    know before (new records). A turn taught it about a thing when something new about that
+    thing came before its next turn there. Returns thing → :class:`Interest`."""
+    learned = sorted(learned, key=lambda item: item[0])
+    per_thing: dict = {}
+    for when, things, until in sorted(visits, key=lambda item: item[0]):
+        for thing in things:
+            taught = any(when < at and (until is None or at <= until) and thing in about
+                         for at, about in learned)
+            per_thing.setdefault(thing, []).append(taught)
+    if not per_thing:
+        return {}
+    recent = {thing: marks[-_RECENT:] for thing, marks in per_thing.items()}
+    total = sum(len(m) for m in recent.values())
+    base = (sum(sum(m) for m in recent.values()) + 1) / (total + 2)
+    return {thing: Interest(len(m), sum(m), base) for thing, m in recent.items()}
+
+
+def pull(thing: str, tastes: dict, found: dict) -> float:
+    """How much the agent is drawn to a thing: its liking (what it took over chance) and its
+    interest (what talk of it still teaches), each as log-odds over the usual, where known."""
+    value = 0.0
+    taste, interest = tastes.get(thing), found.get(thing)
+    if taste is not None and taste.known:
+        value += math.log(taste.lift)
+    if interest is not None and interest.known:
+        value += math.log(interest.lift)
+    return value
