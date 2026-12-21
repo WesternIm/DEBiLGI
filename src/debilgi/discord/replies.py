@@ -1303,6 +1303,21 @@ class SafeMentionReplyService:
         for step in held:
             await self._trace_step(**step)
 
+    async def _own_pull_of_text(self, event: Event):
+        """(``DEBILGI_THOUGHT_PREFERENCES``) How much a take draws the agent by the things it
+        names: its liking and interest for each, as strong as it is curious. Two takes about
+        different things («а кошка какая?», «а собака какая?») differ by it. Off: nothing."""
+        from debilgi.config import thought_preferences_enabled
+
+        if not thought_preferences_enabled() or self._meaning_intents is None:
+            return lambda text: 0.0
+        from debilgi.language.content import content_lemmas
+        from debilgi.personality.genome import DEBILGI_GENOME
+
+        drawn = await self._meaning_intents._own_pull(event)
+        curiosity = DEBILGI_GENOME.traits()["curiosity"]
+        return lambda text: curiosity * sum(drawn(t) for t in set(content_lemmas(text)))
+
     async def _canonical_pass(
         self, event: Event, utterance, *, remember: bool = True, repair: str | None = None,
         may_repair: bool = False, may_think: bool = False, generalize: bool = False,
@@ -2054,6 +2069,7 @@ class SafeMentionReplyService:
         from debilgi.language.word_relations import observe_word_relations
 
         candidates = []
+        _drawn_to = await self._own_pull_of_text(event)
         expression_confidences = []
         active_task = (
             context.dialogue_situation.active_task
@@ -2263,7 +2279,8 @@ class SafeMentionReplyService:
                                 "meaning_activation": proposal_decision.activation
                                 or proposal.confidence,
                                 "meaning_preference": 0.5
-                                + preference / (2 * (1 + abs(preference))),
+                                + (preference + _drawn_to(text))
+                                / (2 * (1 + abs(preference + _drawn_to(text)))),
                                 "meaning_expected_reward": alternative.get("expected_reward", 0.0),
                                 "choice_context": {
                                     **(proposal_decision.selection_context or {}),

@@ -5698,8 +5698,9 @@ class DialogueStructureLearning:
         answer this one, through the existing bridge (activation × 0.45), when the form shares
         content with this turn. Off, nothing changes."""
         await self._load_analysis_cache()
-        from debilgi.config import thought_roles_enabled
+        from debilgi.config import thought_roles_enabled, thought_topics_enabled
 
+        topics = thought_topics_enabled()
         if (thought_roles_enabled() and event.turn_form.addressed
                 and (await self.turn_form_for(event)).prior_bot_move != "question"
                 and unfinished_part(exchange_analysis(prompt)[0],
@@ -6088,8 +6089,12 @@ class DialogueStructureLearning:
                 # Bindability is structural and can be decided before choosing
                 # the reaction meaning. An unavailable slot must not starve an
                 # otherwise witnessed acknowledgment.
-                if any(len(reaction_slot_tokens(structure, slot))
-                       != 1 for slot in form["slots"]
+                # (``DEBILGI_THOUGHT_TOPICS``) a slot that names one of several things said is
+                # no gap: the composer makes one take about each of them. A word that only
+                # agrees with one («какую?») cannot say which, and stays a gap
+                if any((count := len(reaction_slot_tokens(structure, slot))) == 0
+                       or count > 1 and not (topics and slot["binding"] == "prompt")
+                       for slot in form["slots"]
                        if slot["binding"] == "prompt" or slot.get("agreement_role")):
                     continue
                 key = json.dumps(form, sort_keys=True)
