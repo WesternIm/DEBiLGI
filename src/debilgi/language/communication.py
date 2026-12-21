@@ -145,6 +145,20 @@ class KnowledgeLimit:
     question_word: str | None
 
 
+def _lower_start(text: str) -> str:
+    """The clause as it goes on inside another: its first letter small, unless its first word
+    is a name («…, что Тимур врёт», «…, что ты не спишь»)."""
+    from debilgi.config import thought_speech_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    first = text.split(" ", 1)[0].strip(",.!?") if text else ""
+    if thought_speech_enabled() and first and any(
+            r.is_known and {"Name", "Surn", "Patr", "Geox"} & set(r.grammemes)
+            for r in DEFAULT_MORPHOLOGY.parse_word(first.lower())):
+        return text[:1].upper() + text[1:]
+    return text[:1].lower() + text[1:]
+
+
 def _roles_enabled() -> bool:
     from debilgi.config import thought_roles_enabled
 
@@ -974,7 +988,7 @@ class ResponseComposer:
                 # «Я помню» + what is remembered, as the clause it was said in
                 r = recalled[0].text.rstrip(".?!")
                 surface = ProductiveSurface(
-                    claim.text.rstrip(".?!") + ", что " + r[:1].lower() + r[1:] + ".",
+                    claim.text.rstrip(".?!") + ", что " + _lower_start(r) + ".",
                     tuple(dict.fromkeys(role for _, part in checked for role in part.role_order)),
                     min(part.confidence for _, part in checked),
                     "message_plan",

@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_speech_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SPEECH=1``: what is thought is said. Not knowing the cause of a thing
+    someone told here is said as such («я не знаю, почему…»), as for the person's own story;
+    what someone thinks is told as theirs («Вася думает, что Тимур врёт»), both when asked what
+    they think and when asked whether it is so. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SPEECH", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_reading_enabled() -> bool:
     """``DEBILGI_THOUGHT_READING=1``: reading by form and place where the dictionary has no
     answer. An unknown word takes the reading its sentence needs (the subject a verb agrees

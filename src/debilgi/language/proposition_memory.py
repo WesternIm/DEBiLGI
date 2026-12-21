@@ -2569,12 +2569,17 @@ class PropositionMemory:
     async def learned_meanings(self, event: Event) -> tuple[MeaningRecord, ...]:
         if event.channel_id is None or event.actor_id is None:
             return ()
+        from debilgi.config import thought_beliefs_enabled
+
+        # (beliefs) a told thought someone holds is kept only as a record (its claim has no
+        # content): such fact records come along, the held thought staying the holder's
         rows = await self._database.fetchall(
             """SELECT m.record_json, m.observed_at FROM language_meaning_records m
                JOIN events e ON e.event_id = m.source_event_id
                WHERE m.guild_id = ? AND m.channel_id = ? AND m.speaker_id = ?
                  AND m.source_event_id != ? AND m.observed_at < ?
-                 AND m.kind NOT IN ('fact', 'induced')
+                 AND (m.kind NOT IN ('fact', 'induced') OR (? AND m.kind = 'fact'
+                      AND m.record_json LIKE '%"clause_kind": "content"%'))
                  AND e.source NOT LIKE '%corpus%' AND e.source NOT LIKE 'seed:%'
                ORDER BY m.observed_at DESC, m.meaning_id LIMIT 256""",
             (
@@ -2583,6 +2588,7 @@ class PropositionMemory:
                 event.actor_id,
                 event.event_id,
                 event.utc_timestamp.isoformat(),
+                int(thought_beliefs_enabled()),
             ),
         )
         result, times = [], {}

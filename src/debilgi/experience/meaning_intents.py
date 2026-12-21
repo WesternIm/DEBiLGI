@@ -664,6 +664,9 @@ class MeaningIntentRepository:
             # (answer on records) the question as the thought reader read it, made a statement
             # on the asker's own records: it answers what was asked by construction
             or p.operation == "infer_on_records" and p.premises
+            # (speech) whose thought the asked one is, told on the asker's own records: it
+            # answers what was asked without claiming either answer
+            or p.operation == "tell_held_thought" and p.premises
             or p.plan.speech_act == "smalltalk" and reactive_act(
                 request_text or event.meaning.text) == "smalltalk"
             or conditional_answer(p)

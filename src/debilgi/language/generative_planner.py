@@ -2236,9 +2236,15 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         # one thing in: what a later word said the other way, or put another thing in, stands
         held = sorted(held, key=lambda item: _told_order(item[0].source_event_id))
         single = frozenset((verb, role) for verb, role, _ in context.single_places)
-    kind, thought = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
-                                     alike=alike if vectors is not None else None,
-                                     single=single)[0]
+    moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
+                             alike=alike if vectors is not None else None, single=single)
+    kind, thought = moves[0]
+    from debilgi.config import thought_speech_enabled
+
+    if thought_speech_enabled() and kind in {"held", "unknown"}:
+        said = _said_as_theirs(asked[0], held, kind, moves, goal)
+        if said is not None:
+            return (said,)
     if kind == "guess":
         carried = any(e.startswith("carried_from:") for e in thought.evidence)
         if carried and context.reasoning_record and guess_trust(
@@ -2258,6 +2264,47 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         for r, t in held if repr(proposition_key(t)) in used)
     return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
                         "infer_on_records", premises, goal.question_word),)
+
+
+def _said_as_theirs(question, held, kind, moves, goal) -> DerivedPlan | None:
+    """(``DEBILGI_THOUGHT_SPEECH``) What someone thinks, told as theirs: the holding said with
+    what it holds as its clause («Вася думает, что Тимур врёт»). Asked what they think, their
+    latest holding; asked whether it is so and nobody told it as so, the latest holding about
+    it, so the agent says whose thought it is and claims nothing itself."""
+    from debilgi.language import held_thoughts as ht
+
+    facts = tuple(t for _, t in held)
+    if kind == "held" or question.focus_role in {"direct_object", ht.CONTENT}:
+        found = ht.what_holds(question, facts) if kind == "held" else ()
+        if not found:
+            # the one asked of no longer holds it («больше не думает»): their latest word
+            # stands, «не» and all
+            holder = next((d.argument.head.lemma for d in question.dependencies
+                           if d.role == "subject"), None)
+            found = tuple(h for h in ht.current(ht.holdings(facts))[0] if h.negated
+                          and h.holder == holder and h.attitude == question.predicate.lemma)
+    else:
+        if not any(k == "view" for k, _ in moves):
+            return None
+        seen = ht.own_view(replace(question, clause_kind="statement", focus_role=None), facts)
+        if seen.stance != "unknown":
+            return None
+        found = (*seen.held_for, *seen.held_against)
+    found = tuple(sorted(found, key=lambda h: facts.index(h.record)))
+    if not found:
+        return None
+    holding = found[-1]
+    claim = replace(holding.record, clause_kind="statement", dependencies=tuple(
+        d for d in holding.record.dependencies if d.role != ht.CONTENT),
+        evidence=(*holding.record.evidence, "told_as_theirs"))
+    recalled = replace(holding.content, clause_kind="statement")
+    sources = {id(holding.record), id(holding.content)}
+    premises = tuple(
+        SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+            r.source_event_id,)))
+        for r, t in held if id(t) in sources)
+    return DerivedPlan(MessagePlan(goal, claim, recalled=recalled), "tell_held_thought",
+                       premises, goal.question_word)
 
 
 def _told_order(event_id: str) -> tuple:

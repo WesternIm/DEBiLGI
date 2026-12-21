@@ -175,6 +175,37 @@ def _asks_of_the_person(plan, event) -> bool:
         or d.argument.head.lemma == "ты" and not d.argument.head.participant_ref)
         for d in question.dependencies)
 
+def _tells_whose(plan) -> bool:
+    """(``DEBILGI_THOUGHT_SPEECH``) the reply tells whose thought the asked one is («Вася
+    думает, что Тимур врёт»): it takes neither answer to a yes-or-no question, as a limit
+    takes neither."""
+    from debilgi.config import thought_speech_enabled
+
+    return (thought_speech_enabled() and plan.recalled is not None
+            and "told_as_theirs" in plan.claim.evidence)
+
+
+def _told_here(plan, context) -> bool:
+    """(``DEBILGI_THOUGHT_SPEECH``) the not-knowing is about a thing told in this channel: the
+    asked doing of the asked one is among the facts told here, only its cause is missing
+    («Тимур боится высоты», then «почему Тимур боится высоты?»)."""
+    from debilgi.config import thought_speech_enabled
+
+    limit = plan.knowledge_limit
+    question = getattr(limit, "question", None) if limit is not None else None
+    if not thought_speech_enabled() or question is None:
+        return False
+    subject = next((d.argument.head.lemma for d in question.dependencies
+                    if d.role == "subject"), None)
+    if subject is None:
+        return False
+    return any(t.clause_kind != "content" and t.predicate.lemma == question.predicate.lemma
+               and any(
+        d.role == "subject" and d.argument.head.lemma == subject for d in t.dependencies)
+        for r in getattr(context, "meaning_records", ()) if r.kind == "fact"
+        for t in r.conclusions)
+
+
 class _InnerFailure:
     """The first pass failed inside (4.40): the reason, for the repair pass."""
 
@@ -1866,6 +1897,7 @@ class SafeMentionReplyService:
                 if not plan_issues(proposal.plan)
                 and (
                     proposal.plan.status == "express_limit"
+                    or _tells_whose(proposal.plan)
                     or not context.response_options
                     or supported_alternative(
                         context.prompt, context.response_options, proposal.plan.claim
@@ -2031,6 +2063,7 @@ class SafeMentionReplyService:
                 context.response_options
                 and answer_option is None
                 and (proposal.plan.status != "express_limit")
+                and not _tells_whose(proposal.plan)
             ):
                 continue
             message = replace(proposal.plan, answer_shape="sentence", focus_role=None)
@@ -2134,7 +2167,8 @@ class SafeMentionReplyService:
                                 or (thought_roles_enabled()
                                     and proposal.plan.status == "express_limit"
                                     and response_requirement(context.prompt) == "explain_reason"
-                                    and _asks_of_the_person(proposal.plan, event))
+                                    and (_asks_of_the_person(proposal.plan, event)
+                                         or _told_here(proposal.plan, context)))
                                 else "review_prior_claim"
                                 if proposal.operation == "verify_reported_position"
                                 and not proposal.premises
