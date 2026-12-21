@@ -2362,6 +2362,12 @@ def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     # a statement (``said`` holds only statements)
     putting_right = bool(context.structure.corrections) or bool(
         tokens and tokens[0].lemma in {"нет", "не"} and any(t.surface == "," for t in tokens[:3]))
+    from debilgi.config import thought_intent_enabled
+
+    if putting_right and thought_intent_enabled():
+        # (intent) the person puts their own word right: the new word is taken, the old one
+        # is not held up against it; a word that goes the other way unannounced still is
+        return ()
     for now in said:
         before = [(r, t) for r, t in held
                   if _says_otherwise(now, t, putting_right, context.single_places)]
