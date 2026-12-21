@@ -3401,8 +3401,9 @@ def parse_proposition(
     ):
         if not argument(indices, role):
             return None
-    if demoted:
-        at = next(i for i, d in enumerate(dependencies) if d.role == "direct_object")
+    at = next((i for i, d in enumerate(dependencies) if d.role == "direct_object"), None)
+    if demoted and at is not None:
+        # (a demoted subject that found no object place: nothing to mark; the line reads on)
         dependencies[at] = replace(dependencies[at], argument=replace(
             dependencies[at].argument, grammatical_case="accusative"))
     for complement in c.complements:
