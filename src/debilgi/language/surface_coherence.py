@@ -41,8 +41,14 @@ class SurfaceCoherence:
         return not self.hard_issues and self.score >= 0.72
 
 
-def evaluate_surface(text: str, *, dialogue_act: bool = False) -> SurfaceCoherence:
-    """Measure readable sentence structure independently of source and topic."""
+def evaluate_surface(text: str, *, dialogue_act: bool = False,
+                     own_phrases: frozenset = frozenset()) -> SurfaceCoherence:
+    """Measure readable sentence structure independently of source and topic.
+
+    ``own_phrases`` (``DEBILGI_THOUGHT_HABITS``): (preposition, word) pairs a person said so in
+    a thought the text gives back; a form the dictionary does not know for that preposition is
+    no error in the person's own words («в доту»).
+    """
 
     stripped = text.strip()
     if not stripped:
@@ -78,7 +84,7 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False) -> SurfaceCoheren
     from debilgi.language.structured_utterance import analyze_structured_utterance
 
     structure = analyze_structured_utterance(stripped)
-    issues.extend(_morphological_issues(structure))
+    issues.extend(_morphological_issues(structure, own_phrases))
     for clause in structure.clauses:
         if clause.predicate_index is None:
             continue
@@ -312,7 +318,7 @@ def _balanced_delimiters(text: str) -> bool:
     return all(text.count(opening) == text.count(closing) for opening, closing in pairs)
 
 
-def _morphological_issues(structure) -> tuple[str, ...]:
+def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tuple[str, ...]:
     """Check clause-local agreement, accepting genuinely ambiguous word forms.
 
     A sentence-wide first-noun/first-verb comparison crosses clause boundaries.
@@ -331,6 +337,9 @@ def _morphological_issues(structure) -> tuple[str, ...]:
             if not expected or not heads:
                 continue
             alternatives = DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface)
+            if (structure.tokens[complement.preposition_index].surface.casefold(),
+                    heads[-1].surface.casefold()) in own_phrases:
+                continue
             if (any(r.case for r in alternatives)
                     and not any(r.case in expected for r in alternatives)):
                 issues.append("preposition_case_mismatch")

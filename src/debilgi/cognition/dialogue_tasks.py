@@ -581,6 +581,12 @@ def evaluate_task_progress(
         # (``DEBILGI_THOUGHT_ROLES``) «я опять не высыпаюсь» met with «ты не высыпаешься, потому
         # что ты не можешь уснуть?»: what the person says now, tied to the cause they told before
         return TaskProgress(0.55, ("ties_the_word_to_its_told_cause",))
+    if metadata.get("reader_checked") and any(
+            getattr(p, "kind", None) == "learned_fact" and getattr(p, "text", None) == "habit"
+            for p in metadata.get("premises", ())):
+        # (``DEBILGI_THOUGHT_HABITS``) «я читаю книгу» met with «ты не играешь в доту?»: what the
+        # person tells now, held up against what they do every day at this time
+        return TaskProgress(0.55, ("asks_about_the_habit_the_word_went_against",))
     words = _normalized_words(text)
     lemmas = set(content_lemmas(text))
     objective = task.objective
