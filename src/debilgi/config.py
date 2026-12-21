@@ -239,6 +239,16 @@ def thought_night_enabled() -> bool:
         "DEBILGI_THOUGHT_NIGHT", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_ears_enabled() -> bool:
+    """``DEBILGI_THOUGHT_EARS=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): where a line can be read
+    two ways and the words alone do not settle it («Что пугает дочь?»: who frightens whom), the
+    agent reads it the way the people of this server use that verb: whether they put living
+    things or things in its doer's place and in its object's place. With no such use heard, the
+    words decide as before. Off: as before."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_EARS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the

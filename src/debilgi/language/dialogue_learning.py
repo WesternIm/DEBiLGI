@@ -6739,8 +6739,13 @@ def _slot_of(token, preposition) -> tuple | None:
         # «на Мане была»: a word that never changes its ending shows no case at all, so the
         # case the reader gave it says nothing of how people use the verb
         return None
+    from debilgi.config import thought_ears_enabled
+
     if token.lemma in {"кто", "что"}:
         animate = token.lemma == "кто"
+    elif token.lemma in _PERSONAL and thought_ears_enabled():
+        # (ears) «меня», «его» are people, as «я», «он» are where they do the verb
+        animate = True
     else:
         animate = dict(token.grammatical_features).get("animacy") == "animate"
     return (preposition, case, animate)
