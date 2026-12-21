@@ -102,6 +102,10 @@ class ReplyContext:
     response_decision: ResponseDecision | None = None
     turn_form: TurnForm | None = None
     prior_bot_turn: dict | None = None
+    # (preferences) what the agent took over what else it could have taken (thing → Taste), and
+    # the verbs people here use for what they like
+    own_tastes: dict | None = None
+    liking_verbs: frozenset = frozenset()
     # Thinking (flag): what the person has just said about a thing the agent could not judge,
     # read as further ground for its own view of that thing (never as a fact about itself).
     thinking_topics: tuple[str, ...] = ()

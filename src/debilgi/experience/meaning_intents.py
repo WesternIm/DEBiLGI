@@ -737,6 +737,8 @@ class MeaningIntentRepository:
                 event.utc_timestamp.isoformat(),
             ),
         )
+        from debilgi.config import thought_preferences_enabled
+
         alternatives = []
         state = dict(state_features)
         shared = (await self._database.fetchall(
@@ -812,6 +814,10 @@ class MeaningIntentRepository:
                     "behavior_key": key,
                     "plan_key": proposal.plan.key,
                     "operation": proposal.operation,
+                    # (preferences) what this way was about, so that the choice can later tell
+                    # what the agent took over what else it could have taken
+                    **({"terms": sorted(claim_terms(proposal.plan.claim))}
+                       if thought_preferences_enabled() else {}),
                     "expected_reward": value,
                     "expected_outcome": preferred,
                     "sample_count": len(samples),

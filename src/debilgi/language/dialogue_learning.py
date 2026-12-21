@@ -2458,6 +2458,40 @@ class DialogueStructureLearning:
                     operations.setdefault("greeting", (token.lemma, source["source_id"]))
         return operations
 
+    async def own_tastes(self, event: Event) -> tuple[dict, frozenset]:
+        """(``DEBILGI_THOUGHT_PREFERENCES``) What the agent took over what else it could have
+        taken in its delivered choices on this server (thing → Taste), and the verbs people here
+        use for what they like (learned from whether they came back to the thing)."""
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.preferences import liking_verbs, own_choices
+
+        choices = []
+        for row in await self._database.fetchall(
+                "SELECT plan_key,selection_json FROM language_meaning_intentions WHERE guild_id=? "
+                "AND response_message_id IS NOT NULL AND sent_at<? ORDER BY sent_at DESC "
+                "LIMIT 1024", (event.guild_id, event.utc_timestamp.isoformat())):
+            try:
+                ways = json.loads(row["selection_json"] or "{}").get("alternatives") or []
+            except (TypeError, ValueError):
+                continue
+            choices.append((row["plan_key"], ways))
+        said: dict = {}
+        for row in await self._database.fetchall(
+                "SELECT speaker_id,thought_json,source_kind,source_time FROM meaning_claims "
+                "WHERE guild_id=? AND speaker_id IS NOT NULL AND source_time IS NOT NULL "
+                "AND source_time<? ORDER BY source_time DESC LIMIT 4096",
+                (event.guild_id, event.utc_timestamp.isoformat())):
+            try:
+                thought = thought_from_data(json.loads(row["thought_json"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            heads = [d.argument.head for d in thought.dependencies]
+            of_self = row["source_kind"] == "self_report"
+            things = tuple(sorted({h.lemma for h in heads if h.part_of_speech == "noun"}))
+            said.setdefault(row["speaker_id"], []).append(
+                (thought.predicate.lemma, things, row["source_time"], of_self))
+        return own_choices(choices), liking_verbs(said)
+
     async def prior_response_for(self, event: Event):
         """A delivered turn to this person. An explicit reply edge wins and has no time window;
         without one only the last ten minutes count."""
@@ -3211,7 +3245,7 @@ class DialogueStructureLearning:
             except (KeyError, TypeError, ValueError):
                 continue
             if row["polarity"] is not None:
-                thought = replace(thought, negated=int(row["polarity"]) == 0)
+                thought = replace(thought, negated=int(row["polarity"]) < 0)
             before.append((thought, row["source_time"], row["source_event_id"]))
         told = tuple(t for t in read_thoughts(context.structure, perspective="user")
                      if any(d.role == "subject" and d.argument.head.lemma == "ты"
@@ -3237,7 +3271,7 @@ class DialogueStructureLearning:
             except (KeyError, TypeError, ValueError):
                 continue
             if row["polarity"] is not None:
-                said = replace(said, negated=int(row["polarity"]) == 0)
+                said = replace(said, negated=int(row["polarity"]) < 0)
             by_person.setdefault(row["actor_id"], []).append(
                 (said, row["source_time"], row["source_event_id"]))
         found = surprise(before, told, event.utc_timestamp, zone,
