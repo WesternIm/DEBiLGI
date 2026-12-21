@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import random
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -36,6 +37,9 @@ _NOTHING_ALIKE = 0.01
 _PART_LEAST = 0.1
 _HABIT = 0.5
 _RARELY = 0.1
+# a parting counts only where its habits are more than those of every one of this many random
+# partings of the same members into sides of the same sizes (one chance in twenty)
+_CHANCE_TRIES = 19
 # a line or word is said to be in a language only when that guess holds this much of all
 _SURE = 0.6
 
@@ -275,7 +279,7 @@ def _habits(side, other, said) -> list[str]:
                   key=lambda w: (-here[w], w))
 
 
-def _seam(members, said, merged):
+def _seam(members, said, merged, confounds=None):
     """Where a language parts in two ways of speaking: the merge nearest the top of its tree
     whose sides each hold ``_PART_LEAST`` of its talks and each have habits of their own.
     The talks merged above that seam go to the side whose habits they use more, and both
@@ -297,7 +301,7 @@ def _seam(members, said, merged):
             parts[side].append(i)
         parts.sort(key=lambda p: (-len(p), min(p)))
         habits = [_habits(p, parts[1 - k], said) for k, p in enumerate(parts)]
-        if all(habits):
+        if all(habits) and _beyond_chance(parts, habits, said, confounds):
             return [(sorted(p), h) for p, h in zip(parts, habits, strict=True)]
     return None
 
@@ -324,37 +328,41 @@ class Part:
     parts: tuple[Part, ...] = ()
 
 
-def parts_of(said: list) -> tuple[Part, ...]:
+def parts_of(said: list, confounds: list | None = None) -> tuple[Part, ...]:
     """How one whole (the uses of one word, the talks of one language…) comes apart, from the
     features each member has. Members that would not gather as one (the same stop that keeps
     two languages apart) are parts, if each has habits of its own: features in most of its
     members and almost none of the others'; members alone go to the part whose habits they
     use. Inside each part, closer parts are looked for the way a language's dialects are.
-    No parts: the whole is one."""
+    ``confounds``: for each member, what must not tell the parts apart (the role a word has in
+    each use: a word as a doer and as a place differs in its neighbours by the role alone);
+    a parting whose sides have such habits is no parting. No parts: the whole is one."""
     said = [set(s) for s in said]
+    confounds = [set(c) for c in confounds] if confounds else None
     # a word has few uses, and among few, how rare a feature is is mostly chance: plain counts
     groups, merged = _gather([Counter(s) for s in said], stop=True, rare=False)
-    return _parts(list(range(len(said))), said, merged, groups)
+    return _parts(list(range(len(said))), said, merged, groups, confounds)
 
 
-def _parts(members, said, merged, apart=()) -> tuple[Part, ...]:
-    pieces = [sorted(g) for g in apart if len(g) >= 2]
+def _parts(members, said, merged, apart=(), confounds=None) -> tuple[Part, ...]:
+    # a piece of fewer than ``_PART_LEAST`` of the whole is a stray, not a way of its own
+    pieces = [sorted(g) for g in apart if len(g) >= max(2, _PART_LEAST * len(members))]
     if len(pieces) >= 2:
-        rest = [i for g in apart if len(g) < 2 for i in g]
-        sides = _assigned(pieces, rest, said)
+        rest = [i for g in apart if len(g) < max(2, _PART_LEAST * len(members)) for i in g]
+        sides = _assigned(pieces, rest, said, confounds)
         if sides is not None:
-            return tuple(_part(side, habits, said, merged) for side, habits in sides)
-    split = _seam(members, said, merged)
+            return tuple(_part(side, habits, said, merged, confounds) for side, habits in sides)
+    split = _seam(members, said, merged, confounds)
     if split is None:
         return ()
-    return tuple(_part(side, habits, said, merged) for side, habits in split)
+    return tuple(_part(side, habits, said, merged, confounds) for side, habits in split)
 
 
-def _part(members, habits, said, merged) -> Part:
-    return Part(tuple(members), tuple(habits), _parts(members, said, merged))
+def _part(members, habits, said, merged, confounds) -> Part:
+    return Part(tuple(members), tuple(habits), _parts(members, said, merged, (), confounds))
 
 
-def _assigned(pieces, rest, said):
+def _assigned(pieces, rest, said, confounds=None):
     """Pieces that never merged, each with habits against all the others; members alone go to
     the piece whose habits they use most."""
     everything = [i for p in pieces for i in p] + list(rest)
@@ -370,4 +378,46 @@ def _assigned(pieces, rest, said):
     for k, side in enumerate(sides):
         others = [i for j, s in enumerate(sides) if j != k for i in s]
         out.append((sorted(side), _habits(side, others, said)))
-    return out if all(h for _, h in out) else None
+    if not all(h for _, h in out) or not _beyond_chance(
+            [side for side, _ in out], [h for _, h in out], said, confounds):
+        return None
+    return out
+
+
+def _beyond_chance(sides, habits, said, confounds=None) -> bool:
+    """Whether sides have more habits of their own than chance gives: members dealt at random
+    into sides of the same sizes, ``_CHANCE_TRIES`` times, must every time (but when the deal
+    is the parting itself) have fewer. Where
+    every member has much the same features, random sides have habits too, and a parting
+    is then no way of its own."""
+    if confounds is not None and any(
+            _leans(side, [i for j, s in enumerate(sides) if j != k for i in s], confounds)
+            for k, side in enumerate(sides)):
+        return False  # told apart by what must not tell them apart
+    found = sum(len(h) for h in habits)
+    members = [i for side in sides for i in side]
+    sizes = [len(side) for side in sides]
+    real = {frozenset(side) for side in sides}
+    rng = random.Random(len(members))
+    for _ in range(_CHANCE_TRIES):
+        rng.shuffle(members)
+        dealt, start = [], 0
+        for size in sizes:
+            dealt.append(members[start:start + size])
+            start += size
+        if {frozenset(side) for side in dealt} == real:
+            continue  # the parting itself, dealt again
+        chance = sum(len(_habits(side, [i for j, s in enumerate(dealt) if j != k for i in s],
+                                     said)) for k, side in enumerate(dealt))
+        if chance >= found:
+            return False
+    return True
+
+
+def _leans(side, other, said) -> bool:
+    """Whether a side leans on a feature: it is in most of the side's members and in at most
+    half as large a share of the other's."""
+    here = Counter(f for i in side for f in said[i])
+    there = Counter(f for i in other for f in said[i])
+    return any(n >= _HABIT * len(side) and there[f] / len(other) <= n / len(side) / 2
+               for f, n in here.items())

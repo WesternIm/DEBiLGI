@@ -2456,7 +2456,8 @@ class Sense:
     like: Counter
 
 
-# two senses each need two uses with a habit of their own
+# a word is looked at for senses, and a sense is held, on at least this many uses (two uses
+# with a habit of their own and two more to tell it from chance)
 _SENSE_USES_LEAST = 4
 
 
@@ -2481,10 +2482,15 @@ def word_senses(thoughts) -> dict:
     for lemma, uses in told.items():
         if len(uses) < _SENSE_USES_LEAST:
             continue
-        like = [{other for place in places for other in holders.get(place, ()) if other != lemma}
+        # «beside someone» (a name, «я», «ты») says who was there, not what the thing is like
+        like = [{other for place in places
+                 if place[-1] != "@name" and not _pronominal(str(place[-1]))
+                 for other in holders.get(place, ()) if other != lemma}
                 for _, places in uses]
-        parts = parts_of(like)
-        if len(parts) < 2:
+        roles = [{place[0] for place in places} for _, places in uses]
+        parts = parts_of(like, roles)
+        # a sense is held only on as many uses as a word needs to be looked at at all
+        if len(parts) < 2 or min(len(part.members) for part in parts) < _SENSE_USES_LEAST:
             continue
         senses[lemma] = tuple(
             Sense(lemma, f"{lemma}#{n}", sum((uses[m][1] for m in part.members), Counter()),
