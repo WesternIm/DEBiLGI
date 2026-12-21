@@ -1857,28 +1857,52 @@ def _carried_over(question: ClauseThought, facts: tuple[ClauseThought, ...]):
 
     if not thought_image_enabled() or question.clause_kind != "question":
         return None
+    from debilgi.config import thought_senses_enabled
+
     images = word_images(facts)
+    senses = word_senses(facts) if thought_senses_enabled() else {}
+    whole = images
+    if senses:
+        images = sense_images(facts)
     for dependency in question.dependencies:
         thing = dependency.argument.head
-        if dependency.role == question.focus_role or not _thing(thing) or thing.lemma not in (
-                images):
+        if dependency.role == question.focus_role or not _thing(thing):
             continue
-        alike = alike_words(images[thing.lemma], images, exclude={thing.lemma})
+        node = thing.lemma
+        if node in senses:
+            # (``DEBILGI_THOUGHT_SENSES``) the sense the question is in, from what stands
+            # where the thing stands in it; a use like none of its senses carries nothing
+            asked_places = next((p for _, h, p in _uses((question,)) if h.lemma == node), None)
+            sense = sense_of(asked_places or Counter(), senses[node], whole)
+            if sense is None:
+                continue
+            node = sense.name
+        if node not in images:
+            continue
+        alike = alike_words(images[node], images, exclude={node})
         if not alike:
             continue
         floor = sum(alike.values()) / len(alike)
-        voters = {w: score for w, score in alike.items() if score > floor}
+        # (with senses, a sense's like words are often all alike, and none is above the
+        # average then: the ones at it vote too)
+        voters = {w: score for w, score in alike.items()
+                  if score > floor or (senses and score == floor)}
         votes: Counter = Counter()
         given: dict = {}
         for word, score in voters.items():
-            head = next((d.argument.head for f in facts for d in f.dependencies
-                         if d.argument.head.lemma == word), None)
+            base, _, _ = word.partition("#")
+            told = facts
+            if base in senses:
+                sense = next(x for x in senses[base] if x.name == word)
+                told = tuple(facts[i] for i in sense.uses)
+            head = next((d.argument.head for f in told for d in f.dependencies
+                         if d.argument.head.lemma == base), None)
             if head is None:
                 continue
             asked = replace(question, dependencies=tuple(
                 replace(d, argument=replace(d.argument, head=head)) if d is dependency else d
                 for d in question.dependencies))
-            for fact in facts:
+            for fact in told:
                 if _answered_by(asked, fact) is None:
                     continue
                 answer = replace(_filled(question, fact), confidence=1.0)
@@ -1886,7 +1910,7 @@ def _carried_over(question: ClauseThought, facts: tuple[ClauseThought, ...]):
                 votes[key] += score
                 given.setdefault(key, (answer, [], []))
                 given[key][1].append(fact)
-                given[key][2].append(word)
+                given[key][2].append(base)
                 break
         if not votes:
             continue
@@ -2390,7 +2414,14 @@ def word_images(thoughts) -> dict:
     carries. What people said a thing *is* is kept apart (``thought_kinds``): an image is where a
     word stands, not what it was called. node → Counter of places."""
     images: dict = {}
-    for thought in thoughts:
+    for _, head, places in _uses(thoughts):
+        images.setdefault(head.lemma, Counter()).update(places)
+    return images
+
+
+def _uses(thoughts):
+    """Each use of a noun: (which thought, the noun's lexeme, the places it takes there)."""
+    for index, thought in enumerate(thoughts):
         if _copula(thought):
             continue
         verb = thought.predicate.lemma
@@ -2398,16 +2429,92 @@ def word_images(thoughts) -> dict:
             head = dependency.argument.head
             if not _thing(head):
                 continue
-            image = images.setdefault(head.lemma, Counter())
-            image[dependency.role, "of", verb] += 1
+            places: Counter = Counter()
+            places[dependency.role, "of", verb] += 1
             for other in thought.dependencies:
                 if other is not dependency:
-                    image[dependency.role, "beside", other.role,
-                          _place_word(other.argument.head)] += 1
+                    places[dependency.role, "beside", other.role,
+                           _place_word(other.argument.head)] += 1
             for modifier in dependency.argument.modifiers:
                 if not _pronominal(modifier.lemma):
-                    image["modifier", "has", modifier.lemma] += 1
+                    places["modifier", "has", modifier.lemma] += 1
+            yield index, head, places
+
+
+@dataclass(frozen=True, slots=True)
+class Sense:
+    """(``DEBILGI_THOUGHT_SENSES``) One sense of a word: its image, the words that stand where
+    most of its uses stand and the other senses' almost never do, and the thoughts it was
+    used in."""
+
+    word: str
+    name: str
+    image: Counter
+    marks: tuple
+    uses: tuple[int, ...]
+    # the words its uses are like, each with in how many of them
+    like: Counter
+
+
+# two senses each need two uses with a habit of their own
+_SENSE_USES_LEAST = 4
+
+
+def word_senses(thoughts) -> dict:
+    """Words whose uses fall apart into senses, word → its senses, «ключ#1», «ключ#2»…; a word
+    of one sense is not in it. A use is known by the other words that take its places (where
+    «ключ» opens a door, «отмычка» stands; where it springs from the ground, «родник»): one
+    thought is too little to show a sense by itself, but what else stands there shows what
+    this use is like. Uses that would not gather as one, each part with words of its own, are
+    senses (``parts_of``, the way languages are told apart); a sense's marks are those words."""
+    from debilgi.language.language_clusters import parts_of
+
+    told: dict = {}
+    holders: dict = {}
+    for index, head, places in _uses(thoughts):
+        told.setdefault(head.lemma, []).append((index, places))
+        if _place_word(head) == "@name":
+            continue  # who it was says nothing of what a thing is like
+        for place in places:
+            holders.setdefault(place, set()).add(head.lemma)
+    senses: dict = {}
+    for lemma, uses in told.items():
+        if len(uses) < _SENSE_USES_LEAST:
+            continue
+        like = [{other for place in places for other in holders.get(place, ()) if other != lemma}
+                for _, places in uses]
+        parts = parts_of(like)
+        if len(parts) < 2:
+            continue
+        senses[lemma] = tuple(
+            Sense(lemma, f"{lemma}#{n}", sum((uses[m][1] for m in part.members), Counter()),
+                  part.marks, tuple(uses[m][0] for m in part.members),
+                  Counter(w for m in part.members for w in like[m]))
+            for n, part in enumerate(parts, 1))
+    return senses
+
+
+def sense_images(thoughts) -> dict:
+    """``word_images`` with each word of several senses standing as its senses instead."""
+    images = word_images(thoughts)
+    for lemma, senses in word_senses(thoughts).items():
+        del images[lemma]
+        for sense in senses:
+            images[sense.name] = sense.image
     return images
+
+
+def sense_of(places: Counter, senses, images: dict) -> Sense | None:
+    """Which sense a new use is in: the one whose uses are like the words that stand in this
+    use's places (``images``); ``None`` when it is like none of them, or like two alike."""
+    word = senses[0].word if senses else None
+    like = {w for w, image in images.items()
+            if w.split("#")[0] != word and any(place in image for place in places)}
+    ranked = sorted(((sum(s.like[w] for w in like) / max(1, len(s.uses)), s) for s in senses),
+                    key=lambda x: -x[0])
+    if not ranked or ranked[0][0] == 0.0 or (len(ranked) > 1 and ranked[1][0] == ranked[0][0]):
+        return None
+    return ranked[0][1]
 
 
 @dataclass(frozen=True, slots=True)

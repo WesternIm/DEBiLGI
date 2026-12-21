@@ -173,26 +173,22 @@ class Languages:
         return Guess(None, share, tuple(f"{grounds}:{n}" for n, _ in ranked), tuple(ranked))
 
 
-def learn_languages(conversations, readers=None) -> Languages:
-    """Nameless languages from what was heard, one conversation (a list of lines) at a time:
-    conversations alike enough in words and letters are gathered (average linkage, the most
-    alike first, while talks across are about as alike as within, see ``_ACROSS_LEAST``);
-    weights are what is particular to few conversations. ``readers``: name → a function
-    telling whether that dictionary of forms knows a word; a language is read by the one
-    that knows at least half of its words."""
-    features = [_features(c) for c in conversations]
+def _gather(features: list[Counter], *, stop: bool, rare: bool = True):
+    """Groups of alike members (average linkage over features, weighted by how rare they are
+    among the members when ``rare``) and the merges that made them, in order."""
     count = len(features)
     spread = Counter(k for f in features for k in f)
-    weighted = [{k: c * math.log((1 + count) / spread[k]) for k, c in f.items()}
+    weighted = [{k: c * math.log((1 + count) / spread[k]) if rare else c for k, c in f.items()}
                 for f in features]
     groups = {i: [i] for i in range(count)}
     units = [_unit(w) for w in weighted]
-    # average linkage: how alike two groups are is the mean of how alike their conversations
+    # average linkage: how alike two groups are is the mean of how alike their members
     # are, carried along on each merge (Lance–Williams), so a big group does not swallow
     # everything through its blurred centre. The most alike pair first; ties go to the
-    # earliest pair. Two groups are one language when talks across them are at least
-    # ``_ACROSS_LEAST`` as alike as talks within the looser of them (a lone talk: as alike as
-    # its nearest talk), so the stop needs no number fitted to how much was heard.
+    # earliest pair. With ``stop``, two groups are one when members across them are at least
+    # ``_ACROSS_LEAST`` as alike as members within the looser of them (a lone member: as alike
+    # as its nearest), so the stop needs no number fitted to how much was heard; without it,
+    # all that shares anything is gathered, and the merges are the tree to look for seams in.
     alike = {(a, c): _cosine(units[a], units[c]) for a in range(count) for c in range(a + 1, count)}
     nearest = [0.0] * count
     for (a, c), value in alike.items():
@@ -215,7 +211,7 @@ def learn_languages(conversations, readers=None) -> Languages:
         value = -value
         if value < _NOTHING_ALIKE:
             break
-        if value < _ACROSS_LEAST * min(cohesion(a), cohesion(c)):
+        if stop and value < _ACROSS_LEAST * min(cohesion(a), cohesion(c)):
             continue
         size_a, size_c = len(groups[a]), len(groups[c])
         merged.append((tuple(groups[a]), tuple(groups[c])))
@@ -231,8 +227,19 @@ def learn_languages(conversations, readers=None) -> Languages:
             alike[x, y] = (size_a * with_a + size_c * with_c) / (size_a + size_c)
             heapq.heappush(queue, (-alike[x, y], x, y, version[x], version[y]))
         alike.pop((a, c), None)
+    return list(groups.values()), merged
+
+
+def learn_languages(conversations, readers=None) -> Languages:
+    """Nameless languages from what was heard, one conversation (a list of lines) at a time:
+    conversations alike enough in words and letters are gathered (average linkage, the most
+    alike first, while talks across are about as alike as within, see ``_ACROSS_LEAST``);
+    weights are what is particular to few conversations. ``readers``: name → a function
+    telling whether that dictionary of forms knows a word; a language is read by the one
+    that knows at least half of its words."""
+    groups, merged = _gather([_features(c) for c in conversations], stop=True)
     said = [{w for line in c for w in words(line)} for c in conversations]
-    tops = sorted(groups.values(), key=lambda m: (-len(m), m[0]))
+    tops = sorted(groups, key=lambda m: (-len(m), m[0]))
     return Languages([_language(f"LANG_{index}", members, conversations, said, merged, readers)
                       for index, members in enumerate(tops, 1)])
 
@@ -305,3 +312,62 @@ def english_knows(word: str) -> bool:
     import lemminflect
 
     return bool(lemminflect.getAllLemmas(word))
+
+
+@dataclass(frozen=True)
+class Part:
+    """One part of a whole that came apart by habits: its members, the features most of them
+    have and the other part almost never has, and its own parts."""
+
+    members: tuple[int, ...]
+    marks: tuple[str, ...] = ()
+    parts: tuple[Part, ...] = ()
+
+
+def parts_of(said: list) -> tuple[Part, ...]:
+    """How one whole (the uses of one word, the talks of one language…) comes apart, from the
+    features each member has. Members that would not gather as one (the same stop that keeps
+    two languages apart) are parts, if each has habits of its own: features in most of its
+    members and almost none of the others'; members alone go to the part whose habits they
+    use. Inside each part, closer parts are looked for the way a language's dialects are.
+    No parts: the whole is one."""
+    said = [set(s) for s in said]
+    # a word has few uses, and among few, how rare a feature is is mostly chance: plain counts
+    groups, merged = _gather([Counter(s) for s in said], stop=True, rare=False)
+    return _parts(list(range(len(said))), said, merged, groups)
+
+
+def _parts(members, said, merged, apart=()) -> tuple[Part, ...]:
+    pieces = [sorted(g) for g in apart if len(g) >= 2]
+    if len(pieces) >= 2:
+        rest = [i for g in apart if len(g) < 2 for i in g]
+        sides = _assigned(pieces, rest, said)
+        if sides is not None:
+            return tuple(_part(side, habits, said, merged) for side, habits in sides)
+    split = _seam(members, said, merged)
+    if split is None:
+        return ()
+    return tuple(_part(side, habits, said, merged) for side, habits in split)
+
+
+def _part(members, habits, said, merged) -> Part:
+    return Part(tuple(members), tuple(habits), _parts(members, said, merged))
+
+
+def _assigned(pieces, rest, said):
+    """Pieces that never merged, each with habits against all the others; members alone go to
+    the piece whose habits they use most."""
+    everything = [i for p in pieces for i in p] + list(rest)
+    habits = [_habits(p, [i for i in everything if i not in set(p)], said) for p in pieces]
+    kept = [(p, h) for p, h in zip(pieces, habits, strict=True) if h]
+    if len(kept) < 2:
+        return None
+    sides = [list(p) for p, _ in kept]
+    for i in sorted(set(everything) - {m for p in sides for m in p}):
+        uses = [len(said[i] & set(h)) for _, h in kept]
+        sides[max(range(len(kept)), key=lambda k: (uses[k], len(sides[k])))].append(i)
+    out = []
+    for k, side in enumerate(sides):
+        others = [i for j, s in enumerate(sides) if j != k for i in s]
+        out.append((sorted(side), _habits(side, others, said)))
+    return out if all(h for _, h in out) else None
