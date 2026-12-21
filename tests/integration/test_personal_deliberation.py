@@ -88,7 +88,9 @@ async def select(personal, e, *, mood=0, supplied_forms=None):
     return selected, surfaces[selected.proposal.plan.key]
 
 
-async def test_mood_and_own_sent_memory_change_the_verified_answer(personal):
+async def test_mood_and_own_sent_memory_change_the_verified_answer(personal, monkeypatch):
+    # with DEBILGI_THOUGHT_CONTENT boredom with a repeated choice can outweigh memory
+    monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
     warm, warm_text = await select(personal, event(80), mood=1)
     cautious, cautious_text = await select(personal, event(100), mood=-1)
     assert warm.proposal.plan.claim.predicate.lemma == 'agree'

@@ -205,7 +205,11 @@ async def test_lower_confidence_reference_does_not_replace_stronger_entry(
     )
 
 
-async def test_unknown_word_is_remembered_without_invented_definition(database: Database) -> None:
+async def test_unknown_word_is_remembered_without_invented_definition(
+    database: Database, monkeypatch
+) -> None:
+    # with DEBILGI_THOUGHT_CONTENT the set curiosity wording is not said at all
+    monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
     service = LexiconService(database, curiosity_threshold=0.4)
     for index in range(3):
         event = normalize_message_created(

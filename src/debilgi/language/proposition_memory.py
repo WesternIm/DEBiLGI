@@ -1546,6 +1546,15 @@ class PropositionMemory:
                 sources = tuple(dict.fromkeys((event.event_id, *thought.evidence)))
                 if dialogue:
                     sources = tuple(dict.fromkeys((*sources, dialogue["question_event_id"])))
+                # Only a message the store holds is a source: a thought's evidence can also hold
+                # marks of how it was said («guess», «hedge:наверное») or a message that was never
+                # stored, and those are no event to point to.
+                stored = []
+                for source in sources:
+                    if source == event.event_id or await (await connection.execute(
+                            "SELECT 1 FROM events WHERE event_id=?", (source,))).fetchone():
+                        stored.append(source)
+                sources = tuple(stored)
                 await connection.executemany(
                     "INSERT OR IGNORE INTO meaning_evidence "
                     "(claim_id,source_event_id,source_key,meaning_key,guild_id,actor_id,"
@@ -1721,15 +1730,31 @@ class PropositionMemory:
 
     async def _link_updates(self, connection, event: Event, subject: str, predicate: str) -> None:
         """Reconcile a topic chronologically, even when replay arrives out of order."""
-        cursor = await connection.execute(
-            """SELECT * FROM meaning_claims WHERE guild_id = ? AND channel_id = ?
-               AND speaker_id = ? AND subject_ref = ? AND predicate = ?
-               ORDER BY source_time, source_event_id, claim_id""",
-            (event.guild_id, event.channel_id, event.actor_id, subject, predicate),
-        )
-        rows = list(await cursor.fetchall())
         from debilgi.config import thought_revision_enabled
 
+        named = subject.split(":named:", 1)[1] if ":named:" in subject else None
+        if named is not None and thought_revision_enabled():
+            # «Коля живёт в Омске» … «нет, Коля живёт в Томске»: a person named by name gets a
+            # referent of each message, so one speaker's word about the same name in the same
+            # channel is taken as about the same person, and a later word of theirs can put an
+            # earlier one right (``DEBILGI_THOUGHT_REVISION``; off: only the same referent)
+            cursor = await connection.execute(
+                """SELECT * FROM meaning_claims WHERE guild_id = ? AND channel_id = ?
+                   AND speaker_id = ? AND predicate = ?
+                   AND (subject_ref = ? OR subject_ref LIKE ? ESCAPE '\\')
+                   ORDER BY source_time, source_event_id, claim_id""",
+                (event.guild_id, event.channel_id, event.actor_id, predicate, subject,
+                 "%:named:" + named.replace("\\", "\\\\").replace("%", "\\%")
+                 .replace("_", "\\_")),
+            )
+        else:
+            cursor = await connection.execute(
+                """SELECT * FROM meaning_claims WHERE guild_id = ? AND channel_id = ?
+                   AND speaker_id = ? AND subject_ref = ? AND predicate = ?
+                   ORDER BY source_time, source_event_id, claim_id""",
+                (event.guild_id, event.channel_id, event.actor_id, subject, predicate),
+            )
+        rows = list(await cursor.fetchall())
         single = (await self._held_one_on(connection, event)
                   if thought_revision_enabled() and rows else frozenset())
         for index, current in enumerate(rows):

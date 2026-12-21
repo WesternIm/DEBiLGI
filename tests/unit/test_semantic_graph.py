@@ -272,9 +272,16 @@ def test_every_conjunct_in_a_condition_is_required():
 def test_actor_is_bound_to_the_learned_property_or_action(report, question, expected):
     context = ReplyContext(prompt=question, meaning_records=records(report, "human"))
     result, text = rendered(context)
-    assert result.proposals[0].operation == "infer_from_learned_relations"
+    from debilgi.config import thought_answer_enabled
+
     assert text == (expected,)
-    assert result.proposals[0].plan.claim.evidence == ("human",)
+    if thought_answer_enabled():
+        # (answer on records) the newer path answers from the same record, citing the thought
+        assert result.proposals[0].operation == "infer_on_records"
+        assert result.proposals[0].plan.claim.evidence[0].startswith("answer_on:")
+    else:
+        assert result.proposals[0].operation == "infer_from_learned_relations"
+        assert result.proposals[0].plan.claim.evidence == ("human",)
     assert rendered(replace(context, meaning_records=()))[0].proposals == ()
 
 
