@@ -54,3 +54,48 @@ def test_people_pronouns_count_as_living_objects(ears):
     from debilgi.language.dialogue_learning import heard_slots
 
     assert ("пугать", None, "accusative", True, "я") in heard_slots("Меня пугает темнота.", True)
+
+
+@pytest.mark.parametrize("line", ["Что пугает дочь?", "Что любит дочь?"])
+def test_the_question_keeps_asking_for_what(ears, line):
+    (thought,) = read_thoughts(line)
+    asked = {d.role for d in thought.dependencies if d.argument.head.lemma == "что"}
+    assert {thought.focus_role} == asked
+
+
+class _Learning:
+    def __init__(self, fail=False):
+        self.fail, self.asked = fail, []
+
+    async def word_islands(self, event, *, hearing=False):
+        self.asked.append(hearing)
+        if self.fail:
+            raise RuntimeError("database is locked")
+        return HEARD
+
+
+class _Service:
+    def __init__(self, learning):
+        self._semantic_assimilation = type("S", (), {"dialogue_learning": learning})()
+
+
+async def test_ears_ask_for_islands_without_the_islands_flag(ears, monkeypatch):
+    from debilgi.discord.replies import SafeMentionReplyService
+
+    monkeypatch.delenv("DEBILGI_THOUGHT_ISLANDS", raising=False)
+    learning = _Learning()
+    token = await SafeMentionReplyService._hearing(_Service(learning), object())
+    try:
+        assert learning.asked == [True] and HEARD_ISLANDS.get() is HEARD
+    finally:
+        HEARD_ISLANDS.reset(token)
+
+
+async def test_a_failed_hearing_reads_as_before(ears):
+    from debilgi.discord.replies import SafeMentionReplyService
+
+    token = await SafeMentionReplyService._hearing(_Service(_Learning(fail=True)), object())
+    try:
+        assert HEARD_ISLANDS.get() is None
+    finally:
+        HEARD_ISLANDS.reset(token)

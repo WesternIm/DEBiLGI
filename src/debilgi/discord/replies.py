@@ -367,7 +367,11 @@ class SafeMentionReplyService:
 
         islands = None
         if thought_ears_enabled() and self._semantic_assimilation is not None:
-            islands = await self._semantic_assimilation.dialogue_learning.word_islands(event)
+            try:
+                islands = await self._semantic_assimilation.dialogue_learning.word_islands(
+                    event, hearing=True)
+            except Exception:  # hearing only enriches reading; the reply goes on without it
+                islands = None
         return HEARD_ISLANDS.set(islands)
 
     async def prepare_guaranteed_reply(
