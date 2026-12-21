@@ -1303,7 +1303,7 @@ class SafeMentionReplyService:
         for step in held:
             await self._trace_step(**step)
 
-    async def _with_opener(self, event, prompt: str, decision, proposals=()):
+    async def _with_opener(self, event, prompt: str, decision, proposals=(), context=None):
         """(``DEBILGI_THOUGHT_FILLERS``) the said line opened as people open theirs
         (``language/fillers.py``): with a feeling word («ого») when the agent itself feels it
         (a turn against a habit it expected: as likely as the turn was unexpected), otherwise,
@@ -1321,21 +1321,40 @@ class SafeMentionReplyService:
         plan = next((p for p in proposals if p.plan.key == key), None) if key else None
         bits = max((float(e.split(":", 2)[2]) for e in (plan.plan.claim.evidence if plan else ())
                     if e.startswith("habit:bits:")), default=0.0)
-        if not bits and winner.source != "semantic_reasoning":
+        feeling = ("surprise", bits) if bits else self._own_feeling(context, prompt)
+        if feeling is None and winner.source != "semantic_reasoning":
             return decision
         learned = await self._semantic_assimilation.dialogue_learning.line_openers(event)
         kind = ("question" if winner.text.rstrip().endswith("?") else
                 "answer" if (prompt or "").rstrip().endswith("?") else "statement")
         text = winner.text
-        if bits:
-            text = with_feeling(text, "surprise", bits, learned, event.event_id)
+        if feeling is not None:
+            text = with_feeling(text, *feeling, learned, event.event_id)
         if text == winner.text and winner.source == "semantic_reasoning":
             text = with_opener(text, kind, learned, event.event_id)
         if text == winner.text:
             return decision
         return replace(decision, winner=replace(
             winner, text=text, metadata={**winner.metadata, "line_opened": True,
-                                         "line_kind": kind, "own_surprise_bits": bits}))
+                                         "line_kind": kind, "own_feeling": feeling}))
+
+    @staticmethod
+    def _own_feeling(context, prompt: str):
+        """(``DEBILGI_THOUGHT_FILLERS``) what the agent feels at this answer to its own last
+        turn: put right, a guess that held, a guess that did not (``fillers.own_feeling``)."""
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.fillers import own_feeling
+
+        plan = (getattr(context, "prior_bot_turn", None) or {}).get("plan") or {}
+        if not plan.get("claim"):
+            return None
+        try:
+            said = thought_from_data(plan["claim"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        structure = getattr(context, "structure", None)
+        return own_feeling(said, prompt or "",
+                           corrected=bool(structure is not None and structure.corrections))
 
     async def _own_pull_of_text(self, event: Event):
         """(``DEBILGI_THOUGHT_PREFERENCES``) How much a take draws the agent by the things it
@@ -2471,7 +2490,7 @@ class SafeMentionReplyService:
                    irritation is not None and irritation.value > irritation.sensitivity)
                else {}),
         )
-        decision = await self._with_opener(event, context.prompt, decision, proposals)
+        decision = await self._with_opener(event, context.prompt, decision, proposals, context)
         if decision.winner is not None and selection is not None:
             key = decision.winner.metadata.get("intention_plan_key")
             final_proposal = next((p for p in proposals if p.plan.key == key), None)

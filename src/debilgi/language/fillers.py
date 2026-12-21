@@ -156,6 +156,11 @@ def _named(word: str) -> bool:
     return bool(readings) and any({"Name", "Surn", "Geox"} & set(r.grammemes) for r in readings)
 
 
+# The reader's names for what a word feels, by the agent's own feeling they fit.
+_FEELS = {"surprise": ("surprise",), "joy": ("joy", "delight"), "annoyance": ("annoyance",),
+          "regret": ("regret", "disappointment")}
+
+
 def with_feeling(text: str, feeling: str, bits: float, learned: dict[str, Openers],
                  key: str) -> str:
     """``text`` opened with a word people open lines with when they feel ``feeling`` (a word the
@@ -171,7 +176,7 @@ def with_feeling(text: str, feeling: str, bits: float, learned: dict[str, Opener
     people: dict = {}
     for seen in learned.values():
         for function, words in seen.feelings.items():
-            if feeling in function.split("_"):
+            if set(_FEELS.get(feeling, (feeling,))) & set(function.split("_")):
                 counts.update(words)
                 for word in words:
                     commas[word] += seen.commas[word]
@@ -192,3 +197,39 @@ def with_feeling(text: str, feeling: str, bits: float, learned: dict[str, Opener
         rest = rest[:1].lower() + rest[1:]
     marker = word[:1].upper() + word[1:] if capital else word
     return f"{marker}{',' if comma else ''} {rest}"
+
+
+def own_feeling(said, reply: str, corrected: bool = False) -> tuple[str, float] | None:
+    """What the agent itself feels at the person's answer to its own last turn ``said`` (a
+    thought of its own, with the confidence it had), as (feeling, bits) for :func:`with_feeling`.
+
+    - Its plain statement put right («нет, …») or answered no: annoyance, as strong as it was
+      sure (``-log2(1 - c)``: a sure word put right stings, a loose one hardly).
+    - Its guess («наверное, …») or its yes-or-no question answered yes: joy, as strong as it was
+      unsure (``-log2(c)``: an unlikely guess that holds pleases most).
+    - Its guess answered no: regret, as strong as it was sure.
+    Anything else, or a long answer that is no bare yes or no: ``None``."""
+    import math
+
+    from debilgi.social.signals import AFFIRMATION, REFUSAL
+
+    if said is None:
+        return None
+    words = [w for w in tokenize(reply.casefold()) if w.isalpha()]
+    if not words:
+        return None
+    yes = len(words) <= 3 and all(w in AFFIRMATION for w in words)
+    no = corrected or (words[0] in REFUSAL and not any(w in AFFIRMATION for w in words)
+                       and (len(words) <= 3 or "," in reply[:6]))
+    if not (yes or no):
+        return None
+    sure = min(max(float(said.confidence or 0.5), 0.01), 0.99)
+    guess = said.clause_kind == "question" or any(
+        e == "guess" or e.startswith("hedge:") for e in said.evidence)
+    if yes and guess:
+        return "joy", -math.log2(sure)
+    if no and guess and said.clause_kind != "question":
+        return "regret", -math.log2(1 - sure)
+    if no and not guess and said.clause_kind == "statement":
+        return "annoyance", -math.log2(1 - sure)
+    return None

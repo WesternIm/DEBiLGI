@@ -1,5 +1,7 @@
 """Talk words the agent takes up from people (``DEBILGI_THOUGHT_FILLERS``)."""
 
+import pytest
+
 from debilgi.language.fillers import learn_openers, opener, with_opener
 
 
@@ -88,3 +90,30 @@ def test_a_feeling_word_only_with_the_agents_own_feeling_and_as_likely_as_unexpe
     assert set(sure) == {"Ты не играешь в доту?", "ого ты не играешь в доту?"}
     assert sure["ого ты не играешь в доту?"] > 3 * weak["ого ты не играешь в доту?"]
     assert 0.7 < sure["ого ты не играешь в доту?"] / 400 < 0.85  # 1 - 2^-2.32 = 0.8
+
+
+def _said(kind="statement", confidence=0.9, evidence=()):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(clause_kind=kind, confidence=confidence, evidence=evidence)
+
+
+def test_own_feeling_at_the_answer_to_its_own_last_turn():
+    import math
+
+    from debilgi.language.fillers import own_feeling
+
+    # its plain word put right: annoyance, as strong as it was sure
+    feeling, bits = own_feeling(_said(confidence=0.9), "нет, я живу в Томске", corrected=True)
+    assert feeling == "annoyance" and bits == pytest.approx(-math.log2(0.1))
+    assert own_feeling(_said(confidence=0.9), "нет")[0] == "annoyance"
+    # its guess held: joy, as strong as it was unsure
+    guess = _said(confidence=0.6, evidence=("guess", "hedge:наверное"))
+    assert own_feeling(guess, "да") == ("joy", pytest.approx(-math.log2(0.6)))
+    assert own_feeling(_said("question", 0.7), "ага") == ("joy", pytest.approx(-math.log2(0.7)))
+    # its guess did not hold: regret
+    assert own_feeling(guess, "нет")[0] == "regret"
+    # a plain word agreed with, a long answer, no turn of its own: nothing
+    assert own_feeling(_said(), "да") is None
+    assert own_feeling(guess, "да я вообще-то не знаю что тебе сказать") is None
+    assert own_feeling(None, "да") is None
