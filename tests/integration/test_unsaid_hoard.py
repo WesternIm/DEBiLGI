@@ -90,3 +90,43 @@ async def test_a_line_the_ear_cannot_read_is_kept_apart(db, unsaid_on):
     await service.capture_sleep_gap(item.event_id)
     (group,) = await service.unsaid_thoughts(1)
     assert group["shape"].startswith("unread:")
+
+
+async def test_each_silence_keeps_its_own_reason(db, unsaid_on):
+    service = ContinuousCognitionService(db, clock=lambda: NOW)
+    for n, why in ((1, "no_observed_social_form"), (2, "unrealizable_selected_plan")):
+        item = event(n, "Маша встретила Олю.")
+        await silent(db, item, why)
+        await service.capture_sleep_gap(item.event_id)
+    (group,) = await service.unsaid_thoughts(1)
+    assert group["count"] == 2
+    assert group["why"] == {"no_observed_social_form": 1, "unrealizable_selected_plan": 1}
+
+
+async def test_what_was_meant_survives_the_candidates_step(db, unsaid_on):
+    from types import SimpleNamespace
+
+    from debilgi.discord.replies import _meant_shapes
+    from debilgi.language.semantic_graph import read_thoughts
+
+    (claim,) = read_thoughts("Где Маша встретила Олю?")
+    planning = SimpleNamespace(proposals=(SimpleNamespace(plan=SimpleNamespace(claim=claim)),))
+    service = ContinuousCognitionService(db, clock=lambda: NOW)
+    item = event(1, "Маша встретила Олю.")
+    await EventRepository(db).append(item)
+    trace = ResponseTraceRepository(db)
+    await trace.begin(item, prompt=str(item.payload["content"]))
+    await trace.step(item.event_id, stage="reasoning", component="evidence_planner",
+                     status="derived", summary="planned",
+                     details={**_meant_shapes(planning), "planning": {"proposals": ["…"]}})
+    await trace.step(item.event_id, stage="candidate_generation", component="evidence_planner",
+                     status="completed", summary="realized",
+                     details={"candidate_count": 0, "candidates": []})
+    await trace.step(item.event_id, stage="recovery", component="productive_only_policy",
+                     status="withheld", summary="silent",
+                     details={"reason": "unrealizable_selected_plan"})
+    await trace.finish(item.event_id, status="withheld", final_text=None)
+    await service.capture_sleep_gap(item.event_id)
+    row = await db.fetchone("SELECT details_json FROM continuous_cognition_gaps")
+    meant = json.loads(row[0])["unsaid"]["meant_shape"]
+    assert meant.startswith("question:встретить:") and "subject" in meant

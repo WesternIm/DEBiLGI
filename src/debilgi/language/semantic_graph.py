@@ -591,6 +591,7 @@ def _heard_by_experience(thought: ClauseThought) -> ClauseThought:
     return replace(thought, dependencies=tuple(
         replace(d, role=swap[d.role]) if d in (subject, obj) else d
         for d in thought.dependencies),
+        focus_role=swap.get(thought.focus_role, thought.focus_role),
         evidence=tuple(dict.fromkeys((*thought.evidence, "heard_by_experience"))))
 
 

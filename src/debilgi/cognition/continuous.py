@@ -397,6 +397,10 @@ class ContinuousCognitionService:
             "WHERE t.source_event_id=? ORDER BY s.sequence", (event_id,)
         )
         details = {r["component"]: _json_mapping(r["details_json"]) for r in steps}
+        # the planner steps twice (reasoning, then candidates); what it planned is in the first
+        planning = next((m for m in reversed(
+            [_json_mapping(r["details_json"]) for r in steps
+             if r["component"] == "evidence_planner"]) if m.get("planning")), None)
         decision = details.get("response_mode", {}).get("decision", {})
         text = str(trace["final_text"] or "")
         if await self._is_play_turn(event):
@@ -451,7 +455,7 @@ class ContinuousCognitionService:
         normalized = self._sleep_prompt(event)
         scope, signature = await self.sleep_gap_identity(event)
         stamp = self._aware(now or self._now()).isoformat()
-        unsaid = _unsaid(details, event) if "withhold" in kinds else None
+        unsaid = _unsaid(details, event, planning) if "withhold" in kinds else None
         details = {"kinds": kinds, "actor_id": event.actor_id,
                    "channel_id": event.channel_id, "prompt": normalized,
                    "old_text": text, "meaning_scope": scope}
@@ -548,10 +552,11 @@ class ContinuousCognitionService:
                 continue
             group = groups.setdefault(shape, {"shape": shape, "count": 0, "why": {},
                                               "missing": [], "meant": [], "lines": []})
-            count = int(row["occurrence_count"] or 1)
-            group["count"] += count
-            why = str(unsaid.get("why") or "")
-            group["why"][why] = group["why"].get(why, 0) + count
+            whys = unsaid.get("whys") or {
+                str(unsaid.get("why") or ""): int(row["occurrence_count"] or 1)}
+            for why, count in whys.items():
+                group["count"] += int(count)
+                group["why"][why] = group["why"].get(why, 0) + int(count)
             group["missing"] = list(dict.fromkeys([*group["missing"],
                                                    *unsaid.get("missing", ())]))
             if unsaid.get("meant_shape"):
@@ -2151,15 +2156,20 @@ def _thought_shape(kind, doing, roles) -> str:
     return f"{kind or '?'}:{doing or '?'}:{'+'.join(sorted(set(roles))) or '-'}"
 
 
-def _unsaid(steps: Mapping[str, Any], event: Event) -> dict | None:
-    """What a silent turn left unsaid (``DEBILGI_THOUGHT_UNSAID``), from its own trace."""
+def _unsaid(steps: Mapping[str, Any], event: Event,
+            planning: Mapping[str, Any] | None = None) -> dict | None:
+    """What a silent turn left unsaid (``DEBILGI_THOUGHT_UNSAID``), from its own trace.
+
+    ``planning`` is the planner's reasoning step, kept apart because its later step (the
+    candidates it realized) stands in for it in ``steps``."""
     from debilgi.config import thought_unsaid_enabled
 
     if not thought_unsaid_enabled():
         return None
     why = (steps.get("productive_only_policy", {}).get("reason")
            or steps.get("response_mode", {}).get("decision", {}).get("reason"))
-    planning = steps.get("evidence_planner", {}).get("planning", {}) or {}
+    step = planning or steps.get("evidence_planner", {}) or {}
+    planning = step.get("planning") if isinstance(step.get("planning"), Mapping) else {}
     objective = planning.get("objective") or {}
     heard = None
     try:
@@ -2175,21 +2185,13 @@ def _unsaid(steps: Mapping[str, Any], event: Event) -> dict | None:
     if heard is None and objective.get("predicate"):
         heard = _thought_shape(event.turn_form.kind, objective.get("predicate"),
                                (r[0] for r in objective.get("known_roles", ()) if r))
-    meant = None
-    for proposal in planning.get("proposals", ()) or ():
-        claim = (proposal.get("plan") or {}).get("claim") if isinstance(proposal, dict) else None
-        if isinstance(claim, dict) and claim.get("predicate"):
-            meant = _thought_shape(claim.get("clause_kind"),
-                                   (claim.get("predicate") or {}).get("lemma"),
-                                   (d.get("role") for d in claim.get("dependencies", ())
-                                    if isinstance(d, dict)))
-            break
+    meant = next((str(m) for m in step.get("meant", ()) or () if m), None)
     if not why and heard is None:
         return None
     if heard is None:
         # a line the ear could not read is a hole of the ear: kept apart, by the kind of turn
         heard = f"unread:{event.turn_form.kind}"
-    unsaid = {"why": why, "heard_shape": heard,
+    unsaid = {"why": why, "heard_shape": heard, "whys": {why or "": 1},
               "missing": list(steps.get("move_families", {}).get("missing", ()))}
     if meant:
         unsaid["meant_shape"] = meant
@@ -2205,6 +2207,14 @@ def _merge_gap_details(base, update, occurrences=(), *, earlier=None, later=None
     result["kinds"] = list(dict.fromkeys(
         [*(k for d in parts for k in d.get("kinds", ())), *update.get("kinds", ())]))
     result["tried"] = list(dict.fromkeys(t for d in parts for t in d.get("tried", ())))[-64:]
+    # why the agent was silent, counted once per silent occurrence of every merged part
+    counted = {id(d): d for d in (*parts, update) if d}
+    whys: dict[str, int] = {}
+    for part in counted.values():
+        for why, n in ((part.get("unsaid") or {}).get("whys") or {}).items():
+            whys[why] = whys.get(why, 0) + int(n)
+    if whys and result.get("unsaid"):
+        result["unsaid"] = {**result["unsaid"], "whys": whys}
     return result
 
 
