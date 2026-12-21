@@ -103,6 +103,9 @@ async def test_without_the_flag_nothing_is_read(db, monkeypatch):
     ("почему", True),  # a repair of the last turn, with no question mark
     ("какое", True),
     ("поеду на рыбалку завтра", False),
+    ("Верно ли это?", True),  # whether what was just said holds: the same demand
+    ("Как это работает?", False),  # asks something of it: a new question
+    ("Где это находится?", False),
 ])
 async def test_a_repeat_or_a_repair_leaves_the_demand_open(db, flag_on, content, pressed):
     await EventRepository(db).append(message("p", "<@7> ты любишь спать?"))
