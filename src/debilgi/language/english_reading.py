@@ -41,7 +41,8 @@ _PREPOSITION_ROLE = {"in": "location", "at": "location", "on": "location", "to":
 _DO = {"do": "present", "does": "present", "did": "past"}
 _NEGATION = {"not", "n't", "never"}
 _ARTICLES = {"a", "an", "the"}
-_TOKEN = re.compile(r"[A-Za-z]+(?:'[a-z]+)?|n't|\?")
+# any letters: a name written in another alphabet («Маша loves tea») is still a word here
+_TOKEN = re.compile(r"[^\W\d_]+(?:'[a-z]+)?|n't|\?", re.U)
 
 
 def _tokens(text: str) -> list[str]:
@@ -162,8 +163,33 @@ def read_english(text: str) -> tuple[ClauseThought, ...]:
         focus_role=focus, confidence=0.86, semantic_time=SemanticTime(tense=time)),)
 
 
-def say_english(thought: ClauseThought) -> str:
-    """A thought put into English words: the doer, the doing in its form, then its roles."""
+def heard_articles(lines) -> dict[str, str]:
+    """The article people put before each noun in the English heard («the book», «coffee»):
+    word → article, where more than half of its uses had that one."""
+    from collections import Counter
+
+    uses: dict = {}
+    for line in lines:
+        tokens = [t.casefold() for t in _tokens(line) if t != "?"]
+        for index, token in enumerate(tokens):
+            if token in _ARTICLES:
+                continue
+            found = readings(token)
+            if "NOUN" not in found:
+                continue
+            before = tokens[index - 1] if index and tokens[index - 1] in _ARTICLES else ""
+            uses.setdefault(found["NOUN"][0], Counter())[before] += 1
+    result = {}
+    for lemma, counts in uses.items():
+        article, count = counts.most_common(1)[0]
+        if article and count * 2 > sum(counts.values()):
+            result[lemma] = article
+    return result
+
+
+def say_english(thought: ClauseThought, articles=None) -> str:
+    """A thought put into English words: the doer, the doing in its form, then its roles; a
+    noun takes the article people were heard to put before it (``heard_articles``)."""
     import lemminflect
 
     def word(lexeme: ConceptLexeme) -> str:
@@ -172,7 +198,10 @@ def say_english(thought: ClauseThought) -> str:
         if dict(lexeme.features).get("number") == "plural":
             return inflected(lexeme.lemma, "NNS")
         # a word the dictionary of forms does not know is a name («Petya», «Moscow»)
-        return lexeme.lemma.title() if readings(lexeme.lemma) == {} else lexeme.lemma
+        if readings(lexeme.lemma) == {}:
+            return lexeme.lemma.title()
+        article = (articles or {}).get(lexeme.lemma)
+        return f"{article} {lexeme.lemma}" if article else lexeme.lemma
 
     def inflected(lemma: str, tag: str) -> str:
         forms = lemminflect.getInflection(lemma, tag=tag)

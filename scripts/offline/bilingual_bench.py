@@ -262,6 +262,11 @@ class Bindings:
 
     def concept(self, word: str, language: str) -> str:
         if (word, language) not in self.of:
+            # a word written as it is written in another language here («Маша» in «Маша loves
+            # tea») is that language's word: the same label
+            other = next((c for (w, _), c in self.of.items() if w == word), None)
+            if other is not None:
+                return other
             number = f"c{len(self.words) + 1}"
             self.of[(word, language)] = number
             self.words[number] = {language: word}
@@ -360,9 +365,11 @@ def read(line: str):
     return (), None
 
 
-def say(thought, language: str) -> str:
+def say(thought, language: str, heard=()) -> str:
     if language == "en":
-        return say_english(thought)
+        from debilgi.language.english_reading import heard_articles
+
+        return say_english(thought, heard_articles(heard))
     said = realize_thought(thought)
     return said[0].text if said else ""
 
@@ -385,7 +392,7 @@ def answer(told, question, bindings, heard=()):
     for kind, thought in moves:
         if kind == "answer":
             return say(to_words(thought, language, bindings, heard_marks([*heard, *told])),
-                       language)
+                       language, [*heard, *told])
     return "(нет ответа)"
 
 
@@ -483,7 +490,8 @@ def talk(lines, bindings=None, heard=HEARD):
             install_binding(before)
         answers = [t for kind, t in moves if kind == "answer"]
         replies.append((line, " ".join(
-            say(to_words(a, language, bindings, heard_marks(said)), language) for a in answers)
+            say(to_words(a, language, bindings, heard_marks(said)), language, said)
+            for a in answers)
             or f"({moves[0][0] if moves else 'нет ответа'})"))
     return replies
 
@@ -494,7 +502,7 @@ MASHA = ("Маша живёт в Лондоне", "Where does Masha live?", "Mas
          "What does Masha read?", "кто пьёт кофе?", "Who lives in London?", "Маша loves tea",
          "Masha drinks kvass", "что пьёт Маша?", "Petya mora em Moscou",
          "Маша теперь живёт в Москве", "Where does Masha live?",
-         "Masha doesn't work in Moscow", "где работает Маша?")
+         "Masha doesn't work in Moscow", "где работает Маша?", "что любит Маша?")
 SMALL, _ = labels(*world(0, 0.4))
 
 CASES = (
@@ -549,6 +557,11 @@ CASES = (
      lambda: talk(MASHA)[17][1], "Masha lives in Moscow."),
     ("разговор о Маше: позднее «не работает в Москве» отменяет старое",
      lambda: talk(MASHA)[19][1], "(unknown)"),
+    ("разговор о Маше: артикль, как говорили по-английски", lambda: talk(MASHA)[9][1],
+     "Masha reads the book."),
+    ("разговор о Маше: «кто пьёт кофе?»", lambda: talk(MASHA)[10][1], "Маша пьёт кофе."),
+    ("разговор о Маше: смешанная «Маша loves tea» понята", lambda: talk(MASHA)[20][1],
+     "Маша любит чай."),
     ("слово без места в паутине: мысль есть, русского слова нет",
      lambda: answer(["Petya drinks kvass"], "что пьёт Петя?", BINDINGS, HEARD),
      "Петя пьёт kvass."),
