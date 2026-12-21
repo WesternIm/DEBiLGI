@@ -43,12 +43,13 @@ def test_the_offered_thing_the_records_hold(flags):
     assert plans[0].plan.claim.clause_kind == "statement"
 
 
-def test_both_when_both_hold(flags):
+def test_both_when_both_hold_said_as_one(flags):
     plans = _either_on_records(offered("Оля любит чай или кофе?"),
                                held("Оля любит чай.", "Оля любит кофе."), GOAL)
-    assert said(plans) == [
-        {("subject", "оля"), ("direct_object", "чай")},
-        {("subject", "оля"), ("direct_object", "кофе")}]
+    (claim,) = said(plans)
+    assert claim == {("subject", "оля"), ("direct_object", "чай")}
+    obj = next(d for d in plans[0].plan.claim.dependencies if d.role == "direct_object")
+    assert [m.lemma for m in obj.argument.postmodifiers] == ["и", "кофе"]
 
 
 def test_nothing_when_the_records_hold_neither(flags):
