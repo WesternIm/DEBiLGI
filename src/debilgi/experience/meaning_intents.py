@@ -227,7 +227,7 @@ def move_families(proposals, mode: str | None = None) -> dict:
 UNDERSTOOD_OUTCOMES = frozenset({
     "answered", "requested_information_received", "explicit_confirmation", "explicit_rejection",
     "contextual_correction", "refusal", "positive_reaction", "negative_reaction",
-    "follow_up_question",
+    "follow_up_question", "question_answer",
 })
 
 
