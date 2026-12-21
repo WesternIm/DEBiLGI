@@ -39,7 +39,7 @@ def _bench():
         os.environ.update(saved)
 
 
-@pytest.mark.parametrize("index", range(24))
+@pytest.mark.parametrize("index", range(27))
 def test_each_case_of_the_bilingual_bench(index):
     bench = _bench()
     name, run, expected = bench.CASES[index]

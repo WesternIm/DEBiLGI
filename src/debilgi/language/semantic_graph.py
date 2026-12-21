@@ -2827,6 +2827,20 @@ def parse_proposition(
         if tokens[i].part_of_speech in {"noun", "pronoun"} and tokens[i].lemma not in {"кто", "что"}
         and i not in held
     ]
+    from debilgi.config import thought_roles_enabled
+
+    asked_doer = None
+    if (thought_roles_enabled() and not subjects and c.question_target_index is not None
+            and tokens[c.question_target_index].lemma in {"кто", "что"}
+            and dict(tokens[c.question_target_index].grammatical_features).get("case") in {
+                None, "nominative"}
+            and (person_source is None or dict(person_source.grammatical_features).get(
+                "person") in {None, "third"})):
+        # (roles) «кто пьёт кофе?», «кто живёт в Москве?»: the analyzer saw no subject, and the
+        # asked word in the nominative is the doer asked about; a noun it saw as the object
+        # («кофе», which reads nominative too) is not taken for the doer. A verb of the first
+        # or second person has its doer in itself («что делаешь?»: ты)
+        asked_doer = tokens[c.question_target_index]
     if not subjects:
         subjects = [
             t
@@ -2834,7 +2848,10 @@ def parse_proposition(
             if t.part_of_speech in {"noun", "pronoun"}
             and dict(t.grammatical_features).get("case") == "nominative"
             and t.lemma not in {"это", "что", "кто"} and t.index not in held
+            and not (asked_doer is not None and t.index in c.direct_object_indices)
         ]
+    if not subjects and asked_doer is not None:
+        subjects = [asked_doer]
     if language and not subjects:
         # (fragments) «у меня есть 3 брата», «мне 27 лет»: a word counted by a number before it
         # takes the case the number asks for, never the nominative; it is still the subject
