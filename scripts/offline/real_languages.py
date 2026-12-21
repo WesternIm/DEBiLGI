@@ -17,6 +17,16 @@ from collections import Counter, defaultdict
 from debilgi.language.language_clusters import english_knows, learn_languages, russian_knows
 
 
+def show(language, talks, learn, indent) -> None:
+    real = Counter(talks[learn[i]]["lang"] for i in language.conversations)
+    habits = f", own words {', '.join(language.marks[:6])}" if language.marks else ""
+    print(f"{indent}{language.name}: {len(language.conversations)} talks, "
+          f"reader {language.reader}, really {dict(real.most_common())}{habits}")
+    if language.parts is not None:
+        for part in language.parts.languages:
+            show(part, talks, learn, indent + "  ")
+
+
 def main(path: str, held_out: float = 0.2, seed: int = 0) -> None:
     with open(path, encoding="utf-8") as file:
         talks = [json.loads(line) for line in file]
@@ -32,19 +42,29 @@ def main(path: str, held_out: float = 0.2, seed: int = 0) -> None:
         real = Counter(talks[learn[i]]["lang"] for i in language.conversations)
         owner[language.name] = real.most_common(1)[0][0]
         if len(language.conversations) >= 3:
-            print(f"  {language.name}: {len(language.conversations)} talks, "
-                  f"reader {language.reader}, really {dict(real.most_common())}")
+            show(language, talks, learn, "  ")
+    parts = defaultdict(Counter)
     lines = defaultdict(Counter)
     for i in test:
         real = talks[i]["lang"]
         for line in talks[i]["lines"]:
-            guess = languages.of_line(line)
+            path = languages.path_of_line(line)
+            guess = path[0]
+            if len(path) > 1:
+                inner = path[1].language
+                parts[real][inner if inner is None else
+                            Counter(talks[learn[k]]["lang"] for k in
+                                    languages[guess.language].parts[inner].conversations
+                                    ).most_common(1)[0][0]] += 1
             lines[real]["unknown" if guess.language is None
                         else owner[guess.language] if owner[guess.language] != real
                         else "right"] += 1
     print(f"new lines ({len(test)} talks not heard), put in the language mostly of:")
     for real, counts in sorted(lines.items()):
         print(f"  {real}: {dict(counts.most_common())}")
+    for real, counts in sorted(parts.items()):
+        print(f"  inside its language, {real} lines went to the part mostly of: "
+              f"{dict(counts.most_common())}")
 
 
 if __name__ == "__main__":
