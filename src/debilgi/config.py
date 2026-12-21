@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_senses_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SENSES=1``: a word whose uses fall apart into ways that share nothing,
+    each with places of its own («ключ» beside «замок» and «открыть», «ключ» beside «вода» and
+    «бить»), has an image for each sense in the agent's web of likeness, found the way languages
+    and their dialects are. Off: one image for each word, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SENSES", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_events_enabled() -> bool:
     """``DEBILGI_THOUGHT_EVENTS=1``: in the agent's web of meaning each told event also links
     its participants with one another by their roles in it («Петя пьёт кофе»: Петя is the doer
