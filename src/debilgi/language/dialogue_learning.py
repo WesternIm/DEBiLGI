@@ -5050,6 +5050,9 @@ class DialogueStructureLearning:
         asked = (plan_data.get("claim") or {}).get("clause_kind") == "question" or (
             (plan_data.get("follow_up") or {}).get("clause_kind") == "question")
         text = str(event.payload.get("content", "")) or context.prompt
+        amended = _amended(event, context, plan_data, text)
+        if amended:
+            return amended
         confirmed = await self._reception_confirmation(event, context, plan_data)
         if confirmed:
             return confirmed
@@ -7563,3 +7566,36 @@ def line_asks(prompt: str) -> bool:
         return any(t.clause_kind == "question" for t in read_thoughts(prompt))
     except Exception:  # an unreadable line is not taken as asking
         return False
+
+
+def _amended(event, context, plan_data, text) -> tuple:
+    """(``DEBILGI_THOUGHT_AMEND``) the person puts the agent's last statement right with a
+    statement of the same doing: the correction, in the agent's view, is what it says back."""
+    from debilgi.config import thought_amend_enabled
+
+    if not thought_amend_enabled():
+        return ()
+    text = re.sub(r"<[@#][!&]?\d+>", " ", text).strip()  # a mention is no word of the line
+    from debilgi.language.communication import MessagePlan, reader_goal
+    from debilgi.language.dialogue_obligations import thought_from_data
+    from debilgi.language.fillers import verdict
+    from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
+    from debilgi.language.semantic_graph import read_thoughts
+
+    try:
+        said = thought_from_data(plan_data["claim"]) if plan_data.get("claim") else None
+    except (KeyError, TypeError, ValueError):
+        return ()
+    if said is None or said.clause_kind != "statement" or verdict(said, text) != "put_right":
+        return ()
+    told = [t for t in read_thoughts(text, perspective="user")
+            if t.clause_kind == "statement" and not t.negated
+            and t.predicate.lemma == said.predicate.lemma]
+    if len(told) != 1:
+        return ()
+    thought = replace(told[0], confidence=said.confidence, response_polarity=None,
+                      evidence=(event.event_id,))
+    plan = MessagePlan(reader_goal(context.structure), thought, speech_act="statement",
+                       mixture=(("reaction", 1.0),))
+    return (DerivedPlan(plan, "accept_correction", (
+        SemanticEvidence(event.event_id, "reported_answer", text, thought),), None),)
