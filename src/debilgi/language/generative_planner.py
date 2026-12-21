@@ -215,6 +215,25 @@ def read_whole_question(context) -> ClauseThought | None:
     return asked[0]
 
 
+def _tells(structure, goal) -> bool:
+    """(``DEBILGI_THOUGHT_INTENT``) The line asks nothing: no clause of it asks, it asks for no
+    slot, holds no question («скажи, где…») and does not end as a question. It tells («Я живу
+    в Омске») or sets a thought to hold («Представь, что я живу в Москве»); not «я ведь в
+    Омске живу?»."""
+    return (not goal.question_word
+            and not structure.text.rstrip().endswith("?")
+            and bool(structure.clauses)
+            and all(c.clause_kind in {"statement", "command"} for c in structure.clauses)
+            and not any(link.relation == "ccomp:interrogative"
+                        for link in structure.clause_links))
+
+
+def _about_agent(query) -> bool:
+    from debilgi.language.canonical_claims import self_query
+
+    return self_query(query)
+
+
 def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     """Bind an epistemic assertion to the unfilled query, without asserting its body."""
     from debilgi.language.semantic_graph import parse_proposition
@@ -224,6 +243,12 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         return None
     goal = reader_goal(structure)
     query = result.query
+    from debilgi.config import thought_intent_enabled
+
+    if thought_intent_enabled() and _tells(structure, goal) and not _about_agent(query):
+        # (intent) the line tells, it asks nothing: what it tells is now known from the one
+        # who told it, and not having known it before is no reply to it
+        return None
     # The clause is retold by the bot: the interlocutor's possessives turn to the addressee's.
     question = parse_proposition(
         structure, allow_question=True, possessive_deixis=True, irrealis=True, tree=True,
