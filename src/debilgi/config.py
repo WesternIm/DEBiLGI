@@ -186,6 +186,16 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_revision_enabled() -> bool:
+    """``DEBILGI_THOUGHT_REVISION=1``: what was said later stands. Where people of this server
+    keep one thing (``places_held_one``: where one lives), a new thing told there takes the old
+    one's place even without «нет» («живу в Омске», later «теперь живу в Алматы»); records of
+    others are taken in the order they were told; and a later word of a holder on what they
+    think stands over the earlier one. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_REVISION", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_beliefs_enabled() -> bool:
     """``DEBILGI_THOUGHT_BELIEFS=1``: a thought someone holds or tells («Вася думает, что Тимур
     врёт») is read as an object of its own in the web: the holding thought takes it as its

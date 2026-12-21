@@ -1361,9 +1361,9 @@ class SafeMentionReplyService:
                         str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
                 )
-                from debilgi.config import thought_dispute_enabled
+                from debilgi.config import thought_dispute_enabled, thought_revision_enabled
 
-                if thought_dispute_enabled():
+                if thought_dispute_enabled() or thought_revision_enabled():
                     # (dispute) where people here keep one thing: another thing there, even
                     # without «нет», says otherwise
                     context = replace(context, single_places=(

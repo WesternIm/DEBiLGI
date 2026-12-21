@@ -2228,8 +2228,17 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         # words people of this server use in the same places (Н6), as close as soft matching
         return vectors is not None and vectors.cosine(word, other) >= SOFT_MATCH
 
+    from debilgi.config import thought_revision_enabled
+
+    single = None
+    if thought_revision_enabled():
+        # (revision) the records in the order they were told, and the places people here keep
+        # one thing in: what a later word said the other way, or put another thing in, stands
+        held = sorted(held, key=lambda item: _told_order(item[0].source_event_id))
+        single = frozenset((verb, role) for verb, role, _ in context.single_places)
     kind, thought = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
-                                     alike=alike if vectors is not None else None)[0]
+                                     alike=alike if vectors is not None else None,
+                                     single=single)[0]
     if kind == "guess":
         carried = any(e.startswith("carried_from:") for e in thought.evidence)
         if carried and context.reasoning_record and guess_trust(
@@ -2249,6 +2258,13 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         for r, t in held if repr(proposition_key(t)) in used)
     return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
                         "infer_on_records", premises, goal.question_word),)
+
+
+def _told_order(event_id: str) -> tuple:
+    """Where an event stands in time by its id: the number it ends with (a message id grows
+    with time); an id without one keeps its place."""
+    tail = (event_id or "").rsplit(":", 1)[-1]
+    return (0, int(tail)) if tail.isdigit() else (1, 0)
 
 
 def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
