@@ -1078,13 +1078,13 @@ class ResponseComposer:
                     text = surface.text.rstrip(".?!")
                 for extra in extras:
                     e = extra[0].text.rstrip(".?!")
-                    text += (" или " if plan.clarification else " и ") + e[:1].lower() + e[1:]
+                    text += (" или " if plan.clarification else " и ") + _lower_start(e)
                 if reason:
                     r = reason[0].text.rstrip(".")
                     if reason_condition:
                         c = reason_condition[0].text.rstrip(".")
-                        r = "если " + c[:1].lower() + c[1:] + ", " + r[:1].lower() + r[1:]
-                    text += ", потому что " + r[:1].lower() + r[1:]
+                        r = "если " + _lower_start(c) + ", " + _lower_start(r)
+                    text += ", потому что " + _lower_start(r)
                 if condition:
                     c = condition[0].text.rstrip(".")
                     opener = "Если "
@@ -1092,7 +1092,7 @@ class ResponseComposer:
                             and " бы" in c and _roles_enabled()):
                         # (roles) the «бы» of a supposition stands right after «если»
                         opener, c = "Если бы ", c.replace(" бы", "", 1)
-                    text = opener + c[:1].lower() + c[1:] + ", " + text[:1].lower() + text[1:]
+                    text = opener + _lower_start(c) + ", " + _lower_start(text)
                 if follow_up:
                     text += ". " + follow_up[0].text.rstrip(".")
                 surface = ProductiveSurface(
@@ -1110,7 +1110,7 @@ class ResponseComposer:
                 # proposition. No unmarked personal assertion leaves composer.
                 marker = opinion["operator"]
                 surface = replace(surface, text=(marker[:1].upper() + marker[1:] + ", " +
-                                                surface.text[:1].lower() + surface.text[1:]))
+                                                _lower_start(surface.text)))
             if opinion.get("kind") == "fantasy" and opinion.get("operator"):
                 # The learned laughter marker closes the made-up statement.
                 surface = replace(
