@@ -1354,6 +1354,17 @@ class SafeMentionReplyService:
             partner_hypotheses = await partner.infer(event, context.prompt)
             partner_repair_allowed = await partner.clarification_allowed(event)
             partner_rejected_relations = await partner.rejected_relations(event)
+        from debilgi.config import thought_intent_enabled
+
+        if thought_intent_enabled():
+            from debilgi.language.semantic_graph import embedded_question
+
+            inner = embedded_question(context.prompt)
+            if inner is not None:
+                # (intent) «Ты помнишь, где я живу?» checks the agent on the held question:
+                # it is that question that is answered
+                context = replace(context, prompt=inner, turn_prompt=inner, input_meaning=None,
+                                  focus_reason="embedded_question")
         if self._proposition_memory is not None:
             query = (
                 context.dialogue_state.retrieval_query if context.dialogue_state else context.prompt

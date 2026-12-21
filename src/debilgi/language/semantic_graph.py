@@ -510,6 +510,33 @@ def _clause_texts_by_index(structure: StructuredUtterance) -> dict[int, str]:
     return pieces
 
 
+def embedded_question(text: str) -> str | None:
+    """(``DEBILGI_THOUGHT_INTENT``) «Ты помнишь, где я живу?»: a question put to the addressee
+    about a question it holds (an interrogative clause under the addressee's own doing) checks
+    the addressee on that question, so the question to answer is the held one («где я живу?»).
+    ``None`` for any other line."""
+    if not text.rstrip().endswith("?"):
+        return None
+    structure = analyze_structured_utterance(text)
+    pieces = _clause_texts_by_index(structure)
+    for link in structure.clause_links:
+        if link.relation != "ccomp:interrogative" or link.child_clause_index not in pieces:
+            continue
+        parent = next((c for c in structure.clauses
+                       if c.clause_index == link.parent_clause_index), None)
+        def second(index) -> bool:
+            return dict(structure.tokens[index].grammatical_features).get("person") == "second"
+
+        if parent is None or not (
+                any(structure.tokens[i].part_of_speech == "pronoun" and second(i)
+                    for i in parent.subject_indices)
+                or not parent.subject_indices and parent.predicate_index is not None
+                and second(parent.predicate_index)):
+            continue
+        return pieces[link.child_clause_index].rstrip("?!. ") + "?"
+    return None
+
+
 def read_thoughts(
     text: str | StructuredUtterance, *, perspective: str = "user",
     heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),

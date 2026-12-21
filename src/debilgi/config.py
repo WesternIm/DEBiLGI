@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_intent_enabled() -> bool:
+    """``DEBILGI_THOUGHT_INTENT=1``: what the person does with a line decides the reply. A line
+    that tells («Я живу в Омске») informs: the agent did not know it before, and that is no
+    reply to it, so no «не знаю, живёшь ли ты в Омске»; asking, checking, correcting and
+    supposing keep their replies. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_INTENT", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_speech_enabled() -> bool:
     """``DEBILGI_THOUGHT_SPEECH=1``: what is thought is said. Not knowing the cause of a thing
     someone told here is said as such («я не знаю, почему…»), as for the person's own story;
