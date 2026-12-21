@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_preferences_enabled() -> bool:
+    """``DEBILGI_THOUGHT_PREFERENCES=1``: the agent learns what it likes from its own choices,
+    made where other ways were open (each choice keeps what the other ways were about), and says
+    it as a guess about itself, in the words people use for what they keep coming back to.
+    Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_PREFERENCES", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_habits_enabled() -> bool:
     """``DEBILGI_THOUGHT_HABITS=1``: what a person told of themselves on several days at the same
     time of day is their habit there, an expectation; another doing told then, with the habit

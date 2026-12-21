@@ -1828,6 +1828,10 @@ def plan_from_evidence(
             if semantic:
                 evidence = tuple(dict.fromkeys(p for s in semantic for p in s.premises))
                 return PlanningResult(objective, semantic, evidence, ())
+        elif not context.claim_result.claims and (taste := _plan_own_taste(context, goal)):
+            # (preferences) its own choices are its own record too: what it took over what
+            # else it could have taken, said as a guess about itself
+            return PlanningResult(objective, taste, taste[0].premises, ())
         records = tuple(
             SemanticEvidence(
                 c.claim_id,
@@ -2406,6 +2410,63 @@ def _asked_yes_or_no(context: ReplyContext) -> ClauseThought | None:
     return claim if claim.clause_kind == "question" and claim.focus_role is None else None
 
 
+def _plan_own_taste(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_PREFERENCES``) «Ты любишь собак?» / «Что тебе нравится?» put to the
+    agent with a verb people here use for what they like: answered from its own choices, as a
+    guess about itself («Наверное, мне нравятся собаки»). A thing it took more often than chance
+    where other ways were open is liked, one it passed over is not; a thing it has not chosen
+    about often enough, or no word here for a guess, and nothing is said. Asked what it likes,
+    the thing it took most over chance."""
+    from debilgi.config import thought_preferences_enabled
+
+    tastes = getattr(context, "own_tastes", None)
+    if not thought_preferences_enabled() or not tastes:
+        return ()
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.semantic_graph import hedged, read_thoughts
+
+    verbs = getattr(context, "liking_verbs", frozenset())
+    asked = next((t for t in read_thoughts(context.written_prompt or context.prompt,
+                                           perspective="user")
+                  if t.clause_kind == "question" and t.predicate.lemma in verbs
+                  and any(d.argument.head.lemma == "я" for d in t.dependencies)), None)
+    if asked is None:
+        return ()
+    things = [d for d in asked.dependencies if d.argument.head.lemma != "я"
+              and d.argument.head.part_of_speech == "noun"]
+    if asked.focus_role is None and len(things) == 1:
+        role, thing = things[0].role, things[0].argument.head.lemma
+        taste = tastes.get(thing)
+        if taste is None or not taste.known or taste.lift == 1:
+            return ()
+        thought = replace(asked, negated=taste.lift < 1)
+    elif asked.focus_role is not None and not things:
+        liked = [(t.lift, thing) for thing, t in tastes.items() if t.known and t.lift > 1
+                 and any(r.part_of_speech == "noun" and r.lemma == thing
+                         for r in DEFAULT_MORPHOLOGY.parse_word(thing))]
+        if not liked:
+            return ()
+        _, thing = max(liked)
+        role, taste = asked.focus_role, tastes[thing]
+        reading = next(r for r in DEFAULT_MORPHOLOGY.parse_word(thing)
+                       if r.part_of_speech == "noun" and r.lemma == thing)
+        lexeme = ConceptLexeme(thing, thing, "noun", tuple(sorted(reading.features().items())))
+        thought = replace(asked, dependencies=tuple(
+            replace(d, argument=replace(d.argument, head=lexeme, preposition=None))
+            if d.role == role else d for d in asked.dependencies))
+    else:
+        return ()
+    ground = f"own_choices:{thing}:{taste.chosen}:{taste.expected:.2f}:{taste.offered}"
+    thought = hedged(replace(thought, clause_kind="statement", focus_role=None,
+                             confidence=round(abs(taste.lift - 1) / (taste.lift + 1), 3),
+                             evidence=(ground, "guess")), tuple(context.hedges))
+    if not any(e.startswith("hedge:") for e in thought.evidence):
+        return ()  # no word here for a guess: it is not said
+    premise = SemanticEvidence(ground, "own_choice", thing, thought)
+    return (DerivedPlan(MessagePlan(goal, thought), "infer_on_records", (premise,),
+                        goal.question_word),)
+
+
 def remembering_thought(confidence: float, evidence: tuple) -> ClauseThought:
     """«Я помню»: the agent's own act of holding what a person said (its recall operation)."""
     return ClauseThought(
@@ -2855,6 +2916,9 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     recall = _plan_recall(context, goal)
     if recall:
         return recall
+    taste = _plan_own_taste(context, goal)
+    if taste:
+        return taste
     inferred = _plan_on_records(context, goal)
     if inferred:
         return inferred

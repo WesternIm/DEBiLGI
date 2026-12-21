@@ -1321,6 +1321,14 @@ class SafeMentionReplyService:
                     self._semantic_assimilation.dialogue_learning.prior_response_for(event)
                 ),
             )
+            from debilgi.config import thought_preferences_enabled
+
+            if thought_preferences_enabled():
+                # (preferences) what the agent took over what else it could have taken, and the
+                # verbs people here use for what they like
+                tastes, verbs = await (
+                    self._semantic_assimilation.dialogue_learning.own_tastes(event))
+                context = replace(context, own_tastes=tastes, liking_verbs=verbs)
         elif context.turn_form is None:
             context = replace(context, turn_form=event.turn_form)
         await self._trace_step(
