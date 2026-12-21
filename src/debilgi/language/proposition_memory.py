@@ -229,6 +229,25 @@ def learned_rules(rows) -> tuple[LearnedRule, ...]:
     return tuple(sorted(rules, key=lambda r: (-r.support, repr(r.key))))
 
 
+def _moved_in_held_one(now, then, single) -> bool:
+    """(``DEBILGI_THOUGHT_REVISION``) Two words of the same state, both «да», where the later
+    puts another thing in a place people here keep one thing in, and the rest is the same: the
+    later took the earlier's place («живу в Омске», later «теперь живу в Алматы»)."""
+    if now.negated or then.negated or now.predicate.lemma != then.predicate.lemma:
+        return False
+    tense = now.semantic_time.tense or "present"
+    if tense != (then.semantic_time.tense or "present"):
+        return False
+    a = {d.role: d.argument.head.lemma for d in now.dependencies
+         if d.argument.head.part_of_speech != "adverb"}
+    b = {d.role: d.argument.head.lemma for d in then.dependencies
+         if d.argument.head.part_of_speech != "adverb"}
+    if set(a) != set(b):
+        return False
+    moved = [r for r in a if a[r] != b[r]]
+    return bool(moved) and all((now.predicate.lemma, r, tense) in single for r in moved)
+
+
 def places_held_one(rows) -> frozenset[tuple[str, str, str]]:
     """(``DEBILGI_THOUGHT_DISPUTE``) The places people of a server keep one thing in.
 
@@ -1105,13 +1124,30 @@ class PropositionMemory:
                           "source": row["source"] or ""})
         return learned_rules(votes)
 
+    async def _held_one_on(self, connection, event: Event) -> frozenset:
+        """(``DEBILGI_THOUGHT_REVISION``) ``server_places`` read on the connection at hand."""
+        if event.guild_id is None:
+            return frozenset()
+        cursor = await connection.execute(
+            """SELECT m.speaker_id, m.source_event_id, m.source_time AS observed_at,
+                      m.thought_json, m.is_correction, e.source,
+                      COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0) AS author_is_bot,
+                      json_extract(e.payload_json,'$.content') AS content
+               FROM meaning_claims m JOIN events e ON e.event_id = m.source_event_id
+               WHERE m.guild_id = ? AND m.source_time < ? AND m.speaker_id IS NOT ?
+               ORDER BY m.source_time DESC LIMIT 4096""",
+            (event.guild_id, event.utc_timestamp.isoformat(), event.actor_id),
+        )
+        return places_held_one(list(await cursor.fetchall()))
+
     async def server_places(self, event: Event) -> frozenset[tuple[str, str, str]]:
         """(``DEBILGI_THOUGHT_DISPUTE``) The places this server's people keep one thing in
         (``places_held_one``), from what others than the speaker said of themselves; another
         server's are never read."""
-        from debilgi.config import thought_dispute_enabled
+        from debilgi.config import thought_dispute_enabled, thought_revision_enabled
 
-        if not thought_dispute_enabled() or event.guild_id is None:
+        if not (thought_dispute_enabled() or thought_revision_enabled()) or (
+                event.guild_id is None):
             return frozenset()
         rows = await self._database.fetchall(
             """SELECT m.speaker_id, m.source_event_id, m.source_time AS observed_at,
@@ -1572,9 +1608,10 @@ class PropositionMemory:
         two people of this server were seen to go back on a change with that verb («да
         прикалываюсь, казань)», see ``_return_to_earlier``). Read from their records, not from
         any list; one person is one voice."""
-        from debilgi.config import thought_dispute_enabled
+        from debilgi.config import thought_dispute_enabled, thought_revision_enabled
 
-        if not thought_dispute_enabled() or event.guild_id is None:
+        if not (thought_dispute_enabled() or thought_revision_enabled()) or (
+                event.guild_id is None):
             return False
         verbs = await self._going_back_verbs(connection, event)
         if not any(t.lemma in verbs for t in event.meaning.tokens if t.part_of_speech == "verb"):
@@ -1691,6 +1728,10 @@ class PropositionMemory:
             (event.guild_id, event.channel_id, event.actor_id, subject, predicate),
         )
         rows = list(await cursor.fetchall())
+        from debilgi.config import thought_revision_enabled
+
+        single = (await self._held_one_on(connection, event)
+                  if thought_revision_enabled() and rows else frozenset())
         for index, current in enumerate(rows):
             await connection.execute(
                 "DELETE FROM meaning_supersedes WHERE claim_id = ?", (current["claim_id"],)
@@ -1724,7 +1765,7 @@ class PropositionMemory:
                 if current["is_correction"] or (
                     proposition_key(thought, signed=False) == proposition_key(older, signed=False)
                     and thought.negated != older.negated
-                ):
+                ) or (single and _moved_in_held_one(thought, older, single)):
                     candidates.append(previous)
             target = current["correction_target"]
             explicit = [p for p in candidates if p["source_event_id"] == target]

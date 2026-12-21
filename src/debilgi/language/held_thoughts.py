@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, replace
 
+from debilgi.config import thought_revision_enabled
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -48,12 +49,23 @@ def holding(holder: ClauseThought, content: ClauseThought) -> ClauseThought:
 def nest(structure, by_clause: dict[int, ClauseThought]) -> tuple[ClauseThought, ...] | None:
     """The thoughts of a line whose clauses hold one another (``ccomp`` links): each child is
     the content of its parent, the deepest first, and stays only a content. ``None`` when the
-    line has no such link or a clause of one was not read."""
-    links = [k for k in structure.clause_links if k.relation == "ccomp"]
-    if not links or any(k.parent_clause_index not in by_clause
-                        or k.child_clause_index not in by_clause for k in links):
+    line has no such link. A held clause whose holder was not read («Вася больше не думает,
+    что …» unread) is left out: it is someone's thought, never a fact of its own."""
+    all_links = [k for k in structure.clause_links if k.relation == "ccomp"]
+    if not all_links:
         return None
-    children = {k.child_clause_index for k in links}
+    children = {k.child_clause_index for k in all_links}
+    held_by_unread = {k.child_clause_index for k in all_links
+                      if k.parent_clause_index not in by_clause}
+    while True:
+        more = {k.child_clause_index for k in all_links
+                if k.parent_clause_index in held_by_unread} - held_by_unread
+        if not more:
+            break
+        held_by_unread |= more
+    by_clause = {i: t for i, t in by_clause.items() if i not in held_by_unread}
+    links = [k for k in all_links if k.parent_clause_index in by_clause
+             and k.child_clause_index in by_clause]
     done: dict[int, ClauseThought] = {}
 
     def built(index: int) -> ClauseThought:
@@ -130,6 +142,7 @@ class View:
     held_against: tuple[Held, ...]
     about_holders: tuple[Held, ...]
     stance: str
+    before: tuple = ()
 
     def as_thought(self) -> ClauseThought:
         """The view as a thought the agent holds: «знать» (that it is so), with «не» when it
@@ -152,23 +165,51 @@ def own_view(thought: ClauseThought, thoughts) -> View:
     key = proposition_key(thought, signed=False)
     same = [t for t in asserted(thoughts) if t.clause_kind != "question"
             and proposition_key(t, signed=False) == key]
-    told_so = tuple(t for t in same if t.negated == thought.negated)
-    told_not = tuple(t for t in same if t.negated != thought.negated)
     held = holdings(thoughts)
     on_it = [h for h in held if proposition_key(h.content, signed=False) == key]
+    before: tuple = ()
+    if thought_revision_enabled():
+        # told in order: the latest word of each one who holds it stands, and what was held
+        # in the past («думал») is history, not what anyone holds now; the same for the
+        # thought told as so or not — the latest told stands
+        on_it, gone = current(on_it)
+        if same:
+            gone = (*gone, *same[:-1])
+            same = same[-1:]
+        before = tuple(gone)
+    told_so = tuple(t for t in same if t.negated == thought.negated)
+    told_not = tuple(t for t in same if t.negated != thought.negated)
     held_for = tuple(h for h in on_it if h.content.negated == thought.negated and not h.negated)
     held_against = tuple(h for h in on_it if h not in held_for)
     holders = {h.holder for h in on_it}
-    about = tuple(h for h in held if h not in on_it and any(
+    about = tuple(h for h in held if h not in on_it and h not in before and any(
         d.argument.head.lemma in holders for d in h.content.dependencies))
     stance = ("disputed" if told_so and told_not else "known" if told_so
               else "known_not" if told_not else "unknown")
-    return View(thought, told_so, told_not, held_for, held_against, about, stance)
+    return View(thought, told_so, told_not, held_for, held_against, about, stance, before)
 
 
 def what_holds(question: ClauseThought, thoughts) -> tuple[Held, ...]:
-    """«Что думает Вася?»: the holdings by the asked doing and holder."""
+    """«Что думает Вася?»: the holdings by the asked doing and holder (only what is held now,
+    when thoughts are revised)."""
     subject = next((d.argument.head.lemma for d in question.dependencies
                     if d.role == "subject"), None)
-    return tuple(h for h in holdings(thoughts) if h.attitude == question.predicate.lemma
+    held = holdings(thoughts)
+    if thought_revision_enabled():
+        held = [h for h in current(held)[0] if not h.negated]
+    return tuple(h for h in held if h.attitude == question.predicate.lemma
                  and (subject is None or h.holder == subject))
+
+
+def current(held) -> tuple[list, list]:
+    """Holdings in told order split into what stands now and what is history: for each one who
+    holds and each thought held, the latest word stands («больше не думает» ends «думает»); a
+    holding in the past tense is history however late it was told."""
+    from debilgi.language.semantic_graph import proposition_key
+
+    latest: dict = {}
+    for h in held:
+        latest[(h.holder, proposition_key(h.content, signed=False))] = h
+    now = [h for h in held if latest[(h.holder, proposition_key(h.content, signed=False))]
+           is h and h.tense != "past"]
+    return now, [h for h in held if h not in now]
