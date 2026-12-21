@@ -151,3 +151,33 @@ def test_verdict_and_the_record_make_it_careful_or_bold():
     # its guesses held more often than not: the guess is said plainly
     bold = with_record(careful, {plain.predicate.lemma: (1, 0)}, "наверное")
     assert "guess" not in bold.evidence and not any(e.startswith("hedge:") for e in bold.evidence)
+
+
+def test_a_new_verb_is_said_as_its_way_of_thinking_fared(monkeypatch):
+    from dataclasses import replace
+
+    from debilgi.language.fillers import with_record
+    from debilgi.language.productive_nlg import (
+        ClauseThought,
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
+    )
+
+    plain = ClauseThought(  # «Ты пьёшь кофе.», a verb the agent has no record of
+        ConceptLexeme("пить", "пьёшь", "verb"),
+        (SemanticDependency("subject", ConceptArgument(ConceptLexeme("ты", "ты", "pronoun"))),
+         SemanticDependency("direct_object", ConceptArgument(ConceptLexeme("кофе", "кофе",
+                                                                           "noun")))),
+        confidence=0.9)
+    guess = replace(plain, evidence=("guess", "hedge:наверное"))
+    record = {"жить": (0, 2), ("kind", "known"): (0, 2), ("kind", "guess"): (3, 0)}
+    monkeypatch.delenv("DEBILGI_THOUGHT_GROUNDS", raising=False)
+    assert with_record(plain, record, "наверное") is plain
+    assert with_record(guess, record, "наверное") is guess
+    for name in ("DEBILGI_THOUGHT_LANGUAGE", "DEBILGI_THOUGHT_RECORD", "DEBILGI_THOUGHT_GROUNDS"):
+        monkeypatch.setenv(name, "1")
+    # its plain words were put right: a plain word of a new verb is said carefully
+    assert "guess" in with_record(plain, record, "наверное").evidence
+    # its guesses held: a guess of a new verb is said plainly
+    assert "guess" not in with_record(guess, record, "наверное").evidence

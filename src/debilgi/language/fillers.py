@@ -274,6 +274,11 @@ def guessed(thought) -> bool:
     return "guess" in thought.evidence
 
 
+def reasoning_kind(thought) -> str:
+    """How the agent came to a thought of its own: a guess («наверное, …»), or said as known."""
+    return "guess" if guessed(thought) else "known"
+
+
 def with_record(thought, record: dict, hedge: str | None):
     """(``DEBILGI_THOUGHT_RECORD``) the agent's own statement said as its record with that verb
     bears it out: where its words were put right more often than they held, the statement
@@ -284,6 +289,12 @@ def with_record(thought, record: dict, hedge: str | None):
     if thought.clause_kind != "statement":
         return thought
     held, wrong = record.get(thought.predicate.lemma, (0, 0))
+    from debilgi.config import thought_grounds_enabled
+
+    if not held + wrong and thought_grounds_enabled():
+        # (grounds) a verb with no record of its own: the record of the way the thought came,
+        # how the agent's guesses (or its plain words) fared with this person
+        held, wrong = record.get(("kind", reasoning_kind(thought)), (0, 0))
     odds = (held + 1) / (held + wrong + 2)
     mark = f"record:{held}:{wrong}"
     if guessed(thought) and odds > 0.5:
