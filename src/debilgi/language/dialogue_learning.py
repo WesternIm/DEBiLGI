@@ -2458,6 +2458,56 @@ class DialogueStructureLearning:
                     operations.setdefault("greeting", (token.lemma, source["source_id"]))
         return operations
 
+    async def own_record(self, event) -> dict:
+        """(``DEBILGI_THOUGHT_RECORD``) How people of this server took the agent's own words
+        before this event, by verb: verb → (held, put right). Each of its last 300 delivered
+        thoughts is judged by the first line the person it answered wrote after it in the same
+        channel within ten minutes (``fillers.verdict``): a bare yes holds it, a bare no or
+        «нет, …» to a statement puts it right."""
+        from datetime import timedelta
+
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.fillers import verdict
+
+        rows = await self._database.fetchall(
+            "SELECT channel_id,user_id,plan_json,sent_at FROM language_meaning_intentions "
+            "WHERE guild_id=? AND response_message_id IS NOT NULL AND sent_at<? "
+            "ORDER BY sent_at DESC LIMIT 300",
+            (event.guild_id, event.utc_timestamp.isoformat()))
+        if not rows:
+            return {}
+        earliest = min(r["sent_at"] for r in rows)
+        turns = await self._database.fetchall(
+            "SELECT d.channel_id,d.actor_id,d.content,d.observed_at "
+            "FROM language_discourse_turns d JOIN events e ON e.event_id=d.source_id "
+            "WHERE d.guild_id=? AND d.observed_at>? AND d.observed_at<=? "
+            "AND COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0)=0 "
+            "ORDER BY d.observed_at",
+            (event.guild_id, earliest, event.utc_timestamp.isoformat()))
+        by_place: dict = {}
+        for turn in turns:
+            by_place.setdefault((turn["channel_id"], turn["actor_id"]), []).append(turn)
+        record: dict = {}
+        for row in rows:
+            try:
+                said = thought_from_data((json.loads(row["plan_json"]) or {}).get("claim") or {})
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            sent = datetime.fromisoformat(row["sent_at"])
+            reply = next((t for t in by_place.get((row["channel_id"], row["user_id"]), ())
+                          if row["sent_at"] < t["observed_at"]
+                          <= (sent + timedelta(minutes=10)).isoformat()), None)
+            if reply is None:
+                continue
+            found = verdict(said, reply["content"] or "", corrected=bool(
+                analyze_structured_utterance(reply["content"] or "").corrections))
+            if found is None:
+                continue
+            held, wrong = record.get(said.predicate.lemma, (0, 0))
+            record[said.predicate.lemma] = (held + (found == "held"),
+                                            wrong + (found == "put_right"))
+        return record
+
     async def line_openers(self, event) -> dict:
         """How the people of this server open their lines before this event (the latest 3000 of
         them, read once a day): the kind of each line (a question, an answer to another person's

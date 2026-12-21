@@ -117,3 +117,34 @@ def test_own_feeling_at_the_answer_to_its_own_last_turn():
     assert own_feeling(_said(), "да") is None
     assert own_feeling(guess, "да я вообще-то не знаю что тебе сказать") is None
     assert own_feeling(None, "да") is None
+
+
+def test_verdict_and_the_record_make_it_careful_or_bold():
+    from debilgi.language.fillers import verdict, with_record
+    from debilgi.language.productive_nlg import (
+        ClauseThought,
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
+    )
+
+    plain = ClauseThought(  # «Ты живёшь в Омске.»
+        ConceptLexeme("жить", "живёшь", "verb"),
+        (SemanticDependency("subject", ConceptArgument(ConceptLexeme("ты", "ты", "pronoun"))),
+         SemanticDependency("location", ConceptArgument(
+             ConceptLexeme("омск", "Омске", "noun"), preposition="в"))),
+        confidence=0.9)
+    assert verdict(plain, "да") == "held"
+    assert verdict(plain, "нет, я живу в Томске", corrected=True) == "put_right"
+    assert verdict(plain, "я вообще-то про другое хотел спросить") is None
+
+    # put right more often than it held: said carefully, with the people's hedge word
+    careful = with_record(plain, {plain.predicate.lemma: (0, 1)}, "наверное")
+    assert "guess" in careful.evidence and "hedge:наверное" in careful.evidence
+    # no record, an even record, or no hedge word: as it was
+    assert with_record(plain, {}, "наверное") is plain
+    assert with_record(plain, {plain.predicate.lemma: (1, 1)}, "наверное") is plain
+    assert with_record(plain, {plain.predicate.lemma: (0, 1)}, None) is plain
+    # its guesses held more often than not: the guess is said plainly
+    bold = with_record(careful, {plain.predicate.lemma: (1, 0)}, "наверное")
+    assert "guess" not in bold.evidence and not any(e.startswith("hedge:") for e in bold.evidence)

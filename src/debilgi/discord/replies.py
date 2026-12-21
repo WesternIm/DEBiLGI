@@ -1303,6 +1303,27 @@ class SafeMentionReplyService:
         for step in held:
             await self._trace_step(**step)
 
+    async def _by_own_record(self, event, context, planning):
+        """(``DEBILGI_THOUGHT_RECORD``) each statement of the agent's said as its record with that
+        verb bears it out: carefully where people put it right more often than not, plainly
+        where its guesses held more often than not (``fillers.with_record``)."""
+        from debilgi.config import thought_record_enabled
+
+        if not thought_record_enabled() or self._semantic_assimilation is None:
+            return planning
+        record = await self._semantic_assimilation.dialogue_learning.own_record(event)
+        if not record:
+            return planning
+        from debilgi.language.fillers import with_record
+
+        hedge = next((word for word, _ in getattr(context, "hedges", ()) or ()), None)
+        proposals = []
+        for proposal in planning.proposals:
+            claim = with_record(proposal.plan.claim, record, hedge)
+            proposals.append(proposal if claim is proposal.plan.claim else replace(
+                proposal, plan=replace(proposal.plan, claim=claim)))
+        return replace(planning, proposals=tuple(proposals))
+
     async def _with_opener(self, event, prompt: str, decision, proposals=(), context=None):
         """(``DEBILGI_THOUGHT_FILLERS``) the said line opened as people open theirs
         (``language/fillers.py``): with a feeling word («ого») when the agent itself feels it
@@ -1568,6 +1589,7 @@ class SafeMentionReplyService:
                 delivered_plan = own_turn_plan(context, None)
                 if delivered_plan is not None:
                     planning = replace(planning, proposals=(delivered_plan,))
+        planning = await self._by_own_record(event, context, planning)
         if self._semantic_assimilation is not None:
             await self._trace_step(
                 event.event_id,

@@ -195,6 +195,15 @@ def thought_preferences_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_record_enabled() -> bool:
+    """``DEBILGI_THOUGHT_RECORD=1``: the agent keeps a record, by verb, of how people took its
+    own words (held, or put right) and says its next statement with that verb as the record bears
+    it out: more carefully («наверное, …») where it was put right more often than not, more
+    boldly (its guess said plainly) where it held more often than not. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_RECORD", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the

@@ -233,3 +233,53 @@ def own_feeling(said, reply: str, corrected: bool = False) -> tuple[str, float] 
     if no and not guess and said.clause_kind == "statement":
         return "annoyance", -math.log2(1 - sure)
     return None
+
+
+def verdict(said, reply: str, corrected: bool = False) -> str | None:
+    """How the person's answer took the agent's own last word ``said``: "held" (a bare yes to
+    its statement, guess or yes-or-no question), "put_right" (a bare no or «нет, …» to its
+    statement or guess), or ``None``."""
+    from debilgi.social.signals import AFFIRMATION, REFUSAL
+
+    if said is None:
+        return None
+    words = [w for w in tokenize(reply.casefold()) if w.isalpha()]
+    if not words:
+        return None
+    yes = len(words) <= 3 and all(w in AFFIRMATION for w in words)
+    no = corrected or (words[0] in REFUSAL and not any(w in AFFIRMATION for w in words)
+                       and (len(words) <= 3 or "," in reply[:6]))
+    if yes:
+        return "held"
+    if no and said.clause_kind == "statement":
+        return "put_right"
+    return None
+
+
+def guessed(thought) -> bool:
+    """The thought is said as a guess («наверное, …»)."""
+    return "guess" in thought.evidence
+
+
+def with_record(thought, record: dict, hedge: str | None):
+    """(``DEBILGI_THOUGHT_RECORD``) the agent's own statement said as its record with that verb
+    bears it out: where its words were put right more often than they held, the statement
+    becomes a guess (with the hedge word people use, ``hedge``); where they held more often
+    than they were put right, a guess is said plainly. The odds are counted with one held and
+    one put right added (``(held + 1) / (held + put_right + 2)``), so a verb it has no record of
+    is said as before. A question, a thought of no record, or no hedge word: as it is."""
+    if thought.clause_kind != "statement":
+        return thought
+    held, wrong = record.get(thought.predicate.lemma, (0, 0))
+    odds = (held + 1) / (held + wrong + 2)
+    mark = f"record:{held}:{wrong}"
+    if guessed(thought) and odds > 0.5:
+        from dataclasses import replace
+
+        return replace(thought, evidence=(*(e for e in thought.evidence if e != "guess"
+                                            and not e.startswith("hedge:")), mark))
+    if not guessed(thought) and odds < 0.5 and hedge:
+        from dataclasses import replace
+
+        return replace(thought, evidence=(*thought.evidence, "guess", f"hedge:{hedge}", mark))
+    return thought
