@@ -95,7 +95,8 @@ async def counts(db):
 
 
 # ---------------------------------------------------------------- (a) own doings
-async def test_flag_off_a_bare_question_about_the_doing_keeps_the_limit(db):
+async def test_flag_off_a_bare_question_about_the_doing_keeps_the_limit(db, monkeypatch):
+    monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)  # the flag-off behaviour
     await teach_hedge(db)
     await act(db, 1, "отправить", "сообщение", ago=timedelta(minutes=3))
     plans, result = await ask(db, "что ты делаешь?")

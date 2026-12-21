@@ -1829,6 +1829,14 @@ class MeaningIntentRepository:
             # an interrogative with nothing of its own to ask («какое», «а потом что»); one that
             # names its own subject («а для чего он нужен?», «а мыло для чего?») asks on (4.42)
             return True
+        lexical = [t for t in structure.tokens if t.surface[:1].isalnum()]
+        if ("?" in content and lexical
+                and all(t.lemma in {"это", "то"} for t in lexical
+                        if t.part_of_speech in {"noun", "pronoun"})
+                and any(t.lemma in {"это", "то"} for t in lexical)):
+            # «Верно ли это?», «а это правда?»: a question about what was just said, pointed at
+            # and not named, asks of the agent's own turn: the same demand pressed again
+            return True
         asked = await self._database.fetchone(
             "SELECT json_extract(payload_json,'$.content') AS content FROM events WHERE event_id=?",
             (prior["prompt_event_id"],))
