@@ -109,7 +109,9 @@ async def test_asked_to_suppose_the_agent_offers_a_marked_guess_from_its_own_act
     assert await claims_count(db) == before  # a supposition is no fact
 
 
-async def test_without_a_request_for_a_guess_the_limit_stays(db):
+async def test_without_a_request_for_a_guess_the_limit_stays(db, monkeypatch):
+    # with DEBILGI_THOUGHT_CONTENT the doing is a marked guess (test_thought_content_432)
+    monkeypatch.delenv("DEBILGI_THOUGHT_CONTENT", raising=False)
     await teach_hedge(db)
     await act(db, 1, "отправить", "сообщение", ago=timedelta(minutes=3))
     assert await ask(db, "что ты делаешь?") == ()
