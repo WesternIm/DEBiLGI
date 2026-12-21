@@ -11,15 +11,17 @@ before.
 """
 
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from debilgi.language import dialogue_learning, structured_utterance
 from debilgi.language.arbitration import _own_phrases
-from debilgi.language.habits import surprise, track_record
-from debilgi.language.semantic_graph import read_thoughts
+from debilgi.language.habits import learn_signals, surprise, track_record
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.semantic_graph import parse_proposition, read_thoughts
 from debilgi.language.structured_utterance import analyze_structured_utterance
 from debilgi.language.surface_coherence import evaluate_surface
 
@@ -27,9 +29,25 @@ _FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "RULES", "ROLES", "KNOWLEDG
 _NOW = datetime(2026, 12, 21, 19, 30, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def fresh_reading():
+    def clear():
+        parse_proposition.cache_clear()
+        dialogue_learning.turn_features.cache_clear()
+        DEFAULT_MORPHOLOGY.analyze_sentence.cache_clear()
+        for name in dir(structured_utterance):
+            cached = getattr(getattr(structured_utterance, name), "cache_clear", None)
+            if cached is not None:
+                cached()
+    clear()
+    yield
+    clear()
+
+
 @pytest.fixture
 def flags(monkeypatch):
-    for flag in (*_FLAGS, "HABITS"):
+    # «больше не» is read as a mark of the doing only by form and place
+    for flag in (*_FLAGS, "READING", "HABITS"):
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     return monkeypatch
 
@@ -82,8 +100,11 @@ def test_a_day_said_against_is_an_exception_and_days_against_make_it_fade(flags)
     assert found is not None and found.against == 1
     assert found.expected == pytest.approx(4 / 6)
     assert found.bits == pytest.approx(-math.log2(1 - 4 / 6))
-    faded = [*habit, *rows("я не играю в доту", (1, 5, 6))]
+    faded = [*rows("я играю в доту", (4, 5, 6)), *rows("я не играю в доту", (1, 2, 3))]
     assert surprise(faded, told("я читаю книгу"), _NOW, None) is None
+    # a «не» said before the habit began is not a day against it
+    early = [*habit, *rows("я не играю в доту", (5, 6, 7))]
+    assert surprise(early, told("я читаю книгу"), _NOW, None) is not None
 
 
 def test_said_today_that_it_does_not_hold_is_no_surprise(flags):
@@ -148,3 +169,46 @@ def test_the_answer_to_its_own_question_is_not_held_up_against_the_habit(flags):
     assert plan.operation == "recall_own_word"
     assert _recall("я сегодня не играю в доту", "я играю в доту",
                    asked="Ты не играешь в доту?") == ()
+
+
+def _server():
+    """People of a made-up server and what came after their words: after «сегодня не …» they
+    went on, after «больше не …», «бросил …» and «теперь …» (another doing) they did not."""
+    return {
+        "petya": [*rows("я играю в шахматы", (20, 19, 18)),
+                  *rows("я больше не играю в шахматы", (17,)), *rows("я читаю книгу", (16, 15))],
+        "olya": [*rows("я играю в теннис", (20, 19, 18)),
+                 *rows("я сегодня не играю в теннис", (17,)), *rows("я играю в теннис", (16,))],
+        "misha": [*rows("я играю в футбол", (20, 19, 18)), *rows("я бросил футбол", (17,)),
+                  *rows("я читаю журнал", (16, 15))],
+        "lena": [*rows("я бегаю", (20, 19, 18)), *rows("я теперь плаваю", (17,)),
+                 *rows("я плаваю", (16, 15))],
+    }
+
+
+def test_the_marks_of_words_are_learned_from_what_came_after_them(flags):
+    signals = learn_signals(_server(), None)
+    assert signals[("word", "больше")] == (0, 1)
+    assert signals[("word", "сегодня")] == (1, 0)
+    assert signals[("verb", "бросить")] == (0, 1)
+    assert signals[("word", "теперь")] == (0, 1)
+
+
+def test_a_learned_signal_says_whether_the_habit_ended(flags):
+    signals = learn_signals(_server(), None)
+    habit = rows("я играю в доту", (2, 3, 4))
+    book = told("я читаю книгу")
+    ended = [*habit, *rows("я больше не играю в доту", (1,))]
+    assert surprise(ended, book, _NOW, None, signals) is None
+    # unlearned, «больше не» is one day off, as any «не» is
+    assert surprise(ended, book, _NOW, None) is not None
+    day_off = [*habit, *rows("я сегодня не играю в доту", (1,))]
+    found = surprise(day_off, book, _NOW, None, signals)
+    assert found is not None and found.expected == pytest.approx(4 / 6)
+    marked = [(replace(t, dependencies=told("я сегодня играю в доту")[0].dependencies), m, s)
+              for t, m, s in habit]
+    found = surprise(marked, book, _NOW, None)
+    assert not any(d.argument.head.part_of_speech == "adverb" for d in found.habit.dependencies)
+    assert surprise([*habit, *rows("я бросил доту", (1,))], book, _NOW, None, signals) is None
+    assert surprise(habit, told("я теперь читаю книгу"), _NOW, None, signals) is None
+    assert surprise(habit, book, _NOW, None, signals) is not None

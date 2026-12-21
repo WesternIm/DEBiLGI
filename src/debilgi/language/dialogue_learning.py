@@ -3189,7 +3189,7 @@ class DialogueStructureLearning:
         from debilgi.language.communication import MessagePlan, reader_goal
         from debilgi.language.dialogue_obligations import thought_from_data
         from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
-        from debilgi.language.habits import surprise, track_record
+        from debilgi.language.habits import learn_signals, surprise, track_record
         from debilgi.language.semantic_graph import read_thoughts
 
         # each telling of a claim is its own evidence row, with its own time and polarity: the
@@ -3219,6 +3219,29 @@ class DialogueStructureLearning:
         result = context.claim_result
         zone = result.query.calendar_zone if result is not None else None
         found = surprise(before, told, event.utc_timestamp, zone)
+        if found is None:
+            return ()
+        # what the marks of words have signalled on this server, from what came after them in
+        # everyone's own words: «больше не» may end a habit, «сегодня не» a day of it
+        by_person: dict = {}
+        for row in await self._database.fetchall(
+                "SELECT c.thought_json,COALESCE(e.polarity,c.polarity) AS polarity,"
+                "e.observed_at AS source_time,e.source_event_id,e.actor_id "
+                "FROM meaning_evidence e JOIN meaning_claims c ON c.claim_id=e.claim_id "
+                "WHERE c.guild_id=? AND c.source_kind='self_report' AND e.actor_id IS NOT NULL "
+                "AND e.observed_at IS NOT NULL AND e.observed_at<? "
+                "ORDER BY e.observed_at DESC LIMIT 4096",
+                (event.guild_id, event.utc_timestamp.isoformat())):
+            try:
+                said = thought_from_data(json.loads(row["thought_json"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if row["polarity"] is not None:
+                said = replace(said, negated=int(row["polarity"]) == 0)
+            by_person.setdefault(row["actor_id"], []).append(
+                (said, row["source_time"], row["source_event_id"]))
+        found = surprise(before, told, event.utc_timestamp, zone,
+                         learn_signals(by_person, zone))
         if found is None:
             return ()
         # its own earlier surprises at this person and how they turned out: the history of its
