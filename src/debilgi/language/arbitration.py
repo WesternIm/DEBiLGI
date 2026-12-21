@@ -1183,6 +1183,13 @@ def _marked_order(candidate) -> float:
     if "subject" not in order or "predicate" not in order or (
             order.index("subject") < order.index("predicate")):
         return 0.0
+    from debilgi.config import thought_order_enabled
+
+    claim = (candidate.metadata.get("message_plan") or {}).get("claim") or {}
+    if thought_order_enabled() and claim.get("clause_kind") == "statement":
+        # (order) a statement with any subject behind its verb: «Пьёт Маша кофе.» is the same
+        # thing as «Маша пьёт кофе.», moved only to look new
+        return order.index("subject") / max(1, len(order) - 1)
     parsed = analyze_structured_utterance(candidate.text)
     personal = any(parsed.tokens[i].lemma in {"я", "ты", "мы", "вы"}
                    for c in parsed.clauses for i in c.subject_indices)
