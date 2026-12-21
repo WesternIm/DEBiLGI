@@ -196,9 +196,9 @@ def thought_preferences_enabled() -> bool:
 
 
 def thought_record_enabled() -> bool:
-    """``DEBILGI_THOUGHT_RECORD=1``: the agent keeps a record, by verb, of how people took its
-    own words (held, or put right) and says its next statement with that verb as the record bears
-    it out: more carefully («наверное, …») where it was put right more often than not, more
+    """``DEBILGI_THOUGHT_RECORD=1``: the agent keeps a record, by person and verb, of how they
+    took its own words to them (held, or put right) and says its next statement to that person
+    with that verb as the record bears it out: more carefully («наверное, …») where it was put right more often than not, more
     boldly (its guess said plainly) where it held more often than not. Off: as before."""
     return os.environ.get("DEBILGI_THOUGHT_RECORD", "").strip().lower() in {
         "1", "true", "yes", "on"}
