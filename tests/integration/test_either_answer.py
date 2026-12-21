@@ -55,3 +55,8 @@ def test_both_when_both_hold_said_as_one(flags):
 def test_nothing_when_the_records_hold_neither(flags):
     assert _either_on_records(offered("Маша пьёт чай или кофе?"), held("Маша пьёт сок."),
                               GOAL) == ()
+
+
+def test_a_record_that_differs_in_a_detail_is_no_yes(flags):
+    assert _either_on_records(offered("Маша пьёт зелёный чай или кофе?"),
+                              held("Маша пьёт чёрный чай."), GOAL) == ()
