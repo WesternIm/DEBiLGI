@@ -1,7 +1,10 @@
-"""Two languages, one thought: told in Russian and asked in English, or the other way round,
-the agent answers from the same concepts (``scripts/offline/bilingual_bench.py``)."""
+"""Two languages, one thought: English words are put on the agent's own concepts by the place
+they stand in the web of what was said (no glossary: only the people are shared), and what was
+told in one language is answered in the other (``scripts/offline/bilingual_bench.py``)."""
 
+import functools
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -11,14 +14,32 @@ pytest.importorskip("lemminflect")
 BENCH = Path(__file__).resolve().parents[2] / "scripts" / "offline" / "bilingual_bench.py"
 
 
+FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "RULES", "ROLES", "KNOWLEDGE", "CONCEPTS")
+
+
+@pytest.fixture(autouse=True)
+def _flags(monkeypatch):
+    for flag in FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+
+
+@functools.cache
 def _bench():
-    spec = importlib.util.spec_from_file_location("bilingual_bench", BENCH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    # the bench sets its flags on import: they must not outlive it for other tests
+    saved = dict(os.environ)
+    try:
+        for flag in FLAGS:
+            os.environ[f"DEBILGI_THOUGHT_{flag}"] = "1"
+        spec = importlib.util.spec_from_file_location("bilingual_bench", BENCH)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
 
 
-@pytest.mark.parametrize("index", range(9))
+@pytest.mark.parametrize("index", range(12))
 def test_each_case_of_the_bilingual_bench(index):
     bench = _bench()
     name, run, expected = bench.CASES[index]
