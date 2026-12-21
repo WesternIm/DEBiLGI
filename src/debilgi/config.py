@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_beliefs_enabled() -> bool:
+    """``DEBILGI_THOUGHT_BELIEFS=1``: a thought someone holds or tells («Вася думает, что Тимур
+    врёт») is read as an object of its own in the web: the holding thought takes it as its
+    content by a node, the content stays the holder's, never a fact of the agent's, and may in
+    turn hold a thought. Off: each clause is a flat thought of its own, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_BELIEFS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_senses_enabled() -> bool:
     """``DEBILGI_THOUGHT_SENSES=1``: a word whose uses fall apart into ways that share nothing,
     each with places of its own («ключ» beside «замок» and «открыть», «ключ» beside «вода» and

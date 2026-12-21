@@ -1002,8 +1002,10 @@ def self_inquiry(context, roles=()) -> tuple[dict, ...]:
         # «я считаю, что ты не прав»: what the person holds is the clause after «что»; it is
         # what «почему?» is asked of, while the verb that frames it is what invites the question
         content = read[read.index(said[0]) + 1:]
-        if content and not any(d.role != "subject" for d in said[0].dependencies):
-            frame, said = said[0], [content[0]]
+        # (beliefs) the frame holds the clause as its content node: still a bare frame
+        if content and not any(d.role not in {"subject", "content"}
+                               for d in said[0].dependencies):
+            frame, said = said[0], [replace(content[0], clause_kind="statement")]
     # «я опять не высыпаюсь» is the same state as «я не высыпаюсь»: a word that only says how
     # or how often does not make it another one
     thought = replace(said[0], dependencies=tuple(
