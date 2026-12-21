@@ -195,6 +195,14 @@ def thought_preferences_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_fillers_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
+    people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the
+    same kind of line as they do (``language/fillers.py``). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_FILLERS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_topics_enabled() -> bool:
     """``DEBILGI_THOUGHT_TOPICS=1``: where a learned reaction has a place the prompt could fill
     with any of several things it named («кошка и собака»), the agent has one take about each

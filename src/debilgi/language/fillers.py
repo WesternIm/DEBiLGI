@@ -1,0 +1,116 @@
+"""Words people open their lines with for nothing but the talk itself (``DEBILGI_THOUGHT_FILLERS``):
+«ну», «типо», «короче», «ого», «блин». The agent takes them up as the people of the server use
+them: which words, how often, in what kind of line (an answer to someone's question, a question,
+a statement), with a comma after or without, with a capital or without.
+
+Nothing names a word: a word is such a marker when the reader finds it at the start of a line
+as a mark of the talk rather than of what is said, and more of the line follows it. Words that
+change the claim (a negation, «только», «наверное»), greetings and feeling words are not taken
+(see :func:`for_the_talk`). How often the agent opens its own composed lines with one is how
+often people open lines of the same kind with one, and which one is in proportion to their use.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections import Counter
+from dataclasses import dataclass, field
+
+from debilgi.language.pragmatics import analyze_pragmatics
+from debilgi.language.tokenizer import tokenize
+
+# What the reader says a word does to the claim itself (its truth, scope, certainty) rather than
+# to the talk: such a word is not added to a line, since it would change what the line says.
+_ON_THE_CLAIM = frozenset({
+    "negation", "reinforced_negation", "restriction", "focus", "demonstration_or_focus",
+    "unexpected_inclusion", "question_or_doubt", "uncertainty", "emphatic_affirmation",
+    "emphatic_rejection",
+})
+
+
+def for_the_talk(cue) -> bool:
+    """A word that marks the talk and leaves the claim as it is. A greeting opens a talk, not a
+    line, and a feeling word (an interjection: «ого», «эх», «блин») tells a feeling the agent
+    does not have in a composed answer; neither is taken."""
+    return (cue.category not in {"social_routine", "interjection"}
+            and cue.function not in _ON_THE_CLAIM)
+
+
+@dataclass
+class Openers:
+    """How people open lines of one kind: lines seen, and per marker how many lines it opened,
+    how many with a comma after it, how many with a capital."""
+
+    lines: int = 0
+    words: Counter = field(default_factory=Counter)
+    commas: Counter = field(default_factory=Counter)
+    capitals: Counter = field(default_factory=Counter)
+
+
+def opener(line: str) -> tuple[str, bool, bool] | None:
+    """(the marker, a comma after it, a capital) of a line opened by one, or ``None``."""
+    words = [w for w in tokenize(line) if w[:1].isalnum()]
+    if len(words) < 2:
+        return None
+    first = words[0]
+    if not any(cue.surface.casefold() == first.casefold() and for_the_talk(cue)
+               for cue in analyze_pragmatics(line).cues):
+        return None
+    head = line.lstrip()
+    after = head[len(first):len(first) + 1] if head.casefold().startswith(first.casefold()) else ""
+    return first.casefold(), after == ",", head[:1].isupper()
+
+
+def learn_openers(lines) -> dict[str, Openers]:
+    """``lines``: (text, kind) of people's lines; kind is "answer", "question" or "statement".
+    Returns kind → :class:`Openers`."""
+    learned: dict[str, Openers] = {}
+    for text, kind in lines:
+        seen = learned.setdefault(kind, Openers())
+        seen.lines += 1
+        found = opener(text)
+        if found is None:
+            continue
+        word, comma, capital = found
+        seen.words[word] += 1
+        seen.commas[word] += comma
+        seen.capitals[word] += capital
+    return learned
+
+
+def _point(key: str, salt: str) -> float:
+    digest = hashlib.sha256(f"{salt}:{key}".encode()).hexdigest()
+    return int(digest[:12], 16) / float(16 ** 12)
+
+
+def with_opener(text: str, kind: str, learned: dict[str, Openers], key: str) -> str:
+    """``text`` opened with a marker as people open lines of ``kind``: as often as they do, with
+    the word they use in proportion to their use (picked by ``key``, so the same turn is said
+    the same way), its comma and capital as they mostly write it. A line that already opens with
+    one, or no lines of that kind seen: as it is."""
+    seen = learned.get(kind)
+    if not seen or not seen.lines or not seen.words or opener(text) is not None:
+        return text
+    total = sum(seen.words.values())
+    if _point(key, "open") >= total / seen.lines:
+        return text
+    point, running = _point(key, "word") * total, 0
+    word = next(w for w, count in sorted(seen.words.items(), key=lambda i: (-i[1], i[0]))
+                if (running := running + count) > point)
+    count = seen.words[word]
+    comma = seen.commas[word] * 2 > count
+    capital = seen.capitals[word] * 2 > count
+    rest = text.lstrip()
+    first = rest.split(" ", 1)[0]
+    if first[:1].isupper() and not _named(first):
+        rest = rest[:1].lower() + rest[1:]
+    marker = word[:1].upper() + word[1:] if capital else word
+    return f"{marker}{',' if comma else ''} {rest}"
+
+
+def _named(word: str) -> bool:
+    """A name keeps its capital wherever it stands."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    readings = DEFAULT_MORPHOLOGY.parse_word(word.strip(",.!?"))
+    return bool(readings) and any({"Name", "Surn", "Geox"} & set(r.grammemes) for r in readings)
