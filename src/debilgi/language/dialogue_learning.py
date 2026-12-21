@@ -2459,11 +2459,12 @@ class DialogueStructureLearning:
         return operations
 
     async def own_record(self, event) -> dict:
-        """(``DEBILGI_THOUGHT_RECORD``) How people of this server took the agent's own words
-        before this event, by verb: verb → (held, put right). Each of its last 300 delivered
-        thoughts is judged by the first line the person it answered wrote after it in the same
+        """(``DEBILGI_THOUGHT_RECORD``) How the person of this event took the agent's own words
+        to them before it, by verb: verb → (held, put right). Each of its last 300 delivered
+        thoughts to that person is judged by the first line they wrote after it in the same
         channel within ten minutes (``fillers.verdict``): a bare yes holds it, a bare no or
-        «нет, …» to a statement puts it right."""
+        «нет, …» to a statement puts it right. One person's corrections say nothing of how
+        another takes its words, so each keeps a record of their own."""
         from datetime import timedelta
 
         from debilgi.language.dialogue_obligations import thought_from_data
@@ -2471,19 +2472,19 @@ class DialogueStructureLearning:
 
         rows = await self._database.fetchall(
             "SELECT channel_id,user_id,plan_json,sent_at FROM language_meaning_intentions "
-            "WHERE guild_id=? AND response_message_id IS NOT NULL AND sent_at<? "
+            "WHERE guild_id=? AND user_id=? AND response_message_id IS NOT NULL AND sent_at<? "
             "ORDER BY sent_at DESC LIMIT 300",
-            (event.guild_id, event.utc_timestamp.isoformat()))
+            (event.guild_id, event.actor_id, event.utc_timestamp.isoformat()))
         if not rows:
             return {}
         earliest = min(r["sent_at"] for r in rows)
         turns = await self._database.fetchall(
             "SELECT d.channel_id,d.actor_id,d.content,d.observed_at "
             "FROM language_discourse_turns d JOIN events e ON e.event_id=d.source_id "
-            "WHERE d.guild_id=? AND d.observed_at>? AND d.observed_at<=? "
+            "WHERE d.guild_id=? AND d.actor_id=? AND d.observed_at>? AND d.observed_at<=? "
             "AND COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0)=0 "
             "ORDER BY d.observed_at",
-            (event.guild_id, earliest, event.utc_timestamp.isoformat()))
+            (event.guild_id, event.actor_id, earliest, event.utc_timestamp.isoformat()))
         by_place: dict = {}
         for turn in turns:
             by_place.setdefault((turn["channel_id"], turn["actor_id"]), []).append(turn)
