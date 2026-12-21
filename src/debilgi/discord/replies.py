@@ -175,6 +175,15 @@ def _asks_of_the_person(plan, event) -> bool:
         or d.argument.head.lemma == "ты" and not d.argument.head.participant_ref)
         for d in question.dependencies)
 
+
+def _habit_surprise(proposals) -> tuple:
+    """(``DEBILGI_THOUGHT_HABITS``) the surprise of a turn that went against a habit, as a
+    state feature: how sure the expectation was."""
+    found = [float(e.split(":", 2)[2]) for p in proposals for e in p.plan.claim.evidence
+             if e.startswith("surprise:habit:")]
+    return (("habit_surprise", max(found)),) if found else ()
+
+
 def _tells_whose(plan) -> bool:
     """(``DEBILGI_THOUGHT_SPEECH``) the reply tells whose thought the asked one is («Вася
     думает, что Тимур врёт»): it takes neither answer to a yes-or-no question, as a limit
@@ -1753,6 +1762,11 @@ class SafeMentionReplyService:
                     checked_surfaces[proposal.plan.key] = surfaces
                     plan_decisions[proposal.plan.key] = option
             proposals = tuple(plans)
+            # (habits) a day that goes against a habit: the surprise stands beside the learned
+            # reactions, and which is said is the policy's choice, as any curiosity is
+            proposals = (*proposals, *(p for p in curious
+                                       if any(e.startswith("surprise:habit")
+                                              for e in p.plan.claim.evidence)))
             for recall in (p for p in planning.proposals if p.operation == "recall_own_word"):
                 # (dispute) what the person said before stands beside the learned reactions to
                 # their new word; which one is said is the policy's choice like any other
@@ -1936,6 +1950,8 @@ class SafeMentionReplyService:
                                 if context.dialogue_situation is not None
                                 else ()
                             ),
+                            # (habits) how sure the expectation the turn went against was
+                            *_habit_surprise(proposals),
                         )
                     ).items()
                 ),

@@ -492,7 +492,10 @@ def choice_drives(traits, affect, relation, standing=None) -> dict[str, float]:
         # the minute's
         valence += standing["warmth"] - max(0.0, standing["irritation"] - irritation)
     return {
-        "curiosity": traits["curiosity"] - 0.5 + affect.get("state_interest", 0) * 0.3,
+        # (habits) a habit gone against is surprise, and surprise is interest: it adds as
+        # interest does
+        "curiosity": traits["curiosity"] - 0.5 + (affect.get("state_interest", 0)
+                                                  + affect.get("habit_surprise", 0)) * 0.3,
         "affiliation": traits.get("warmth", traits["sociability"]) - 0.5 + valence * 0.5,
         "caution": traits["suspicion"] - 0.5 - valence * 0.5
                    - (relation.get("trust", 0.5) - 0.5) * 0.2,

@@ -433,6 +433,21 @@ class ScoredContentProposal:
     components: Mapping[str, float]
 
 
+def _own_phrases(premises) -> frozenset:
+    """(``DEBILGI_THOUGHT_HABITS``) The (preposition, word) pairs of the thoughts a person told
+    that a candidate gives back (its premises): their words, which the dictionary does not judge."""
+    from debilgi.config import thought_habits_enabled
+
+    if not thought_habits_enabled():
+        return frozenset()
+    return frozenset(
+        (d.argument.preposition.casefold(), d.argument.head.surface.casefold())
+        for premise in premises or ()
+        if getattr(premise, "kind", None) == "learned_fact"
+        for d in getattr(getattr(premise, "thought", None), "dependencies", ())
+        if d.argument.preposition and d.argument.head.surface)
+
+
 def merge_recovery_decision(
     primary: ArbitrationDecision,
     recovery: ArbitrationDecision,
@@ -926,7 +941,7 @@ class ResponseArbitrator:
 
         surface = evaluate_surface(text, dialogue_act=bool(observed_reaction_binding(
             str(candidate.metadata.get("focused_request", "")), text, candidate.metadata,
-        )))
+        )), own_phrases=_own_phrases(candidate.metadata.get("premises", ())))
         researched_fact_surface = bool(
             candidate.metadata.get("foreground_research") is True
             and candidate.metadata.get("allow_rough_surface") is not True
@@ -1049,7 +1064,7 @@ def extract_features(
 
     surface = evaluate_surface(text, dialogue_act=bool(observed_reaction_binding(
         prompt, text, candidate.metadata,
-    )))
+    )), own_phrases=_own_phrases(candidate.metadata.get("premises", ())))
     order = tuple(candidate.metadata.get("role_order", ()))
     # Default Russian declarative order. A learned n-gram cannot turn the
     # marked final-subject order into perfect neutral grammar.
@@ -1072,6 +1087,13 @@ def extract_features(
         # The hedge is the plan's epistemic operator, not a word of the claim: a negated
         # and an affirmed guess are equally hedged ("не" alone is not uncertainty).
         uncertainty_words = {"operator"}
+    from debilgi.config import thought_habits_enabled
+
+    if (thought_habits_enabled()
+            and ((candidate.metadata.get("message_plan") or {}).get("claim") or {}).get("negated")):
+        # (habits) «Ты не играешь в доту?»: the «не» is the negation the plan itself carries,
+        # the thought being asked about, not a hedge on it
+        uncertainty_words -= {"не"}
     uncertainty_calibration = (
         1.0
         if candidate.source_confidence >= 0.70 and not uncertainty_words

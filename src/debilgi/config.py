@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_habits_enabled() -> bool:
+    """``DEBILGI_THOUGHT_HABITS=1``: what a person told of themselves on several days at the same
+    time of day is their habit there, an expectation; another doing told then, with the habit
+    not told that day, goes against it, and the agent is surprised and asks about the habit.
+    Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_HABITS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_intent_enabled() -> bool:
     """``DEBILGI_THOUGHT_INTENT=1``: what the person does with a line decides the reply. A line
     that tells («Я живу в Омске») informs: the agent did not know it before, and that is no

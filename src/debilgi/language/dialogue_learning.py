@@ -3115,9 +3115,18 @@ class DialogueStructureLearning:
         agent or the asker's own, the turn is an attack, the topic was asked about before and
         answered. An answer is not taken here (stage 4.39).
         """
-        from debilgi.config import thought_content_enabled, thought_language_enabled
+        from debilgi.config import (
+            thought_content_enabled,
+            thought_habits_enabled,
+            thought_language_enabled,
+        )
 
         form = context.turn_form
+        if thought_habits_enabled() and getattr(form, "kind", None) in _STATEMENT_FORMS:
+            surprised = await self._habit_question(event, context, irritation=irritation,
+                                                   boredom=boredom)
+            if surprised:
+                return surprised
         if thought_language_enabled() and getattr(form, "kind", None) in _STATEMENT_FORMS:
             return await self._unplaced_word_plans(
                 event, context, planning, irritation=irritation, boredom=boredom)
@@ -3163,6 +3172,62 @@ class DialogueStructureLearning:
                       and t.part_of_speech == "noun"), None)
         return await self._curiosity_question(
             event, context, planning, token, asked, irritation=irritation, boredom=boredom)
+
+    async def _habit_question(self, event, context, *, irritation=None, boredom=None) -> tuple:
+        """(``DEBILGI_THOUGHT_HABITS``) The person tells a doing at a time of day where they
+        have told another doing on several days, and not today: the agent is surprised and asks
+        about the habit («Ты не играешь в доту?»), with the strength of its curiosity (4.38).
+        Never two questions of its own in a row; never on an attack."""
+        form = context.turn_form
+        if (boredom is None or event.actor_id is None or event.guild_id is None
+                or form is None or not form.addressed
+                or (irritation is not None and irritation.hostile)):
+            return ()
+        last = next((row for row in boredom.rows if row.person), None)
+        if last is not None and last.operation == "curiosity":
+            return ()
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
+        from debilgi.language.habits import surprise
+        from debilgi.language.semantic_graph import read_thoughts
+
+        # each telling of a claim is its own evidence row, with its own time: the same words on
+        # another day are another day of the doing
+        rows = await self._database.fetchall(
+            "SELECT c.thought_json,e.observed_at AS source_time,e.source_event_id "
+            "FROM meaning_evidence e JOIN meaning_claims c ON c.claim_id=e.claim_id "
+            "WHERE c.guild_id=? AND c.speaker_id=? AND c.source_kind='self_report' "
+            "AND c.polarity=1 AND e.actor_id=? AND e.observed_at IS NOT NULL "
+            "AND e.observed_at<? AND e.source_event_id!=? "
+            "ORDER BY e.observed_at DESC LIMIT 512",
+            (event.guild_id, event.actor_id, event.actor_id, event.utc_timestamp.isoformat(),
+             event.event_id))
+        before = []
+        for row in rows:
+            try:
+                before.append((thought_from_data(json.loads(row["thought_json"])),
+                               row["source_time"], row["source_event_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        told = tuple(t for t in read_thoughts(context.structure, perspective="user")
+                     if any(d.role == "subject" and d.argument.head.lemma == "ты"
+                            for d in t.dependencies))
+        result = context.claim_result
+        zone = result.query.calendar_zone if result is not None else None
+        found = surprise(before, told, event.utc_timestamp, zone)
+        if found is None:
+            return ()
+        # the strength of the surprise is how sure the expectation was: the habit is the
+        # person's own word about themselves on several days, so it is not weighed by trust
+        thought = replace(found.habit, clause_kind="question", negated=True, focus_role=None,
+                          confidence=found.expected,
+                          evidence=(event.event_id, f"surprise:habit:{found.expected:.3f}",
+                                    *found.sources))
+        premises = tuple(SemanticEvidence(source, "learned_fact", "habit", found.habit)
+                         for source in found.sources)
+        plan = MessagePlan(reader_goal(context.structure), thought, speech_act="question")
+        return (DerivedPlan(plan, "curiosity", premises),)
 
     async def _unplaced_word_plans(self, event, context, planning, *, irritation=None,
                                    boredom=None) -> tuple:
