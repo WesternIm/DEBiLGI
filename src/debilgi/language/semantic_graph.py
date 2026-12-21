@@ -728,8 +728,16 @@ def _coordinated(structure: StructuredUtterance, perspective: str) -> tuple:
         return ()
     tokens = structure.tokens
     found: list = []
+    from debilgi.config import thought_reading_enabled
+
+    # (reading) «у тебя есть желание или страх?»: a question that offers two things asks of
+    # each; each is read as a question of its own, marked as one of the alternatives. A
+    # statement with «или» says neither, and stays unread.
+    offered = thought_reading_enabled() and structure.text.rstrip().endswith("?")
     for coordination in structure.clauses[0].coordinations:
-        if coordination.relation != "additive" or len(coordination.member_indices) != 2:
+        alternative = coordination.relation == "alternative" and offered
+        if (coordination.relation != "additive" and not alternative) or len(
+                coordination.member_indices) != 2:
             continue
         left, right = (tokens[i] for i in coordination.member_indices)
         if left.part_of_speech != "noun" or right.part_of_speech != "noun" or not (
@@ -757,6 +765,8 @@ def _coordinated(structure: StructuredUtterance, perspective: str) -> tuple:
                 differ[0][0][1], differ[0][1][1]} != heads or differ[0][0][0] != differ[0][1][0]:
             continue
         for thought in readings:
+            if alternative:
+                thought = replace(thought, evidence=(*thought.evidence, "alternative"))
             if thought not in found:
                 found.append(thought)
     return tuple(found)

@@ -544,6 +544,7 @@ class RussianMorphology:
             and index > existential_predicate
             and candidate.part_of_speech == "noun"
             and surface not in {"ли", "же", "бы", "ведь"}
+            and not _governs_next(index, alternatives)
         ):
             score += 0.82 if candidate.case == "nominative" else -0.28
         if candidate.lemma == surface:
@@ -914,6 +915,20 @@ def _nearest_verb(
         if verbs:
             return candidate_index, max(verbs, key=lambda reading: reading.score)
     return None
+
+
+def _governs_next(index: int, alternatives) -> bool:
+    """(``DEBILGI_THOUGHT_READING``) the word reads also as a preposition and the next word reads
+    in an oblique case it could stand in: «есть дом в Москве», where the letter-noun «в» is no
+    second thing that exists. Off: ``False``."""
+    from debilgi.config import thought_reading_enabled
+
+    if not thought_reading_enabled() or index + 1 >= len(alternatives):
+        return False
+    if not any(r.part_of_speech == "preposition" for r in alternatives[index]):
+        return False
+    return any(r.part_of_speech in {"noun", "pronoun", "adjective"} and r.case not in {
+        None, "nominative"} for r in alternatives[index + 1])
 
 
 def _has_likely_finite_predicate(

@@ -234,6 +234,34 @@ def _about_agent(query) -> bool:
     return self_query(query)
 
 
+def _offered_question(structure) -> ClauseThought | None:
+    """(``DEBILGI_THOUGHT_READING``) «у тебя есть желание или страх?»: the question that offers
+    two things, as one thought whose differing argument names both, joined by «или», so the
+    limit retells the question asked, not one half of it. Off, or no such question: ``None``."""
+    from debilgi.config import thought_reading_enabled
+    from debilgi.language.semantic_graph import read_thoughts
+
+    if not thought_reading_enabled():
+        return None
+    offered = [t for t in read_thoughts(structure) if "alternative" in t.evidence]
+    if len(offered) != 2:
+        return None
+    one, other = offered
+    differ = [i for i, (a, b) in enumerate(zip(one.dependencies, other.dependencies, strict=False))
+              if a != b]
+    if len(one.dependencies) != len(other.dependencies) or len(differ) != 1:
+        return None
+    at = differ[0]
+    first, second = one.dependencies[at], other.dependencies[at]
+    joined = replace(first, argument=replace(first.argument, postmodifiers=(
+        *first.argument.postmodifiers, ConceptLexeme("или", "или", "conjunction"),
+        second.argument.head)))
+    dependencies = list(one.dependencies)
+    dependencies[at] = joined
+    return replace(one, dependencies=tuple(dependencies),
+                   evidence=tuple(e for e in one.evidence if e != "alternative"))
+
+
 def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     """Bind an epistemic assertion to the unfilled query, without asserting its body."""
     from debilgi.language.semantic_graph import parse_proposition
@@ -348,6 +376,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             predicate_class="lexical",
             confidence=0.86,
         )
+    offered = None
+    if question is None and not goal.question_word:
+        question = offered = _offered_question(structure)
     whole = read_whole_question(context) if goal.question_word else None
     read_whole = whole is not None and (question is None or not any(
         d.role == whole.focus_role for d in question.dependencies))
@@ -404,7 +435,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         if retold is not None and realize_thought(retold, limit=1):
             question = retold
             implicit_agent = False
-    if context.response_options or question is None and implicit_agent:
+    if (context.response_options and offered is None) or question is None and implicit_agent:
+        # (reading) the options a two-way question offers are no answer domain of their own:
+        # what is unknown is the question asked, retold
         # An observed answer domain is not a copular proposition A=B.
         # Until its predicate is supported, retain the query scope and express
         # the existing epistemic act without manufacturing an embedded clause.
