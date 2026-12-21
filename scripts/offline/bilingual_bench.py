@@ -101,6 +101,119 @@ def world(seed: int = 0, share: float = 1.0, varied: bool = False
     return russian, english
 
 
+# everyday talk in each language (no names, no world): what people say besides facts
+CHATTER = {
+    "en": ("i do not know|do you like it|what are you doing now|i think it is good|that is not "
+           "true|where are you from|how are you today|i am fine thanks|it was a long day|we can "
+           "do it tomorrow|are you sure about that|i have no idea|this is so funny|can you help "
+           "me|i will be there soon|what do you mean|it is not my fault|let me think about it|you "
+           "are right about that|i was at home all day|did you see that|we should talk later|i "
+           "like this one more|it is too late now|are you still there|what time is it|i need "
+           "some sleep|that was a good game|is it far from here|you can ask him"),
+    "pt": ("eu não sei|você gosta disso|o que você está fazendo agora|eu acho que é bom|isso não "
+           "é verdade|de onde você é|como você está hoje|estou bem obrigado|foi um dia longo|"
+           "podemos fazer isso amanhã|você tem certeza disso|não faço ideia|isso é muito "
+           "engraçado|você pode me ajudar|eu vou chegar logo|o que você quer dizer|não é culpa "
+           "minha|deixa eu pensar nisso|você tem razão sobre isso|eu fiquei em casa o dia todo|"
+           "você viu aquilo|a gente conversa depois|eu gosto mais desse|agora é tarde demais|"
+           "você ainda está aí|que horas são|eu preciso dormir|foi um bom jogo|é longe daqui|"
+           "você pode perguntar para ele"),
+    "ru": ("я не знаю|тебе это нравится|что ты сейчас делаешь|я думаю это хорошо|это неправда|"
+           "ты откуда|как ты сегодня|у меня всё хорошо спасибо|это был длинный день|можем "
+           "сделать это завтра|ты в этом уверен|понятия не имею|это очень смешно|ты можешь мне "
+           "помочь|я скоро буду|что ты имеешь в виду|это не моя вина|дай мне подумать|ты прав "
+           "насчёт этого|я весь день был дома|ты это видел|поговорим позже|мне больше нравится "
+           "этот|уже слишком поздно|ты ещё здесь|сколько времени|мне надо поспать|это была "
+           "хорошая игра|это далеко отсюда|можешь спросить его"),
+}
+# Portuguese: a language the agent has no dictionary of forms for
+PT_DOINGS = {"drink": "bebe", "cook": "cozinha", "eat": "come", "read": "lê",
+             "write": "escreve", "buy": "compra", "love": "ama", "wash": "lava", "open": "abre",
+             "sell": "vende", "live": "mora em", "work": "trabalha em", "walk": "passeia em",
+             "rest": "descansa em"}
+PT_THINGS = {"coffee": "o café", "tea": "o chá", "soup": "a sopa", "bread": "o pão",
+             "the book": "o livro", "the letter": "a carta", "the window": "a janela",
+             "the car": "o carro", "Moscow": "Moscou", "London": "Londres", "Kazan": "Kazan",
+             "the park": "o parque"}
+# a language made up here, unknown to anyone: its own words, the doing last, «ka» after what
+# it is done to and «ul» after where
+MADE_UP = {"drink": "drinu", "cook": "kosh", "eat": "nyam", "read": "lirra", "write": "skri",
+           "buy": "bayu", "love": "lyub", "wash": "vashi", "open": "otka", "sell": "proda",
+           "live": "zhiv", "work": "rabo", "walk": "gulo", "rest": "otdy", "coffee": "kafa",
+           "tea": "chaya", "soup": "supa", "bread": "hlebi", "the book": "knigo",
+           "the letter": "pisma", "the window": "okno", "the car": "mashi", "Moscow": "Moskva",
+           "London": "Londa", "Kazan": "Kazna", "the park": "parko"}
+
+
+def portuguese(seed: int = 0, share: float = 1.0) -> list[str]:
+    import random
+
+    rng = random.Random(seed + 100)
+    letters = {ru[0]: en for ru, en in PEOPLE}
+    said = []
+    for (_, en_thing), doings in THINGS.items():
+        for doing in doings.split():
+            for letter in DOINGS[doing][2]:
+                if rng.random() < share:
+                    said.append(f"{letters[letter]} {PT_DOINGS[doing]} {PT_THINGS[en_thing]}")
+    return said
+
+
+def made_up(seed: int = 0, share: float = 1.0) -> list[str]:
+    import random
+
+    rng = random.Random(seed + 200)
+    letters = {ru[0]: en for ru, en in PEOPLE}
+    said = []
+    for (_, en_thing), doings in THINGS.items():
+        for doing in doings.split():
+            mark = "ul" if DOINGS[doing][1].endswith(" in") else "ka"
+            for letter in DOINGS[doing][2]:
+                if rng.random() < share:
+                    said.append(f"{letters[letter]} {MADE_UP[en_thing]} {mark} {MADE_UP[doing]}")
+    return said
+
+
+def conversations(seed: int = 0, share: float = 1.0) -> tuple[list[list[str]], list[str]]:
+    """What was heard, talk by talk (eight lines each, one language each), and, for checking
+    the bench only, the language each talk was really in."""
+    import random
+
+    rng = random.Random(seed)
+    russian, english = world(seed, share)
+    tellings = (("ru", russian + CHATTER["ru"].split("|")),
+                ("en", english + CHATTER["en"].split("|")),
+                ("pt", portuguese(seed, share) + CHATTER["pt"].split("|")),
+                ("made_up", made_up(seed, share)))
+    talks, truth = [], []
+    for language, lines in tellings:
+        lines = lines[:]
+        rng.shuffle(lines)
+        for start in range(0, len(lines), 8):
+            talks.append(lines[start:start + 8])
+            truth.append(language)
+    return talks, truth
+
+
+def learned_languages(seed: int = 0, share: float = 1.0):
+    from debilgi.language.language_clusters import (
+        english_knows,
+        learn_languages,
+        russian_knows,
+    )
+
+    talks, truth = conversations(seed, share)
+    return learn_languages(talks, {"ru": russian_knows, "en": english_knows}), truth
+
+
+def pure(languages, truth) -> tuple[int, bool]:
+    """(how many languages were found, whether each holds talks of one real language only and
+    each real language is in one)."""
+    real = [{truth[i] for i in lang.conversations} for lang in languages.languages]
+    every = [t for r in real for t in r]
+    return len(real), all(len(r) == 1 for r in real) and len(every) == len(set(every))
+
+
 def labels(russian, english, taught=()) -> dict:
     """English word → Russian word, by the place each stands in its own web (``align_graphs``):
     the people are the only anchors, with any pair the person confirmed (``taught``)."""
@@ -213,10 +326,16 @@ def to_words(thought, language: str, bindings: Bindings, marks=None):
 
 
 def read(line: str):
-    """A line in either language, as the agent's thoughts and the language it was in."""
-    if any("a" <= c.casefold() <= "z" for c in line):
+    """A line as the agent's thoughts and the reader it was read with: the line's language is
+    the nameless language its words were met in, read by the dictionary of forms found for it.
+    A line in a language with no reader, or in no known language, is heard but not read."""
+    guess = LANGUAGES.of_line(line)
+    reader = LANGUAGES[guess.language].reader if guess.known else None
+    if reader == "en":
         return read_english(line), "en"
-    return read_thoughts(line, perspective="user"), "ru"
+    if reader == "ru":
+        return read_thoughts(line, perspective="user"), "ru"
+    return (), None
 
 
 def say(thought, language: str) -> str:
@@ -308,6 +427,7 @@ def events_gain(seeds=range(5), share: float = 0.8):
     return without, with_, wrong
 
 
+LANGUAGES, TRUTH = learned_languages()
 RUSSIAN, ENGLISH = world()
 PAIRS, _ = labels(RUSSIAN, ENGLISH)
 BINDINGS = Bindings(PAIRS)
@@ -315,6 +435,24 @@ HEARD = (*RUSSIAN, *ENGLISH)
 SMALL, _ = labels(*world(0, 0.4))
 
 CASES = (
+    ("языки найдены сами, без меток: 4, каждый чистый", lambda: pure(LANGUAGES, TRUTH),
+     (4, True)),
+    ("словарь форм найден для русского и английского, не для португальского и выдуманного",
+     lambda: sorted(str(lang.reader) for lang in LANGUAGES.languages),
+     ["None", "None", "en", "ru"]),
+    ("португальская строка не читается как английская",
+     lambda: read("Petya mora em Moscou")[1], None),
+    ("португальская строка: своя кучка, не английская",
+     lambda: LANGUAGES.of_line("Petya mora em Moscou").language
+     != LANGUAGES.of_line("Petya lives in Moscow").language, True),
+    ("выдуманный язык: своя кучка",
+     lambda: LANGUAGES.of_line("Petya kafa ka drinu").language not in {
+         LANGUAGES.of_line(x).language for x in ("Petya drinks coffee", "Petya bebe o café",
+                                                  "Петя пьёт кофе")}, True),
+    ("незнакомое слово: язык неизвестен", lambda: LANGUAGES.of_word("saudade").known, False),
+    ("имя в двух языках: обе догадки", lambda: len(LANGUAGES.of_word("petya").others), 3),
+    ("строка на двух языках сразу: язык не назначен",
+     lambda: LANGUAGES.of_line("eu acho que it is good").known, False),
     ("все слова мира связаны верно, ошибок нет", lambda: score(PAIRS), (26, 0, 0)),
     ("мало рассказано: часть без пары, но ни одной неверной",
      lambda: score(SMALL)[1] == 0 and score(SMALL)[2] > 0, True),
