@@ -2368,7 +2368,12 @@ def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         # (intent) the person puts their own word right: the new word is taken, the old one
         # is not held up against it; a word that goes the other way unannounced still is
         return ()
+    asked = _asked_yes_or_no(context)
     for now in said:
+        if asked is not None and asked.predicate.lemma == now.predicate.lemma:
+            # (habits) «Ты не играешь в доту?» — «я сегодня не играю»: the agent asked whether it
+            # holds, and this is the answer, not a word that goes against an earlier one
+            continue
         before = [(r, t) for r, t in held
                   if _says_otherwise(now, t, putting_right, context.single_places)]
         if not before:
@@ -2380,6 +2385,25 @@ def _plan_recall(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         plan = MessagePlan(goal, remembering, recalled=replace(then, clause_kind="statement"))
         return (DerivedPlan(plan, "recall_own_word", (premise,), None),)
     return ()
+
+
+def _asked_yes_or_no(context: ReplyContext) -> ClauseThought | None:
+    """(``DEBILGI_THOUGHT_HABITS``) The yes-or-no question the agent's last turn to the person
+    put, if it put one."""
+    from debilgi.config import thought_habits_enabled
+
+    if not thought_habits_enabled():
+        return None
+    plan = (getattr(context, "prior_bot_turn", None) or {}).get("plan") or {}
+    if not plan.get("claim"):
+        return None
+    from debilgi.language.dialogue_obligations import thought_from_data
+
+    try:
+        claim = thought_from_data(plan["claim"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return claim if claim.clause_kind == "question" and claim.focus_role is None else None
 
 
 def remembering_thought(confidence: float, evidence: tuple) -> ClauseThought:
