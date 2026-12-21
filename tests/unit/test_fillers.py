@@ -63,3 +63,28 @@ def test_one_persons_habit_is_not_taken_up():
     assert all(with_opener("Ты тут.", "answer", learned, k) == "Ты тут." for k in keys)
     learned = learn_openers(lines + [("кстати она тут", "answer", "b")])
     assert any(with_opener("Ты тут.", "answer", learned, k) != "Ты тут." for k in keys)
+
+
+def test_a_feeling_word_only_with_the_agents_own_feeling_and_as_likely_as_unexpected():
+    from collections import Counter
+
+    from debilgi.language.fillers import feeling_opener, with_feeling
+
+    assert feeling_opener("Ого, какая собака")[:2] == ("ого", "surprise_or_admiration")
+    assert opener("ого какая собака") is None  # a feeling word is no talk word
+    lines = [("ого ты тут", "statement", "a"), ("Ого, она тут", "answer", "b"),
+             ("блин опять он", "statement", "a"), ("блин снова", "statement", "c"),
+             ("ооо пришёл", "statement", "a")]
+    learned = learn_openers(lines)
+    keys = [f"e{i}" for i in range(400)]
+
+    def said(bits):
+        return Counter(with_feeling("Ты не играешь в доту?", "surprise", bits, learned, k)
+                       for k in keys)
+
+    assert said(0.0) == {"Ты не играешь в доту?": 400}  # nothing felt, nothing said
+    sure, weak = said(2.32), said(0.32)
+    # only a surprise word two people use («ооо» is one person's, «блин» is annoyance)
+    assert set(sure) == {"Ты не играешь в доту?", "ого ты не играешь в доту?"}
+    assert sure["ого ты не играешь в доту?"] > 3 * weak["ого ты не играешь в доту?"]
+    assert 0.7 < sure["ого ты не играешь в доту?"] / 400 < 0.85  # 1 - 2^-2.32 = 0.8
