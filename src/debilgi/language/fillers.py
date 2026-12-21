@@ -223,6 +223,8 @@ def own_feeling(said, reply: str, corrected: bool = False) -> tuple[str, float] 
                        and (len(words) <= 3 or "," in reply[:6]))
     if not (yes or no):
         return None
+    if no and len(words) > 3 and not _same_doing(said, reply):
+        return None  # a longer no about something else is no answer to its word
     sure = min(max(float(said.confidence or 0.5), 0.01), 0.99)
     guess = said.clause_kind == "question" or any(
         e == "guess" or e.startswith("hedge:") for e in said.evidence)
@@ -251,9 +253,20 @@ def verdict(said, reply: str, corrected: bool = False) -> str | None:
                        and (len(words) <= 3 or "," in reply[:6]))
     if yes:
         return "held"
+    if no and len(words) > 3 and not _same_doing(said, reply):
+        # «нет, я про другое…»: a longer no puts right only a word of the same doing
+        return None
     if no and said.clause_kind == "statement":
         return "put_right"
     return None
+
+
+def _same_doing(said, reply: str) -> bool:
+    """The answer speaks of the doing the agent's word was about (its verb, in any form)."""
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    return any(t.lemma == said.predicate.lemma
+               for t in analyze_structured_utterance(reply).tokens)
 
 
 def guessed(thought) -> bool:

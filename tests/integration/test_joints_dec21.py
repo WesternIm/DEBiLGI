@@ -81,3 +81,38 @@ async def test_off_each_mention_stays_its_own(memory, monkeypatch):
     await observe(memory, database, msg(1, "Коля живёт в Омске"),
                   msg(2, "нет, Коля живёт в Томске", 30))
     assert await _supersedes(database) == []
+
+
+def test_a_question_with_its_own_verb_is_not_the_open_one(monkeypatch):
+    from debilgi.language.request_focus import focus_request
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_CONTENT", "1")
+    open_one = "ты любишь чай или кофе?"
+    assert focus_request("что я люблю?", (), open_request=open_one).reason == "current_question"
+    assert focus_request("а чай?", (), open_request=open_one).reason == (
+        "open_request_continuation")
+    assert focus_request("люблю?", (), open_request=open_one).reason == (
+        "open_request_continuation")
+
+
+def test_the_noun_after_an_asked_object_is_the_subject(monkeypatch):
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_READING", "1")
+    tokens = analyze_structured_utterance("Что любит дочь Оли?").tokens
+    daughter = next(t for t in tokens if t.lemma == "дочь")
+    assert daughter.semantic_role == "subject"
+    assert dict(daughter.grammatical_features)["case"] == "nominative"
+    # a word that reads as a preposition stays one («о книге»)
+    tokens = analyze_structured_utterance("Что ты знаешь о кварце?").tokens
+    assert next(t for t in tokens if t.surface == "о").part_of_speech == "preposition"
+
+
+def test_a_place_is_no_word_of_approval(monkeypatch):
+    from debilgi.cognition.affect import lexical_valence
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_READING", "1")
+    lexical_valence.cache_clear()
+    assert lexical_valence("я весь день сижу на работе") is None
+    assert lexical_valence("это рабочий план") == 1.0
+    lexical_valence.cache_clear()
