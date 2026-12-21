@@ -1,6 +1,7 @@
 """Senses (``DEBILGI_THOUGHT_SENSES``): a word whose uses share nothing falls apart into senses,
 each known by the words that stand where it stands, found the way languages and their
-dialects are. Nothing of it is written by hand."""
+dialects are: not by the word's role alone, and only beyond chance. Nothing of it is written
+by hand."""
 
 import pytest
 
@@ -13,13 +14,19 @@ from debilgi.language.semantic_graph import (
 )
 
 WORLD = (
-    "Петя вставил ключ в замок.", "Оля повернула ключ в замке.",
-    "Ваня вставил отмычку в замок.", "Катя повернула отмычку в замке.",
-    "Дима вставил шпильку в замок.", "Лена повернула шпильку в замке.",
+    "Петя вставил ключ в замок.", "Ключ открывает замок.",
+    "Оля повернула ключ в замке.", "Ключ подходит к замку.",
+    "Ваня вставил отмычку в замок.", "Отмычка открывает замок.",
+    "Катя повернула отмычку в замке.", "Отмычка подходит к замку.",
+    "Дима вставил шпильку в замок.", "Шпилька открывает замок.",
+    "Лена повернула шпильку в замке.", "Шпилька подходит к замку.",
     "Отмычка ржавеет.", "Шпилька ржавеет.",
-    "Ключ бьёт из земли.", "Ключ течёт в лесу.",
-    "Родник бьёт из земли.", "Родник течёт в лесу.",
-    "Ручей бьёт из земли.", "Ручей течёт в лесу.",
+    "Ключ бьёт из земли.", "Петя нашёл ключ в лесу.",
+    "Ключ течёт в лесу.", "Оля увидела ключ у дороги.",
+    "Родник бьёт из земли.", "Ваня нашёл родник в лесу.",
+    "Родник течёт в лесу.", "Катя увидела родник у дороги.",
+    "Ручей бьёт из земли.", "Дима нашёл ручей в лесу.",
+    "Ручей течёт в лесу.", "Лена увидела ручей у дороги.",
     "Родник замерзает.", "Ручей замерзает.",
 )
 # one sense, though drinking it and pouring it share no place
@@ -48,8 +55,8 @@ def ask(question):
 def test_a_word_of_two_senses_falls_apart_and_a_word_of_one_does_not(flags):
     senses = word_senses(facts((*WORLD, *TEA)))
     assert set(senses) == {"ключ"}
-    door, spring = sorted(senses["ключ"], key=lambda sense: "родник" in sense.marks)
-    assert {"отмычка", "шпилька"} <= set(door.marks) and spring.marks == ("родник", "ручей")
+    assert {sense.marks for sense in senses["ключ"]} == {("отмычка", "шпилька"),
+                                                        ("родник", "ручей")}
     images = sense_images(facts())
     assert "ключ" not in images and {"ключ#1", "ключ#2"} <= set(images)
     assert "ключ" in word_images(facts())
@@ -67,7 +74,6 @@ def test_what_is_carried_comes_from_the_sense_the_question_is_in(flags):
         "carried_from:отмычка", "carried_from:шпилька"}
 
 
-def test_off_the_word_is_one_image_and_its_two_senses_drown_each_other(flags):
+def test_off_the_word_is_one_image_and_the_lock_sense_is_drowned(flags):
     flags.delenv("DEBILGI_THOUGHT_SENSES", raising=False)
-    assert ask("ключ замерзает?")[0] == "unknown"
     assert ask("ключ ржавеет?")[0] == "unknown"
