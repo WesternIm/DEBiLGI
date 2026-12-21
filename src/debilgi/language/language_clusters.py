@@ -30,6 +30,12 @@ _WORD = re.compile(r"[^\W\d_]+", re.U)
 _ACROSS_LEAST = 0.4
 # talks less alike than this share nothing at all
 _NOTHING_ALIKE = 0.01
+# a language is told apart into two parts only where each part holds at least this share of
+# its talks (fewer talks are a topic, not a way of speaking) and each part has its own habits:
+# words in at least ``_HABIT`` of its talks and in at most ``_RARELY`` of the other part's
+_PART_LEAST = 0.1
+_HABIT = 0.5
+_RARELY = 0.1
 # a line or word is said to be in a language only when that guess holds this much of all
 _SURE = 0.6
 
@@ -71,6 +77,10 @@ class Language:
     words: Counter = field(default_factory=Counter)
     grams: Counter = field(default_factory=Counter)
     reader: str | None = None
+    # the words this part uses in most of its talks and the other part almost never
+    marks: tuple[str, ...] = ()
+    # dialects or close languages inside it, found the same way, each with its own parts
+    parts: Languages | None = None
 
 
 @dataclass
@@ -94,6 +104,15 @@ class Languages:
 
     def __getitem__(self, name: str) -> Language:
         return self._by_name[name]
+
+    def path_of_line(self, line: str) -> list[Guess]:
+        """The language of a line and, as far as the line tells, its part inside it, and the
+        part inside that: the walk stops where the line's words no longer choose."""
+        path, here = [self.of_line(line)], self
+        while path[-1].known and here[path[-1].language].parts is not None:
+            here = here[path[-1].language].parts
+            path.append(here.of_line(line))
+        return path
 
     def _gram_share(self, word: str) -> dict[str, float]:
         """How much of the word's letter patterns each language has met, as shares (the
@@ -123,14 +142,18 @@ class Languages:
 
     def of_line(self, line: str) -> Guess:
         """A line's language: the words of it met in each language, each word counted by how
-        particular it is to one. Where no word was met at all, the line's language is unknown,
-        and its letters give only a guess."""
+        much more it is met in one than an even spread would give. Where no word was met at
+        all, the line's language is unknown, and its letters give only a guess."""
         votes: Counter = Counter()
+        chance = 1 / len(self.languages)
         for word in words(line):
             met = {lang.name: lang.words[word] for lang in self.languages if lang.words[word]}
             whole = sum(met.values())
             for name, count in met.items():
-                votes[name] += count / whole
+                # a word met about as much everywhere tells nothing: only what it leans
+                # beyond an even spread counts
+                if count / whole > chance:
+                    votes[name] += count / whole - chance
         if not votes:
             letters: Counter = Counter()
             for word in words(line):
@@ -182,6 +205,7 @@ def learn_languages(conversations, readers=None) -> Languages:
         return nearest[group] if size == 1 else within[group] / (size * (size - 1) / 2)
 
     version = dict.fromkeys(range(count), 0)
+    merged: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
     queue = [(-value, a, c, 0, 0) for (a, c), value in alike.items()]
     heapq.heapify(queue)
     while queue:
@@ -194,6 +218,7 @@ def learn_languages(conversations, readers=None) -> Languages:
         if value < _ACROSS_LEAST * min(cohesion(a), cohesion(c)):
             continue
         size_a, size_c = len(groups[a]), len(groups[c])
+        merged.append((tuple(groups[a]), tuple(groups[c])))
         within[a] += within.pop(c) + size_a * size_c * value
         groups[a] += groups.pop(c)
         version[a] += 1
@@ -206,22 +231,68 @@ def learn_languages(conversations, readers=None) -> Languages:
             alike[x, y] = (size_a * with_a + size_c * with_c) / (size_a + size_c)
             heapq.heappush(queue, (-alike[x, y], x, y, version[x], version[y]))
         alike.pop((a, c), None)
-    languages = []
-    for index, members in enumerate(sorted(groups.values(), key=lambda m: (-len(m), m[0])), 1):
-        lang = Language(f"LANG_{index}", sorted(members))
-        for i in members:
-            for line in conversations[i]:
-                for word in words(line):
-                    lang.words[word] += 1
-                    lang.grams.update(_grams(word))
-        if readers:
-            known = {name: sum(lang.words[w] for w in lang.words if knows(w))
-                     for name, knows in readers.items()}
-            name, hits = max(known.items(), key=lambda x: x[1])
-            if hits >= 0.5 * sum(lang.words.values()):
-                lang.reader = name
-        languages.append(lang)
-    return Languages(languages)
+    said = [{w for line in c for w in words(line)} for c in conversations]
+    tops = sorted(groups.values(), key=lambda m: (-len(m), m[0]))
+    return Languages([_language(f"LANG_{index}", members, conversations, said, merged, readers)
+                      for index, members in enumerate(tops, 1)])
+
+
+def _language(name, members, conversations, said, merged, readers, marks=()) -> Language:
+    lang = Language(name, sorted(members), marks=tuple(marks))
+    for i in members:
+        for line in conversations[i]:
+            for word in words(line):
+                lang.words[word] += 1
+                lang.grams.update(_grams(word))
+    if readers:
+        known = {name: sum(lang.words[w] for w in lang.words if knows(w))
+                 for name, knows in readers.items()}
+        best, hits = max(known.items(), key=lambda x: x[1])
+        if hits >= 0.5 * sum(lang.words.values()):
+            lang.reader = best
+    split = _seam(members, said, merged)
+    if split is not None:
+        lang.parts = Languages([
+            _language(f"{name}.{k}", part, conversations, said, merged, readers, habits)
+            for k, (part, habits) in enumerate(split, 1)])
+    return lang
+
+
+def _habits(side, other, said) -> list[str]:
+    """Words in most talks of one side (and more than one: a single talk has no habits) and
+    in almost none of the other's."""
+    here = Counter(w for i in side for w in said[i])
+    there = Counter(w for i in other for w in said[i])
+    return sorted((w for w, n in here.items()
+                   if n >= max(2, _HABIT * len(side)) and there[w] <= _RARELY * len(other)),
+                  key=lambda w: (-here[w], w))
+
+
+def _seam(members, said, merged):
+    """Where a language parts in two ways of speaking: the merge nearest the top of its tree
+    whose sides each hold ``_PART_LEAST`` of its talks and each have habits of their own.
+    The talks merged above that seam go to the side whose habits they use more, and both
+    sides must still have habits of their own after that."""
+    inside = set(members)
+    for left, right in reversed(merged):
+        if not inside.issuperset(left) or not inside.issuperset(right):
+            continue
+        if min(len(left), len(right)) < _PART_LEAST * len(inside):
+            continue
+        habits_left = _habits(left, right, said)
+        habits_right = _habits(right, left, said)
+        if not habits_left or not habits_right:
+            continue
+        parts = [list(left), list(right)]
+        for i in sorted(inside - set(left) - set(right)):
+            uses = (len(said[i] & set(habits_left)), len(said[i] & set(habits_right)))
+            side = 0 if uses[0] > uses[1] or (uses[0] == uses[1] and len(left) >= len(right)) else 1
+            parts[side].append(i)
+        parts.sort(key=lambda p: (-len(p), min(p)))
+        habits = [_habits(p, parts[1 - k], said) for k, p in enumerate(parts)]
+        if all(habits):
+            return [(sorted(p), h) for p, h in zip(parts, habits, strict=True)]
+    return None
 
 
 def russian_knows(word: str) -> bool:
