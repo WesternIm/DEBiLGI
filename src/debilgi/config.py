@@ -186,6 +186,15 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_events_enabled() -> bool:
+    """``DEBILGI_THOUGHT_EVENTS=1``: in the agent's web of meaning each told event also links
+    its participants with one another by their roles in it («Петя пьёт кофе»: Петя is the doer
+    of what was done to кофе), not only each of them with the doing; the link names roles,
+    never words, so it is the same in any language. Off: the web as before."""
+    return os.environ.get("DEBILGI_THOUGHT_EVENTS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_same_line_enabled() -> bool:
     """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
     is answered the way people of this server answered that very line, once two of them were

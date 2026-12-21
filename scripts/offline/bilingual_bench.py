@@ -76,17 +76,22 @@ TRUE = {"coffee": "кофе", "tea": "чай", "soup": "суп", "bread": "хл�
         "rest": "отдыхать"}
 
 
-def world(seed: int = 0, share: float = 1.0) -> tuple[list[str], list[str]]:
+def world(seed: int = 0, share: float = 1.0, varied: bool = False
+          ) -> tuple[list[str], list[str]]:
     """What people said of one world in Russian and, separately, in English: each fact said in
-    each language with the chance ``share``, so the two tellings overlap but differ."""
+    each language with the chance ``share``, so the two tellings overlap but differ. ``varied``:
+    of those who do a thing, each thing has its own two (Петя пьёт кофе, Оля пьёт чай), as in
+    life, instead of all of them doing everything."""
     import random
 
     rng = random.Random(seed)
     letters = {ru[0]: (ru, en) for ru, en in PEOPLE}
     russian, english = [], []
-    for (ru_thing, en_thing), doings in THINGS.items():
+    for index, ((ru_thing, en_thing), doings) in enumerate(THINGS.items()):
         for doing in doings.split():
             ru_verb, en_verb, doers = DOINGS[doing]
+            if varied:
+                doers = (doers * 2)[index % 3: index % 3 + 2]
             for letter in doers:
                 ru_name, en_name = letters[letter]
                 if rng.random() < share:
@@ -256,13 +261,13 @@ def score(pairs) -> tuple[int, int, int]:
     return right, wrong, len(TRUE) - right - wrong
 
 
-def ask_back(seed: int = 0, share: float = 0.6):
+def ask_back(seed: int = 0, share: float = 0.6, varied: bool = False):
     """Words left without a pair: the agent asks about its best guess for each («coffee — это
     кофе?»); the person answers as the world is; each yes becomes an anchor, a no is not asked
     again, and the web is matched once more. Returns (asked, yes, pairs before, pairs after)."""
     from debilgi.language.semantic_graph import label_guess
 
-    russian, english = world(seed, share)
+    russian, english = world(seed, share, varied)
     pairs, (theirs, mine, matched) = labels(russian, english)
     nodes = {n for e in theirs for n in (e[0], e[2])}
     asked, taught = [], {}
@@ -279,6 +284,30 @@ def ask_back(seed: int = 0, share: float = 0.6):
     return asked, len(taught), score(pairs), score(after)
 
 
+def with_events(on: bool, run):
+    """``run`` with the web's events (``DEBILGI_THOUGHT_EVENTS``) on or off."""
+    before = os.environ.get("DEBILGI_THOUGHT_EVENTS")
+    os.environ["DEBILGI_THOUGHT_EVENTS"] = "1" if on else ""
+    try:
+        return run()
+    finally:
+        if before is None:
+            os.environ.pop("DEBILGI_THOUGHT_EVENTS", None)
+        else:
+            os.environ["DEBILGI_THOUGHT_EVENTS"] = before
+
+
+def events_gain(seeds=range(5), share: float = 0.8):
+    """In a world where each thing has its own doers: right pairs after asking back, without
+    and with events, and the wrong ones with events (all over ``seeds``)."""
+    def total(on):
+        results = [with_events(on, lambda s=seed: ask_back(s, share, varied=True))
+                   for seed in seeds]
+        return sum(r[3][0] for r in results), sum(r[3][1] for r in results)
+    (without, _), (with_, wrong) = total(False), total(True)
+    return without, with_, wrong
+
+
 RUSSIAN, ENGLISH = world()
 PAIRS, _ = labels(RUSSIAN, ENGLISH)
 BINDINGS = Bindings(PAIRS)
@@ -291,6 +320,8 @@ CASES = (
      lambda: score(SMALL)[1] == 0 and score(SMALL)[2] > 0, True),
     ("переспрос: каждое «да» прибавляет пары, ошибок не прибавляется",
      lambda: (lambda r: r[3][0] > r[2][0] and r[3][1] == r[2][1])(ask_back()), True),
+    ("события: где каждый делает своё, после переспроса связано больше слов",
+     lambda: (lambda g: g[1] > g[0])(events_gain()), True),
     ("одна мысль", lambda: same_thought("Петя пьёт кофе", "Petya drinks coffee", BINDINGS),
      True),
     ("одна мысль: где", lambda: same_thought("Петя живёт в Москве", "Petya lives in Moscow",
@@ -325,6 +356,9 @@ def main() -> int:
         passed += ok
         note = "" if ok else f" (ждали {expected!r})"
         print(f"{'ok ' if ok else 'НЕТ'} {name}: {got!r}{note}")
+    without, with_, wrong = events_gain()
+    print(f"события (5 миров, 80% рассказано): верных пар после переспроса без событий "
+          f"{without}, с событиями {with_}, неверных с событиями {wrong}")
     asked, yes, before, after = ask_back()
     print(f"переспросов {len(asked)} (например {asked[:2]}), «да» {yes}; "
           f"верно/неверно/без пары до {before}, после {after}")
