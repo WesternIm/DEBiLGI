@@ -12,7 +12,14 @@ import pytest
 
 from debilgi.language.communication import reader_goal
 from debilgi.language.generative_planner import _plan_own_taste
-from debilgi.language.preferences import Taste, liking_verbs, own_choices
+from debilgi.language.preferences import (
+    Interest,
+    Taste,
+    interests,
+    liking_verbs,
+    own_choices,
+    pull,
+)
 from debilgi.language.structured_utterance import analyze_structured_utterance
 
 _FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "RULES", "ROLES", "KNOWLEDGE", "FRAGMENTS")
@@ -90,3 +97,27 @@ def test_off_nothing(monkeypatch):
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     monkeypatch.delenv("DEBILGI_THOUGHT_PREFERENCES", raising=False)
     assert _plan_own_taste(*_context("ты любишь собак?", _TASTES)) == ()
+
+
+def test_interest_follows_what_talk_of_a_thing_still_teaches():
+    def at(minute):
+        return f"2026-12-01T10:{minute:02d}:00+00:00"
+
+    visits = [(at(m), {"собака"} if m % 2 == 0 else {"кошка"}, at(m + 1)) for m in range(0, 20)]
+    # after each turn on dogs people said something new about dogs; on cats, nothing new
+    learned = [(at(m)[:-9] + ":30+00:00", frozenset({"собака"})) for m in range(0, 20, 2)]
+    found = interests(visits, learned)
+    assert found["собака"].known and found["собака"].lift > 1
+    assert found["кошка"].lift < 1
+    # only its last turns count: a thing that taught once and no longer does fades
+    stale = [(at(m), {"рыба"}, at(m + 1)) for m in range(0, 10)]
+    once = [(at(m)[:-9] + ":30+00:00", frozenset({"рыба"})) for m in range(0, 4)]
+    assert interests([*visits, *stale], [*learned, *once])["рыба"].taught == 0
+
+
+def test_the_pull_of_a_thing_is_liking_and_interest_together():
+    tastes = {"собака": Taste(4, 1.5, 4), "кошка": Taste(0, 1.5, 4)}
+    assert pull("собака", tastes, {}) > 0 > pull("кошка", tastes, {})
+    assert pull("рыба", tastes, {}) == 0.0
+    taught = {"собака": Interest(5, 0, 0.5)}
+    assert pull("собака", tastes, taught) < pull("собака", tastes, {})

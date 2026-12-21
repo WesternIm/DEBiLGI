@@ -913,6 +913,44 @@ class MeaningIntentRepository:
             choice,
         )
 
+    async def _own_pull(self, event):
+        """(``DEBILGI_THOUGHT_PREFERENCES``) How much the agent is drawn to a thing on this
+        server: its liking from its own choices and its interest from what its turns on the
+        thing taught it (``preferences.pull``). Returns a function of the thing."""
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.preferences import interests, own_choices, pull
+
+        rows = await self._database.fetchall(
+            "SELECT channel_id,plan_key,plan_json,selection_json,sent_at "
+            "FROM language_meaning_intentions WHERE guild_id=? AND response_message_id IS NOT "
+            "NULL AND sent_at<? ORDER BY sent_at DESC LIMIT 1024",
+            (event.guild_id, event.utc_timestamp.isoformat()))
+        rows = sorted(rows, key=lambda row: row["sent_at"])
+        choices, visits, after = [], [], {}
+        for row in reversed(rows):
+            try:
+                ways = json.loads(row["selection_json"] or "{}").get("alternatives") or []
+            except (TypeError, ValueError):
+                ways = []
+            choices.append((row["plan_key"], ways))
+            visits.append((row["sent_at"], _plan_terms(row["plan_json"]),
+                           after.get(row["channel_id"])))
+            after[row["channel_id"]] = row["sent_at"]
+        learned = []
+        if visits:
+            for row in await self._database.fetchall(
+                    "SELECT thought_json,source_time FROM meaning_claims WHERE guild_id=? "
+                    "AND source_time>=? AND source_time<? ORDER BY source_time LIMIT 4096",
+                    (event.guild_id, rows[0]["sent_at"], event.utc_timestamp.isoformat())):
+                try:
+                    thought = thought_from_data(json.loads(row["thought_json"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                learned.append((row["source_time"], frozenset(
+                    d.argument.head.lemma for d in thought.dependencies)))
+        tastes, found = own_choices(choices), interests(visits, learned)
+        return lambda thing: pull(thing, tastes, found)
+
     async def _personal_choice(self, event, proposals, alternatives, state, review, score_first,
                                ledger=None, standing=None):
         """Proportional contributions rank meanings already admitted by evidence."""
@@ -938,6 +976,9 @@ class MeaningIntentRepository:
         affect = {**review.get("affect", {}), **state}
         irritation = affect.get("irritation", 0.0)
         drives = choice_drives(traits, affect, review.get("relation", {}), standing)
+        from debilgi.config import thought_preferences_enabled
+
+        drawn = await self._own_pull(event) if thought_preferences_enabled() else None
         features = []
         for i, proposal in enumerate(proposals):
             plan, option = proposal.plan, alternatives[i]
@@ -976,6 +1017,9 @@ class MeaningIntentRepository:
                                    or dict(plan.hypothesis).get("kind") == "fantasy"),
                 "coalition": plan.claim.confidence,
                 **({"defense": int(act == "retort")} if irritation else {}),
+                # (preferences) what it likes and what talk of it still teaches draw it
+                **({"pull": sum(drawn(t) for t in claim_terms(plan.claim))}
+                   if drawn is not None else {}),
             })
         contributions = [{
             "experience": (f["experience"] - f.get("unclosed", 0.0)) * 3.5,
@@ -986,6 +1030,8 @@ class MeaningIntentRepository:
             "grounding": f["specificity"] / (1 + f["specificity"]) * .1,
             "taste": sum(f[drive] * strength for drive, strength in drives.items()),
             "coalition": f["coalition"] * .25,
+            # (preferences) its own pull, as strong as it is curious
+            **({"interest": f["pull"] * traits["curiosity"]} if "pull" in f else {}),
         } for f in features]
         totals = [sum(c.values()) for c in contributions]
         selected = max(range(len(proposals)), key=lambda i: totals[i])
