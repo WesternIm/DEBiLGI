@@ -13,21 +13,23 @@ and the agent asks rather than guesses. The alphabet is one of the patterns, not
 
 Which way of reading (a dictionary of forms) a language is read with is also found, not given:
 the one that knows most of its words. A language no dictionary knows is heard, not read into
-roles. No neural model: counts, cosines and a merge floor. Offline for now (the bilingual bench).
+roles. No neural model: counts, cosines and a stop rule. Offline for now (the bilingual bench).
 """
 
 from __future__ import annotations
 
+import heapq
 import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 
 _WORD = re.compile(r"[^\W\d_]+", re.U)
-# conversations whose profiles are at least this alike are one language (two conversations of
-# one language share function words and letter patterns well above it; of two languages, only
-# names and chance)
-_MERGE_LEAST = 0.2
+# two groups are one language when talks across them are at least this share as alike as talks
+# within the looser one (checked at 0.4 and 0.5: the same languages either way)
+_ACROSS_LEAST = 0.4
+# talks less alike than this share nothing at all
+_NOTHING_ALIKE = 0.01
 # a line or word is said to be in a language only when that guess holds this much of all
 _SURE = 0.6
 
@@ -151,30 +153,59 @@ class Languages:
 def learn_languages(conversations, readers=None) -> Languages:
     """Nameless languages from what was heard, one conversation (a list of lines) at a time:
     conversations alike enough in words and letters are gathered (average linkage, the most
-    alike first, down to ``_MERGE_LEAST``); weights are what is particular to few
-    conversations. ``readers``: name → a function telling whether that dictionary of forms
-    knows a word; a language is read by the one that knows at least half of its words."""
+    alike first, while talks across are about as alike as within, see ``_ACROSS_LEAST``);
+    weights are what is particular to few conversations. ``readers``: name → a function
+    telling whether that dictionary of forms knows a word; a language is read by the one
+    that knows at least half of its words."""
     features = [_features(c) for c in conversations]
     count = len(features)
     spread = Counter(k for f in features for k in f)
     weighted = [{k: c * math.log((1 + count) / spread[k]) for k, c in f.items()}
                 for f in features]
     groups = {i: [i] for i in range(count)}
-    profiles = {i: Counter(weighted[i]) for i in range(count)}
-    while len(groups) > 1:
-        keys = sorted(groups)
-        best = None
-        for x, a in enumerate(keys):
-            unit_a = _unit(profiles[a])
-            for c in keys[x + 1:]:
-                alike = _cosine(unit_a, _unit(profiles[c]))
-                if best is None or alike > best[0]:
-                    best = (alike, a, c)
-        if best[0] < _MERGE_LEAST:
+    units = [_unit(w) for w in weighted]
+    # average linkage: how alike two groups are is the mean of how alike their conversations
+    # are, carried along on each merge (Lance–Williams), so a big group does not swallow
+    # everything through its blurred centre. The most alike pair first; ties go to the
+    # earliest pair. Two groups are one language when talks across them are at least
+    # ``_ACROSS_LEAST`` as alike as talks within the looser of them (a lone talk: as alike as
+    # its nearest talk), so the stop needs no number fitted to how much was heard.
+    alike = {(a, c): _cosine(units[a], units[c]) for a in range(count) for c in range(a + 1, count)}
+    nearest = [0.0] * count
+    for (a, c), value in alike.items():
+        nearest[a] = max(nearest[a], value)
+        nearest[c] = max(nearest[c], value)
+    within = dict.fromkeys(range(count), 0.0)
+
+    def cohesion(group: int) -> float:
+        size = len(groups[group])
+        return nearest[group] if size == 1 else within[group] / (size * (size - 1) / 2)
+
+    version = dict.fromkeys(range(count), 0)
+    queue = [(-value, a, c, 0, 0) for (a, c), value in alike.items()]
+    heapq.heapify(queue)
+    while queue:
+        value, a, c, seen_a, seen_c = heapq.heappop(queue)
+        if a not in groups or c not in groups or version[a] != seen_a or version[c] != seen_c:
+            continue
+        value = -value
+        if value < _NOTHING_ALIKE:
             break
-        _, a, c = best
+        if value < _ACROSS_LEAST * min(cohesion(a), cohesion(c)):
+            continue
+        size_a, size_c = len(groups[a]), len(groups[c])
+        within[a] += within.pop(c) + size_a * size_c * value
         groups[a] += groups.pop(c)
-        profiles[a] += profiles.pop(c)
+        version[a] += 1
+        for other in groups:
+            if other == a:
+                continue
+            with_a = alike.pop((min(a, other), max(a, other)))
+            with_c = alike.pop((min(c, other), max(c, other)))
+            x, y = min(a, other), max(a, other)
+            alike[x, y] = (size_a * with_a + size_c * with_c) / (size_a + size_c)
+            heapq.heappush(queue, (-alike[x, y], x, y, version[x], version[y]))
+        alike.pop((a, c), None)
     languages = []
     for index, members in enumerate(sorted(groups.values(), key=lambda m: (-len(m), m[0])), 1):
         lang = Language(f"LANG_{index}", sorted(members))
