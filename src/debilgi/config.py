@@ -239,6 +239,16 @@ def thought_night_enabled() -> bool:
         "DEBILGI_THOUGHT_NIGHT", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_guesses_enabled() -> bool:
+    """``DEBILGI_THOUGHT_GUESSES=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the agent's trust in
+    its own guessed wordings counts only what shows: a guess was understood when the person
+    answered, took, refused, corrected or asked on about it; not understood on «чё?». A turn
+    that went on to something else shows neither and no longer counts as understood.
+    Off: as before."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_GUESSES", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_order_enabled() -> bool:
     """``DEBILGI_THOUGHT_ORDER=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a statement worded with
     its subject behind the verb («Пьёт Маша кофе.») never beats the same plan in the neutral
