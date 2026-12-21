@@ -2519,8 +2519,9 @@ class DialogueStructureLearning:
                                             wrong + (found == "put_right"))
             from debilgi.config import thought_grounds_enabled
 
-            if thought_grounds_enabled():
-                # (grounds) the same count by the way the agent came to the thought
+            if thought_grounds_enabled() and said.clause_kind == "statement":
+                # (grounds) the same count by the way the agent came to the thought; only its
+                # statements: a yes to its question holds no claim of its
                 from debilgi.language.fillers import reasoning_kind
 
                 key = ("kind", reasoning_kind(said))
