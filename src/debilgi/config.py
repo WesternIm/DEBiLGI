@@ -215,6 +215,17 @@ def thought_ear_enabled() -> bool:
         "DEBILGI_THOUGHT_EAR", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_unsaid_enabled() -> bool:
+    """``DEBILGI_THOUGHT_UNSAID=1``: a turn the agent stayed silent on keeps, in its night hole,
+    what was left unsaid: why it was silent (no thought, no form people use for it, no wording
+    that read back right), the shape of what it heard (the doing, the kind of clause and the
+    roles, without the names) and the shape of what it meant to say, if it meant anything. The
+    holes can then be read grouped by that shape, so the night can look for how people say it.
+    Off: a hole keeps only what it kept before."""
+    return os.environ.get("DEBILGI_THOUGHT_UNSAID", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the
