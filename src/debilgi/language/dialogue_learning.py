@@ -2458,6 +2458,37 @@ class DialogueStructureLearning:
                     operations.setdefault("greeting", (token.lemma, source["source_id"]))
         return operations
 
+    async def line_openers(self, event) -> dict:
+        """How the people of this server open their lines before this event (the latest 3000 of
+        them, read once a day): the kind of each line (a question, an answer to another person's
+        question just before it in the channel, a statement) and the talk word it opens with
+        (``fillers.learn_openers``)."""
+        from debilgi.language.fillers import learn_openers
+
+        key = (event.guild_id, event.utc_timestamp.date())
+        cache = self.__dict__.setdefault("_openers_cache", {})
+        if key in cache:
+            return cache[key]
+        rows = await self._database.fetchall(
+            "SELECT d.channel_id,d.actor_id,d.content FROM language_discourse_turns d "
+            "JOIN events e ON e.event_id=d.source_id WHERE d.guild_id=? AND d.observed_at<? "
+            "AND COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0)=0 "
+            "ORDER BY d.observed_at DESC LIMIT 3000",
+            (event.guild_id, event.utc_timestamp.isoformat()))
+        last: dict = {}
+        lines = []
+        for row in reversed(rows):
+            text = (row["content"] or "").strip()
+            before = last.get(row["channel_id"])
+            kind = ("question" if text.endswith("?") else
+                    "answer" if before and before[0] != row["actor_id"] and before[1].endswith("?")
+                    else "statement")
+            lines.append((text, kind))
+            last[row["channel_id"]] = (row["actor_id"], text)
+        cache.clear()
+        cache[key] = learn_openers(lines)
+        return cache[key]
+
     async def own_tastes(self, event: Event) -> tuple[dict, frozenset]:
         """(``DEBILGI_THOUGHT_PREFERENCES``) What the agent took over what else it could have
         taken in its delivered choices on this server (thing → Taste), and the verbs people here

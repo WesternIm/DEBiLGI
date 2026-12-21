@@ -1303,6 +1303,28 @@ class SafeMentionReplyService:
         for step in held:
             await self._trace_step(**step)
 
+    async def _with_opener(self, event, prompt: str, decision):
+        """(``DEBILGI_THOUGHT_FILLERS``) a composed answer opened with the talk word the people of
+        the server open such lines with, as often as they do (``language/fillers.py``)."""
+        from debilgi.config import thought_fillers_enabled
+
+        winner = decision.winner
+        if (not thought_fillers_enabled() or winner is None
+                or winner.source != "semantic_reasoning"
+                or self._semantic_assimilation is None):
+            return decision
+        from debilgi.language.fillers import opener, with_opener
+
+        learned = await self._semantic_assimilation.dialogue_learning.line_openers(event)
+        kind = ("question" if winner.text.rstrip().endswith("?") else
+                "answer" if (prompt or "").rstrip().endswith("?") else "statement")
+        text = with_opener(winner.text, kind, learned, event.event_id)
+        if text == winner.text:
+            return decision
+        return replace(decision, winner=replace(
+            winner, text=text,
+            metadata={**winner.metadata, "line_opener": opener(text)[0], "line_kind": kind}))
+
     async def _own_pull_of_text(self, event: Event):
         """(``DEBILGI_THOUGHT_PREFERENCES``) How much a take draws the agent by the things it
         names: its liking and interest for each, as strong as it is curious. Two takes about
@@ -2437,6 +2459,7 @@ class SafeMentionReplyService:
                    irritation is not None and irritation.value > irritation.sensitivity)
                else {}),
         )
+        decision = await self._with_opener(event, context.prompt, decision)
         if decision.winner is not None and selection is not None:
             key = decision.winner.metadata.get("intention_plan_key")
             final_proposal = next((p for p in proposals if p.plan.key == key), None)
