@@ -186,6 +186,16 @@ def thought_satiation_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_reading_enabled() -> bool:
+    """``DEBILGI_THOUGHT_READING=1``: reading by form and place where the dictionary has no
+    answer. An unknown word takes the reading its sentence needs (the subject a verb agrees
+    with); a comparative form that stands by a verb with nothing to compare says how the doing
+    goes («больше не думает»); a bare instrumental with a verb that takes no object says as
+    what («работает пилотом»), not what is done. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_READING", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_revision_enabled() -> bool:
     """``DEBILGI_THOUGHT_REVISION=1``: what was said later stands. Where people of this server
     keep one thing (``places_held_one``: where one lives), a new thing told there takes the old

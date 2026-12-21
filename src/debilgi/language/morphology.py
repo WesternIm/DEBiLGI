@@ -670,6 +670,10 @@ class RussianMorphology:
                     break
             if not likely_finite_predicate and not expected and next_has_noun:
                 score += 0.34 if candidate.case == "nominative" else -0.06
+        from debilgi.config import thought_reading_enabled
+
+        if thought_reading_enabled():
+            score += _by_form_and_place(index, candidate, alternatives)
         return score
 
     def near_known_words(self, word: str) -> tuple[str, ...]:
@@ -1390,3 +1394,40 @@ def deictic_person(person: str | None, number: str | None) -> str | None:
     """Лемма личного местоимения клетки (лицо, число) — для подлежащего по лицу глагола."""
     cell = DEIXIS_CELLS.get((person, number))  # type: ignore[arg-type]
     return cell[0] if cell else None
+
+
+def _finite_verb(options) -> MorphologicalReading | None:
+    return next((r for r in options if r.part_of_speech == "verb"
+                 and "INFN" not in r.grammemes and r.number), None)
+
+
+def _by_form_and_place(index, candidate, alternatives) -> float:
+    """(``DEBILGI_THOUGHT_READING``) What form and place say where the dictionary has no answer.
+
+    A word the dictionary does not know, standing before a verb that nothing else before it
+    can agree with, is that verb's subject: of its guessed readings the one that agrees with
+    the verb (nominative, the verb's number) is taken («зурбы светятся», not «of a зурба»).
+    A word that may be an adverb or an adjective, right before a verb (past «не»), says how
+    the doing goes rather than describing a thing («больше не думает»), unless a noun follows for it to
+    describe. Grammar alone: no word is named."""
+    options = alternatives[index]
+    after = [i for i in range(index + 1, len(alternatives)) if alternatives[i]
+             and not any(r.lemma == "не" for r in alternatives[i])]
+    if (candidate.part_of_speech == "adverb" and after
+            and any(r.part_of_speech == "adjective" for r in options)):
+        # an adjective describes a thing, never a doing: by a verb the adverb reading stands
+        nxt = alternatives[after[0]]
+        if _finite_verb(nxt) is not None and not any(r.part_of_speech == "noun" for r in nxt):
+            return 0.75
+    if options and not any(r.is_known for r in options) and candidate.part_of_speech == "noun":
+        verb_at = next((i for i in after if _finite_verb(alternatives[i]) is not None
+                        and any(r.is_known for r in alternatives[i])), None)
+        if verb_at is None:
+            return 0.0
+        verb = _finite_verb(alternatives[verb_at])
+        rival = any(r.part_of_speech in {"noun", "pronoun"} and r.case == "nominative"
+                    and r.is_known for i in range(verb_at) if i != index
+                    for r in alternatives[i])
+        if not rival and candidate.case == "nominative" and candidate.number == verb.number:
+            return 0.5
+    return 0.0
