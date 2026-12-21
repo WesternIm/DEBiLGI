@@ -1107,7 +1107,7 @@ class ResponseComposer:
             normalized_response(t) for t in request.recent_texts
         )
         accepted, seen, guesses = [], set(), []
-        for parts in combinations:
+        for parts, pick in _with_topics(combinations, self.structure.text):
             core = next(f for f in parts if f.component == "core")
             suffix = next((f for f in parts if f.component == "suffix"), None)
             if (
@@ -1131,7 +1131,7 @@ class ResponseComposer:
                 continue
             if suffix and suffix.clause_kind != core.clause_kind:
                 continue
-            surface = self.reaction_surface(plan, parts, self.structure.text)
+            surface = self.reaction_surface(plan, parts, self.structure.text, pick=pick)
             if surface is None:
                 continue
             from debilgi.language.dialogue_learning import reverse_reaction_check
@@ -1204,6 +1204,8 @@ class ResponseComposer:
                 "reverse_check": reverse_check,
                 "response_mixture": core.mixture or plan.mixture,
                 "known_slots": core.known_slots or plan.known_slots,
+                # (topics) the take is about one of several things said
+                **({"topic_pick": True} if pick is not None else {}),
                 "hypothesis": core.hypothesis or plan.hypothesis,
                 "hypothetical_assertions": 0,
                 "choice_context": plan.review,
@@ -1237,8 +1239,12 @@ class ResponseComposer:
         return tuple(accepted)
 
     @staticmethod
-    def reaction_surface(plan: MessagePlan, parts: tuple, prompt: str) -> ProductiveSurface | None:
-        """Bind lexical/grammatical slots to a ClauseThought, then use morphology."""
+    def reaction_surface(plan: MessagePlan, parts: tuple, prompt: str,
+                         pick: int | None = None) -> ProductiveSurface | None:
+        """Bind lexical/grammatical slots to a ClauseThought, then use morphology.
+
+        A slot the prompt fills with more than one word («кошка и собака») binds none, unless
+        ``pick`` says which (``DEBILGI_THOUGHT_TOPICS``): then this is the take about that one."""
         from debilgi.language.dialogue_learning import (
             _reaction_form,
             exchange_analysis,
@@ -1285,6 +1291,8 @@ class ResponseComposer:
                     features = projected_slot_features(structure, slot, token)
                 if slot["binding"] == "prompt" or slot.get("agreement_role"):
                     options = reaction_slot_tokens(structure, slot)
+                    if len(options) > 1 and pick is not None and pick < len(options):
+                        options = [options[pick]]
                     if len(options) != 1:
                         return None
                     token = options[0]
@@ -1421,6 +1429,30 @@ class ResponseComposer:
             or plan.status == "express_limit"
         )
         return (not recovery, bound, role_fit, evidence, confidence, plan.key)
+
+
+def _with_topics(combinations, prompt: str):
+    """Each combination of observed parts, and (``DEBILGI_THOUGHT_TOPICS``) where one of its
+    slots could take any of several words of the prompt, one take for each of them, so that the
+    agent has a way of answering about each thing said («кошка и собака»: a question about the
+    cat and one about the dog) and chooses among them as among any ways."""
+    from debilgi.config import thought_topics_enabled
+
+    topics = thought_topics_enabled()
+    structure = None
+    for parts in combinations:
+        yield parts, None
+        if not topics:
+            continue
+        from debilgi.language.dialogue_learning import exchange_analysis, reaction_slot_tokens
+
+        if structure is None:
+            structure = exchange_analysis(prompt)[0]
+        # only a slot that names the thing can say which thing the take is about
+        widest = max((len(reaction_slot_tokens(structure, slot)) for part in parts
+                      for slot in part.slots if slot["binding"] == "prompt"), default=0)
+        if widest > 1:
+            yield from ((parts, index) for index in range(widest))
 
 
 def _exchange_part_combinations(

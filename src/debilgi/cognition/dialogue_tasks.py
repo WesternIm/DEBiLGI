@@ -934,6 +934,11 @@ def evaluate_task_progress(
         reasons.append("active_focus_preserved")
     if predicate_fit:
         reasons.append("task_predicate_preserved")
+    if metadata.get("topic_pick") and metadata.get("reader_checked") and predicate_fit + overlap:
+        # (``DEBILGI_THOUGHT_TOPICS``) «я люблю чай и кофе» met with «почему чай?»: one of the
+        # things said, taken up; naming only one of them is the point, not a lack
+        score = max(score, 0.55)
+        reasons.append("one_of_the_things_said_taken_up")
     return TaskProgress(_clamp(score), tuple(reasons or ("task_not_advanced",)))
 
 

@@ -195,6 +195,14 @@ def thought_preferences_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_topics_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TOPICS=1``: where a learned reaction has a place the prompt could fill
+    with any of several things it named («кошка и собака»), the agent has one take about each
+    of them, instead of none, and chooses among them as among any ways. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_TOPICS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_habits_enabled() -> bool:
     """``DEBILGI_THOUGHT_HABITS=1``: what a person told of themselves on several days at the same
     time of day is their habit there, an expectation; another doing told then, with the habit
