@@ -12,7 +12,7 @@ from debilgi.language.generative_planner import _tells, knowledge_limit_plan
 from debilgi.language.semantic_graph import embedded_question
 from debilgi.language.structured_utterance import analyze_structured_utterance
 
-_FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "RULES", "ROLES", "KNOWLEDGE")
+_FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "RULES", "ROLES", "KNOWLEDGE", "FRAGMENTS")
 
 
 @pytest.fixture
@@ -66,3 +66,29 @@ def test_a_told_line_gets_no_limit_about_itself(flags):
 
 def test_off_a_told_line_may_get_one(base):
     assert _limit("Я живу в Омске") is not None
+
+
+def _recall(line, *told):
+    from debilgi.language.generative_planner import _plan_recall
+    from debilgi.language.semantic_graph import extract_meanings
+
+    records = tuple(r for i, text in enumerate(told) for r in extract_meanings(text, f"e{i}"))
+    structure = analyze_structured_utterance(line)
+    context = SimpleNamespace(written_prompt=line, prompt=line, meaning_records=records,
+                              structure=structure, single_places=frozenset(
+                                  {("жить", "location", "present")}))
+    return _plan_recall(context, reader_goal(structure))
+
+
+def test_a_person_putting_their_word_right_is_taken_at_it(flags):
+    flags.setenv("DEBILGI_THOUGHT_DISPUTE", "1")
+    assert _recall("Нет, я живу в Томске", "Я живу в Омске") == ()
+    # a word that goes the other way unannounced is still held up against the old one
+    (plan,) = _recall("Я живу в Томске", "Я живу в Омске")
+    assert plan.operation == "recall_own_word"
+
+
+def test_off_the_old_word_is_held_up_even_when_put_right(base):
+    base.setenv("DEBILGI_THOUGHT_DISPUTE", "1")
+    (plan,) = _recall("Нет, я живу в Томске", "Я живу в Омске")
+    assert plan.operation == "recall_own_word"
