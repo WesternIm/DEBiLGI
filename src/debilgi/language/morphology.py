@@ -1408,8 +1408,8 @@ def _by_form_and_place(index, candidate, alternatives) -> float:
     can agree with, is that verb's subject: of its guessed readings the one that agrees with
     the verb (nominative, the verb's number) is taken («зурбы светятся», not «of a зурба»).
     A word that may be an adverb or an adjective, right before a verb (past «не»), says how
-    the doing goes rather than describing a thing («больше не думает»), unless a noun follows for it to
-    describe. Grammar alone: no word is named."""
+    the doing goes rather than describing a thing («больше не думает»), unless a noun follows
+    for it to describe. Grammar alone: no word is named."""
     options = alternatives[index]
     after = [i for i in range(index + 1, len(alternatives)) if alternatives[i]
              and not any(r.lemma == "не" for r in alternatives[i])]
