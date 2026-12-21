@@ -5,9 +5,11 @@ a statement), with a comma after or without, with a capital or without.
 
 Nothing names a word: a word is such a marker when the reader finds it at the start of a line
 as a mark of the talk rather than of what is said, and more of the line follows it. Words that
-change the claim (a negation, «только», «наверное»), greetings and feeling words are not taken
-(see :func:`for_the_talk`). How often the agent opens its own composed lines with one is how
-often people open lines of the same kind with one, and which one is in proportion to their use.
+change the claim (a negation, «только», «наверное») and greetings are not taken (see
+:func:`for_the_talk`). Feeling words («ого», «блин») are learned apart, by what the reader says
+they feel, and the agent says one only when it feels that itself (:func:`with_feeling`). How
+often the agent opens its own composed lines with a talk word is how often people open lines of
+the same kind with one, and which one is in proportion to their use.
 """
 
 from __future__ import annotations
@@ -44,6 +46,10 @@ class Openers:
     lines: int = 0
     words: Counter = field(default_factory=Counter)
     people: dict = field(default_factory=dict)
+    # feeling words (interjections) people open lines with, by what the reader says they feel:
+    # function → word → lines, and word → people
+    feelings: dict = field(default_factory=dict)
+    feeling_people: dict = field(default_factory=dict)
     commas: Counter = field(default_factory=Counter)
     capitals: Counter = field(default_factory=Counter)
 
@@ -62,6 +68,23 @@ def opener(line: str) -> tuple[str, bool, bool] | None:
     return first.casefold(), after == ",", head[:1].isupper()
 
 
+def feeling_opener(line: str) -> tuple[str, str, bool, bool] | None:
+    """(the feeling word, what the reader says it feels, a comma after it, a capital) of a line
+    opened by an interjection that leaves the claim as it is, or ``None``."""
+    words = [w for w in tokenize(line) if w[:1].isalnum()]
+    if len(words) < 2:
+        return None
+    first = words[0]
+    cue = next((c for c in analyze_pragmatics(line).cues
+                if c.surface.casefold() == first.casefold() and c.category == "interjection"
+                and c.function not in _ON_THE_CLAIM), None)
+    if cue is None:
+        return None
+    head = line.lstrip()
+    after = head[len(first):len(first) + 1] if head.casefold().startswith(first.casefold()) else ""
+    return first.casefold(), cue.function, after == ",", head[:1].isupper()
+
+
 def learn_openers(lines) -> dict[str, Openers]:
     """``lines``: (text, kind) or (text, kind, person) of people's lines; kind is "answer",
     "question" or "statement". Returns kind → :class:`Openers`."""
@@ -69,6 +92,15 @@ def learn_openers(lines) -> dict[str, Openers]:
     for text, kind, *who in lines:
         seen = learned.setdefault(kind, Openers())
         seen.lines += 1
+        felt = feeling_opener(text)
+        if felt is not None:
+            word, function, comma, capital = felt
+            seen.feelings.setdefault(function, Counter())[word] += 1
+            seen.commas[word] += comma
+            seen.capitals[word] += capital
+            if who:
+                seen.feeling_people.setdefault(word, set()).add(who[0])
+            continue
         found = opener(text)
         if found is None:
             continue
@@ -122,3 +154,41 @@ def _named(word: str) -> bool:
 
     readings = DEFAULT_MORPHOLOGY.parse_word(word.strip(",.!?"))
     return bool(readings) and any({"Name", "Surn", "Geox"} & set(r.grammemes) for r in readings)
+
+
+def with_feeling(text: str, feeling: str, bits: float, learned: dict[str, Openers],
+                 key: str) -> str:
+    """``text`` opened with a word people open lines with when they feel ``feeling`` (a word the
+    reader says they use for it, «ого» for surprise), only when the agent itself feels it: as
+    likely as the thing was unexpected (``1 - 2^-bits``: a sure expectation broken almost
+    always, a weak one seldom), the word in proportion to people's use, taken up once two people
+    use it. No such word among people, or a line opened already: as it is."""
+    if bits <= 0 or opener(text) is not None or feeling_opener(text) is not None:
+        return text
+    counts: Counter = Counter()
+    commas: Counter = Counter()
+    capitals: Counter = Counter()
+    people: dict = {}
+    for seen in learned.values():
+        for function, words in seen.feelings.items():
+            if feeling in function.split("_"):
+                counts.update(words)
+                for word in words:
+                    commas[word] += seen.commas[word]
+                    capitals[word] += seen.capitals[word]
+                    people.setdefault(word, set()).update(seen.feeling_people.get(word, ()))
+    counts = Counter({w: n for w, n in counts.items() if len(people.get(w, ())) != 1})
+    if not counts or _point(key, "feel") >= 1 - 2 ** -bits:
+        return text
+    total = sum(counts.values())
+    point, running = _point(key, "feeling") * total, 0
+    word = next(w for w, count in sorted(counts.items(), key=lambda i: (-i[1], i[0]))
+                if (running := running + count) > point)
+    comma = commas[word] * 2 > counts[word]
+    capital = capitals[word] * 2 > counts[word]
+    rest = text.lstrip()
+    first = rest.split(" ", 1)[0]
+    if first[:1].isupper() and not _named(first):
+        rest = rest[:1].lower() + rest[1:]
+    marker = word[:1].upper() + word[1:] if capital else word
+    return f"{marker}{',' if comma else ''} {rest}"
