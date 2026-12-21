@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from functools import lru_cache
 
 from debilgi.language.abbreviations import (
     abbreviation_mentions,
@@ -15,14 +17,14 @@ from debilgi.language.abbreviations import (
     normalize_abbreviation,
 )
 from debilgi.language.addressing import DEFAULT_ADDRESSING
-from debilgi.language.character_markov import normalize_word
 from debilgi.language.entities import EntityAnalysis, EntityMention
 from debilgi.language.function_words import service_word_reason
 from debilgi.language.grammar import role
 from debilgi.language.lexicon import WordAnalysis
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, MorphologicalReading
 from debilgi.language.pragmatics import analyze_pragmatics
-from debilgi.language.tokenizer import normalize_chat_token
+from debilgi.language.syntax_backend import enrich_structure
+from debilgi.language.tokenizer import normalize_chat_token, normalize_word
 from debilgi.language.valency import predicate_valency
 
 _CLAUSE_END = frozenset(".!?;…")
@@ -76,9 +78,57 @@ _INTERROGATIVE_COMPLEMENT_PREDICATES = frozenset(
         "помнить",
         "сказать",
         "спросить",
+        "спрашивать",
+        "рассказать",
         "узнать",
     }
 )
+
+
+PARSER_VERSION = "meaning-ir/1"
+_TIME_UNITS = frozenset({"секунда", "минута", "час", "день", "сутки", "неделя", "месяц", "год"})
+_RELATIVE_DAYS = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
+
+
+@dataclass(frozen=True, slots=True)
+class ParticipantRef:
+    # Unknown references are local to the source turn, never a guessed person.
+    ref: str
+    kind: str = "person"
+    resolved: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticTime:
+    tense: str | None = None
+    anchor: str | None = None
+    start: str | None = None
+    end: str | None = None
+    deictic: str | None = None
+    duration_indices: tuple[int, ...] = ()
+    duration_quantity: str | None = None
+    duration_unit: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticScope:
+    operator: str
+    token_index: int
+    target_indices: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class UnresolvedSlot:
+    clause_index: int
+    role: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Correction:
+    clause_index: int
+    target: str = "previous_fact"
+    target_event_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +159,7 @@ class TokenInterpretation:
     morphology_known: bool | None = None
     morphology_source: str | None = None
     confidence: float = 0.0
+    participant: ParticipantRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +226,13 @@ class ClauseFrame:
     implicit_predicate: str | None
     elliptical: bool
     confidence: float
+    duration_indices: tuple[int, ...] = ()
+    experiencer_indices: tuple[int, ...] = ()
+    semantic_time: SemanticTime = SemanticTime()
+    scopes: tuple[SemanticScope, ...] = ()
+    subject_ref: ParticipantRef | None = None
+    construction: str = "clause"
+    unsupported: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +245,15 @@ class StructuredUtterance:
     niche_signals: tuple[str, ...]
     ambiguities: tuple[str, ...]
     confidence: float
+    parser_version: str = PARSER_VERSION
+    source_event_id: str | None = None
+    participants: tuple[tuple[str, ParticipantRef], ...] = ()
+    unresolved_slots: tuple[UnresolvedSlot, ...] = ()
+    corrections: tuple[Correction, ...] = ()
+
+    @property
+    def supported(self) -> bool:
+        return bool(self.clauses) and not any(c.unsupported for c in self.clauses)
 
 
 def analyze_structured_utterance(
@@ -196,13 +263,126 @@ def analyze_structured_utterance(
 ) -> StructuredUtterance:
     """Build token cards and clause roles without affecting response selection."""
 
+    from debilgi.config import thought_inference_enabled
+
+    names = thought_inference_enabled()
+    if not lexical_analyses and entity_analysis is None:
+        return _cached_structure(text, names)
+    return _analyze_structure(text, lexical_analyses, entity_analysis, names=names)
+
+
+@lru_cache(maxsize=2048)
+def _cached_structure(text: str, names: bool = False) -> StructuredUtterance:
+    return _analyze_structure(text, names=names)
+
+
+_NAME_GRAMMEMES = frozenset({"Name", "Surn", "Patr", "Geox"})
+
+
+def _written_names(text: str, tokens) -> tuple[frozenset[int], frozenset[int]]:
+    """Words written with a capital (``names``, ``DEBILGI_THOUGHT_INFERENCE``): inside a sentence
+    and at its opening, where a capital says less. «сестра Кати» is the name, not the verb
+    «катить»."""
+    inside, opening_words, cursor, opening = set(), set(), 0, True
+    for index, token in enumerate(tokens):
+        at = text.lower().find(token.lower(), cursor) if token else -1
+        if at < 0:
+            return frozenset(), frozenset()
+        cursor = at + len(token)
+        if token[:1].isalnum():
+            if text[at:at + 1].isupper():
+                (opening_words if opening else inside).add(index)
+            opening = False
+        elif token[:1] in ".!?…":
+            opening = True
+    return frozenset(inside), frozenset(opening_words)
+
+
+def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = False):
+    """The reading of a capitalized word as a name. Inside a sentence the capital is enough;
+    a word that opens one is a name only where the other reading is no nominative of the
+    word itself («Света живёт…» is not the genitive of «свет»; «Вера важна» stays «вера»). Of
+    the name's readings the one in the case the word was read in comes first, else the
+    nominative (the form a clause takes for a subject or a predicate noun); right after a noun
+    the genitive comes first («сестра Кати»); a name with a form for each case comes before one
+    that never changes («Ани» of «Аня», not the name «Ани»)."""
+    names = [a for a in alternatives if _NAME_GRAMMEMES & set(a.grammemes)]
+    if reading is not None and _NAME_GRAMMEMES & set(reading.grammemes) and (
+            "Fixd" not in reading.grammemes) and not (
+            # «дочь Вадима»: right after a noun a name that is also another name's genitive
+            # («Вадима», a woman's name, or Вадим's) is that one's, whose the noun is
+            after_noun and reading.features().get("case") != "genitive"
+            and any(a.features().get("case") == "genitive"
+                    and a.features().get("number") != "plural" for a in names)):
+        return reading
+    if not names:
+        return reading
+    case = reading.features().get("case") if reading is not None else None
+    if opening and case == "nominative":
+        return reading
+    names.sort(key=lambda a: (not after_noun or a.features().get("case") != "genitive",
+                              a.features().get("case") != case,
+                              a.features().get("case") != "nominative",
+                              # a name that keeps one form in every case says the least
+                              "Fixd" in a.grammemes))
+    if opening and names[0].features().get("case") != "nominative":
+        return reading
+    return names[0]
+
+
+def _analyze_structure(
+    text: str,
+    lexical_analyses: tuple[WordAnalysis, ...] = (),
+    entity_analysis: EntityAnalysis | None = None,
+    *,
+    names: bool = False,
+) -> StructuredUtterance:
     sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text)
+    written, opening = (_written_names(text, sentence.tokens) if names
+                        else (frozenset(), frozenset()))
     addressing = DEFAULT_ADDRESSING.analyze(text)
     pragmatic = analyze_pragmatics(text)
     entity_analysis = entity_analysis or EntityAnalysis((), (), ())
     lexical_by_form = _lexical_index(lexical_analyses)
+    readings = list(sentence.readings)
+    switched = set()
+    for index in sorted(written | opening):
+        before = readings[index - 1] if index else None
+        named = _name_reading(readings[index], sentence.alternatives[index],
+                              opening=index in opening,
+                              after_noun=before is not None and before.part_of_speech == "noun")
+        if named is not readings[index]:
+            readings[index] = named
+            switched.add(index)
+    verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
+    if names and len(verbs) > 1:
+        # (inference) «Где живёт сын матери Наташи?»: of two verbs, a word right after a noun
+        # that is also that noun's genitive is the possessor, and the clause keeps one verb
+        for index in verbs:
+            before = readings[index - 1] if index else None
+            genitive = next((a for a in sentence.alternatives[index]
+                             if a.part_of_speech == "noun"
+                             and a.features().get("case") == "genitive"), None)
+            if before is not None and before.part_of_speech == "noun" and genitive is not None:
+                readings[index] = genitive
+                switched.add(index)
+    if names and not any(r is not None and r.part_of_speech == "verb" for r in readings):
+        # (inference) with no verb nothing governs an accusative: «Дочь Кати — Ира» opens with
+        # the nominative «дочь»
+        for index, reading in enumerate(readings):
+            if (reading is not None and reading.part_of_speech == "noun"
+                    and reading.features().get("case") == "accusative"):
+                readings[index] = next(
+                    (a for a in sentence.alternatives[index] if a.lemma == reading.lemma
+                     and a.part_of_speech == "noun"
+                     and a.features().get("case") == "nominative"
+                     and a.features().get("number") == reading.features().get("number")),
+                    reading)
     address_indices = frozenset(
         index for span in addressing.addresses for index in range(span.token_start, span.token_end)
+        # an address without a comma rests on a verb after it («Петя брат, кати!»); a word that
+        # turned out to be a name takes that verb away
+        if not (switched and span.position.endswith("unpunctuated"))
     )
     entity_by_index = _entities_by_index(sentence.tokens, entity_analysis.mentions)
     pragmatic_by_index = _pragmatics_by_index(sentence.tokens, pragmatic.cues)
@@ -213,7 +393,7 @@ def analyze_structured_utterance(
     ambiguities: list[str] = []
     niche_signals: list[str] = []
     for index, (surface, reading, alternatives) in enumerate(
-        zip(sentence.tokens, sentence.readings, sentence.alternatives, strict=True)
+        zip(sentence.tokens, readings, sentence.alternatives, strict=True)
     ):
         entity = entity_by_index.get(index)
         corrected = reading.corrected_form if reading is not None and entity is None else None
@@ -268,7 +448,13 @@ def analyze_structured_utterance(
             else "unassigned_content"
         )
         selected_meaning = _selected_meaning(lexical)
-        candidates = lexical.dictionary_meanings if lexical is not None else ()
+        candidates = (
+            tuple(label for _, label in lexical.sense_options)
+            if lexical is not None and lexical.sense_options
+            else lexical.dictionary_meanings
+            if lexical is not None
+            else ()
+        )
         unknown_kind = lexical.unknown_kind.value if lexical and lexical.unknown_kind else None
         confidence = _token_confidence(reading, lexical, entity)
         token_cards.append(
@@ -318,6 +504,8 @@ def analyze_structured_utterance(
             niche_signals.append(f"contextual_lexicon:{lexical.source}")
         if lexical is not None and lexical.is_neologism:
             niche_signals.append("neologism")
+        if lexical is not None and lexical.sense_id is not None:
+            niche_signals.append(f"selected_sense:{lexical.source}:{lemma}:{lexical.sense_id}")
         if normalized in abbreviations:
             niche_signals.append(f"abbreviation:{normalized}")
         if normalized in _EMOTIONAL_INTENSIFIERS:
@@ -345,6 +533,8 @@ def analyze_structured_utterance(
         niche_signals.append("direct_address")
 
     clauses: list[ClauseFrame] = []
+    if _fragments():
+        token_cards = _edge_unknowns_as_markers(_bare_negations_as_answers(token_cards, text))
     mutable_cards = token_cards
     clause_ranges = _clause_ranges(sentence.tokens, tuple(token_cards))
     for clause_index, (start, end) in enumerate(clause_ranges):
@@ -387,16 +577,54 @@ def analyze_structured_utterance(
         clause_links,
     )
     dependencies = _dependency_arcs(tuple(mutable_cards), tuple(clauses))
-    return StructuredUtterance(
-        text=text,
-        tokens=tuple(mutable_cards),
-        clauses=tuple(clauses),
-        dependencies=dependencies,
-        clause_links=clause_links,
-        niche_signals=tuple(dict.fromkeys(niche_signals)),
-        ambiguities=tuple(dict.fromkeys(ambiguities)),
-        confidence=min(1.0, token_confidence * 0.45 + clause_confidence * 0.55),
+    return enrich_structure(
+        StructuredUtterance(
+            text=text,
+            tokens=tuple(mutable_cards),
+            clauses=tuple(clauses),
+            dependencies=dependencies,
+            clause_links=clause_links,
+            niche_signals=tuple(dict.fromkeys(niche_signals)),
+            ambiguities=tuple(dict.fromkeys(ambiguities)),
+            confidence=min(1.0, token_confidence * 0.45 + clause_confidence * 0.55),
+            unresolved_slots=_unresolved_slots(tuple(mutable_cards), tuple(clauses)),
+            corrections=(Correction(0),)
+            if mutable_cards
+            and mutable_cards[0].lemma == "нет"
+            and any(t.surface == "," for t in mutable_cards[:3])
+            and clauses
+            and clauses[0].predicate_index is not None
+            else (),
+        )
     )
+
+
+def _unresolved_slots(
+    tokens: tuple[TokenInterpretation, ...],
+    clauses: tuple[ClauseFrame, ...],
+) -> tuple[UnresolvedSlot, ...]:
+    result = []
+    for c in clauses:
+        result.extend(
+            UnresolvedSlot(c.clause_index, "construction", reason) for reason in c.unsupported
+        )
+        if c.question_target_index is not None:
+            result.append(UnresolvedSlot(c.clause_index, "question_target", "requested_slot"))
+        profile = (
+            predicate_valency(tokens[c.predicate_index].lemma)
+            if c.predicate_index is not None
+            else None
+        )
+        if profile:
+            for slot in profile.slots:
+                if not slot.required_in_isolated_fact:
+                    continue
+                present = getattr(c, f"{slot.role}_indices", ())
+                if slot.role == "subject" and (c.implicit_subject or c.experiencer_indices):
+                    continue
+                if not present:
+                    result.append(UnresolvedSlot(c.clause_index, slot.role, "missing_argument"))
+    return tuple(result)
 
 
 def _analyze_clause(
@@ -447,16 +675,97 @@ def _analyze_clause(
             (index for index in content_indices if cards[index].part_of_speech == "predicate"),
             None,
         )
+    if predicate_index is None:
+        # Russian impersonal attitudes and necessities use a dative
+        # experiencer with an infinitive as the main predicate: ``мне
+        # плевать``, ``тебе решать``. Treating the infinitive only as a
+        # possible complement erased the whole proposition and left dialogue
+        # planning with a bag of topic words.
+        predicate_index = next(
+            (
+                index
+                for index in content_indices
+                if cards[index].part_of_speech == "verb"
+                and "INFN" in cards[index].grammemes
+                and any(
+                    earlier < index
+                    and cards[earlier].part_of_speech in {"noun", "pronoun"}
+                    and _feature(cards[earlier], "case") == "dative"
+                    for earlier in content_indices
+                )
+            ),
+            None,
+        )
     imperative = bool(predicate_index is not None and "impr" in cards[predicate_index].grammemes)
     question_target = next(
         (
             index
             for index in syntactic_indices
-            if role(cards[index].surface) == "question" or role(cards[index].lemma) == "question"
+            if (role(cards[index].surface) == "question" or role(cards[index].lemma) == "question")
+            and not (
+                cards[index].lemma == "что"
+                and index > start
+                and cards[index - 1].lemma in {"пока", "потому", "так", "только"}
+            )
+            and not (
+                cards[index].lemma == "как" and index > start and cards[index - 1].lemma == "так"
+            )
         ),
         None,
     )
-    subject_index = _subject_index(cards, content_indices, predicate_index)
+    duration = tuple(
+        index
+        for index in content_indices
+        if cards[index].lemma in _TIME_UNITS
+        and _feature(cards[index], "case") in {"accusative", "genitive", "nominative"}
+        and (
+            any(
+                cards[j].part_of_speech == "number" or cards[j].lemma in {"весь", "целый"}
+                for j in range(max(start, index - 2), index)
+            )
+            or (
+                predicate_index is not None
+                and _feature(cards[predicate_index], "transitivity") == "intransitive"
+                and any(
+                    cards[j].part_of_speech in {"noun", "pronoun"}
+                    and cards[j].lemma not in _TIME_UNITS
+                    and _feature(cards[j], "case") == "nominative"
+                    for j in content_indices
+                )
+            )
+        )
+        and not any(
+            cards[j].part_of_speech == "preposition" for j in range(max(start, index - 2), index)
+        )
+    )
+    argument_indices = tuple(i for i in content_indices if i not in duration)
+    # Syncretic nominative/accusative and genitive/plural forms in zero-copula
+    # clauses are licensed by agreement, not by their position after 'почему'.
+    if predicate_index is None:
+        nominal = [
+            i
+            for i in argument_indices
+            if cards[i].part_of_speech in {"noun", "pronoun"}
+            and not (i > start and cards[i - 1].part_of_speech == "preposition")
+        ]
+        if len(nominal) == 1 and (
+            question_target is not None
+            or any(cards[i].part_of_speech in {"adjective", "participle"} for i in argument_indices)
+        ):
+            candidate = nominal[0]
+            if any(
+                r.lemma == cards[candidate].lemma and r.features().get("case") == "nominative"
+                for r in DEFAULT_MORPHOLOGY.parse_word(cards[candidate].surface)
+            ):
+                features = dict(cards[candidate].grammatical_features)
+                features["case"] = "nominative"
+                cards = tuple(
+                    replace(t, grammatical_features=tuple(features.items()))
+                    if t.index == candidate
+                    else t
+                    for t in cards
+                )
+    subject_index = _subject_index(cards, argument_indices, predicate_index)
     if imperative and subject_index is not None and subject_index > predicate_index:
         # A post-verbal nominal in an imperative is normally its object
         # (``открой дверь``), never a second addressee alongside the implicit
@@ -470,11 +779,19 @@ def _analyze_clause(
     predicate_complement: tuple[int, ...] = ()
     implicit_predicate: str | None = None
     if predicate_index is None and subject_index is not None:
+        joined = {
+            member
+            for coordination in coordinations
+            if subject_index in coordination.member_indices
+            for member in coordination.member_indices
+        } if _wide() else set()
         nominal_predicate_complement = tuple(
             index
             for index in content_indices
             if index > subject_index
             and index not in complement_objects
+            # (wide) «мама и папа на работе»: a noun joined to the subject is not what it is
+            and index not in joined
             and cards[index].part_of_speech in {"noun", "adjective", "participle"}
         )
         # Russian permits zero-copula predicatives beyond ordinary
@@ -503,6 +820,25 @@ def _analyze_clause(
             # ``что такое небо`` has an overt subject and an omitted copula;
             # ``такое`` is a definitional scaffold, not a lexical predicate.
             implicit_predicate = "быть"
+        elif complements and _wide() and not any(
+                card.part_of_speech in {"verb", "participle", "gerund"} for card in cards) and (
+                cards[subject_index].part_of_speech == "pronoun"
+                or _possessed_by_pp(cards, complements)
+                or any({"Name", "Surn", "Patr"} & set(r.grammemes)
+                       for r in DEFAULT_MORPHOLOGY.parse_word(cards[subject_index].lemma))):
+            # (wide) the zero copula before a place or an owner: ``я из России``, ``Петя в
+            # Туле``, ``у меня большая семья`` say what ``есть``/``был`` would, in the present.
+            # Only in a line with no verb at all: in a line with one, a verbless part is a piece
+            # of a longer clause, not a thought of its own
+            implicit_predicate = "быть"
+        elif question_target is not None and _fragments() and not any(
+                card.part_of_speech in {"verb", "participle", "gerund"} for card in cards) and (
+                cards[subject_index].part_of_speech == "pronoun"
+                and cards[subject_index].lemma in {"я", "ты", "вы", "мы", "он", "она", "они"}
+                and cards[question_target].part_of_speech == "adverb"):
+            # (fragments) the zero copula of a question about a person: ``ты откуда?``,
+            # ``вы где?`` ask what ``ты откуда будешь?`` asks
+            implicit_predicate = "быть"
 
     direct_object: tuple[int, ...] = ()
     indirect_object: tuple[int, ...] = ()
@@ -511,13 +847,13 @@ def _analyze_clause(
         action_complements = tuple(
             index
             for index in content_indices
-            if index > predicate_index
+            if index != predicate_index
             and cards[index].part_of_speech == "verb"
             and "INFN" in cards[index].grammemes
         )
         after = tuple(
             index
-            for index in content_indices
+            for index in argument_indices
             if index > predicate_index
             and index != subject_index
             and index not in complement_objects
@@ -564,7 +900,7 @@ def _analyze_clause(
                 direct = next(
                     (
                         index
-                        for index in reversed(content_indices)
+                        for index in reversed(argument_indices)
                         if index < predicate_index
                         and index != subject_index
                         and index not in complement_objects
@@ -586,7 +922,7 @@ def _analyze_clause(
             direct = next(
                 (
                     index
-                    for index in reversed(content_indices)
+                    for index in reversed(argument_indices)
                     if index < predicate_index
                     and index != subject_index
                     and index not in complement_objects
@@ -599,7 +935,7 @@ def _analyze_clause(
             indirect = next(
                 (
                     index
-                    for index in content_indices
+                    for index in argument_indices
                     if index < predicate_index
                     and index != subject_index
                     and index not in complement_objects
@@ -612,6 +948,27 @@ def _analyze_clause(
         indirect_object = (indirect,) if indirect is not None else ()
         direct_object = _expand_coordinated_role(direct_object, coordinations)
         indirect_object = _expand_coordinated_role(indirect_object, coordinations)
+        profile = predicate_valency(cards[predicate_index].lemma)
+        if direct_object and (
+            profile is None or any(slot.role == "predicate_complement" for slot in profile.slots)
+        ):
+            # An instrumental adjective after an object can describe that
+            # object through the predicate, rather than modify a following noun.
+            # Keep the relation explicit so "считать себя умным" loses no property.
+            predicate_complement = tuple(
+                index
+                for index in content_indices
+                if index > direct_object[-1]
+                and index not in complement_objects
+                and cards[index].part_of_speech in {"adjective", "participle"}
+                and _feature(cards[index], "case") == "instrumental"
+                and not any(
+                    following > index
+                    and cards[following].part_of_speech == "noun"
+                    and _feature(cards[following], "case") == "instrumental"
+                    for following in content_indices
+                )
+            )
 
     negated = bool(
         predicate_index is not None
@@ -631,7 +988,9 @@ def _analyze_clause(
         or (
             predicate_index is not None
             and subject_index is None
-            and _feature(cards[predicate_index], "person") == "second"
+            and (_feature(cards[predicate_index], "person") == "second"
+                 or question_target is None and utterance_is_question
+                 and _feature(cards[predicate_index], "tense") == "past")
         )
         else "speaker"
         if (
@@ -643,6 +1002,103 @@ def _analyze_clause(
         if predicate_index is not None and subject_index is None and clause_index > 0
         else None
     )
+    construction = "clause"
+    if predicate_index is None and subject_index is None:
+        properties = tuple(
+            i for i in content_indices if cards[i].part_of_speech in {"adjective", "participle"}
+        )
+        if properties and (
+            question_target is not None or any(cards[i].lemma == "быть" for i in content_indices)
+        ):
+            implicit_predicate = "быть"
+            predicate_complement = properties
+            construction = (
+                "nominal_inquiry" if question_target is not None else "infinitive_copular"
+            )
+    if (
+        predicate_index is None
+        and question_target is not None
+        and not any(cards[i].part_of_speech == "verb" for i in content_indices)
+    ):
+        question = cards[question_target].lemma
+        if subject_index is not None and question in {"кто", "что", "какой", "как"}:
+            implicit_predicate = "быть"
+            construction = "nominal_inquiry"
+            if question == "как":
+                construction = "state_inquiry"
+                implicit_subject = "addressee"
+            elif not predicate_complement and question in {"кто", "что", "какой"}:
+                predicate_complement = (question_target,)
+    if implicit_predicate and predicate_complement:
+        negated = any(cards[i].lemma == "не" for i in range(start, predicate_complement[-1]))
+    experiencer = ()
+    if predicate_index is not None:
+        profile = predicate_valency(cards[predicate_index].lemma)
+        if profile and dict(profile.complement_roles).get("dative") == "experiencer":
+            experiencer = indirect_object
+            direct_object = tuple(i for i in direct_object if i not in experiencer)
+            construction = "dative_experiencer"
+    scopes = tuple(
+        SemanticScope(
+            "negation" if cards[i].lemma == "не" else cards[i].lemma,
+            i,
+            tuple(
+                j
+                for j in (predicate_index, *action_complements)
+                if j is not None
+                and (j != i)
+                and (j > i or cards[i].lemma in _MODAL_LEMMAS)
+                and (
+                    cards[i].lemma != "не"
+                    or j
+                    == next(
+                        (
+                            k
+                            for k in (predicate_index, *action_complements)
+                            if k is not None and k > i
+                        ),
+                        None,
+                    )
+                )
+            ),
+        )
+        for i in range(start, end)
+        if cards[i].lemma == "не" or cards[i].lemma in _MODAL_LEMMAS or cards[i].lemma == "бы"
+    )
+    tense = (
+        _feature(cards[predicate_index], "tense")
+        if predicate_index is not None
+        else "present"
+        if implicit_predicate
+        else None
+    )
+    if (
+        predicate_index is not None
+        and cards[predicate_index].lemma == "быть"
+        and action_complements
+    ):
+        tense = "future"
+    unsupported = []
+    if (
+        len(
+            [
+                i
+                for i in content_indices
+                if cards[i].part_of_speech == "verb" and "INFN" not in cards[i].grammemes
+            ]
+        )
+        > 1
+    ):
+        unsupported.append("multiple_unlinked_predicates")
+    if any(cards[i].surface in _QUOTE_TOKENS for i in range(start, end)):
+        unsupported.append("quoted_scope")
+    if predicate_index is None and implicit_predicate is None:
+        unsupported.append("fragment")
+    if any(
+        cards[i].lemma in {"возможно", "наверное", "якобы", "вероятно", "вряд"}
+        for i in range(start, end)
+    ):
+        unsupported.append("epistemic_scope")
     elliptical = predicate_index is None and implicit_predicate is None
     question_word_has_main_scope = bool(
         question_target is not None
@@ -687,6 +1143,23 @@ def _analyze_clause(
         implicit_predicate=implicit_predicate,
         elliptical=elliptical,
         confidence=max(0.0, min(1.0, confidence)),
+        duration_indices=duration,
+        experiencer_indices=experiencer,
+        semantic_time=SemanticTime(
+            tense=tense,
+            duration_indices=duration,
+            duration_unit=cards[duration[0]].lemma if len(duration) == 1 else None,
+            duration_quantity=" ".join(
+                cards[j].lemma
+                for j in range(max(start, duration[0] - 2), duration[0])
+                if cards[j].part_of_speech == "number" or cards[j].lemma in {"весь", "целый"}
+            )
+            if len(duration) == 1
+            else None,
+        ),
+        scopes=scopes,
+        construction=construction,
+        unsupported=tuple(unsupported),
     )
 
 
@@ -759,11 +1232,11 @@ def _subject_index(
         )
         and _feature(cards[index], "case") in {None, "nominative"}
     )
-    if not candidates and predicate_index is not None:
+    if predicate_index is not None:
         # Russian questions and colloquial speech freely place a nominative
         # subject after the predicate: "считаешь ты...?".  Do not confuse a
         # later accusative/reflexive object with that inverted subject.
-        candidates = tuple(
+        after_candidates = tuple(
             index
             for index in content_indices
             if index > predicate_index
@@ -773,8 +1246,34 @@ def _subject_index(
             )
             and _feature(cards[index], "case") in {None, "nominative"}
         )
+        if not candidates:
+            candidates = after_candidates
+        elif not any(cards[i].part_of_speech == "pronoun" for i in candidates):
+            # A known animate subject can follow a syncretic inanimate object.
+            # A guessed noun cannot displace an explicit personal subject.
+            candidates += tuple(
+                i
+                for i in after_candidates
+                if cards[i].morphology_known and _feature(cards[i], "animacy") == "animate"
+            )
     if not candidates:
-        return None
+        if predicate_index is None or "intr" not in cards[predicate_index].grammemes:
+            return None
+        # Syncretic neuter nouns are often tagged accusative ("время настало").
+        # An intransitive predicate cannot govern that direct object.
+        nominal = tuple(i for i in before if cards[i].part_of_speech == "noun")
+        if len(nominal) != 1 or any(cards[i].part_of_speech == "adjective" for i in before):
+            return None
+        candidate = cards[nominal[0]]
+        predicate = cards[predicate_index]
+        if (
+            _feature(candidate, "case") != "accusative"
+            or _feature(candidate, "gender") != _feature(predicate, "gender")
+            or DEFAULT_MORPHOLOGY.inflect(candidate.lemma, case="nominative")
+            != candidate.surface.casefold()
+        ):
+            return None
+        candidates = nominal
     if predicate_index is None or len(candidates) == 1:
         return candidates[0]
     predicate = cards[predicate_index]
@@ -800,6 +1299,11 @@ def _subject_index(
             score += 0.18
         if _feature(predicate, "transitivity") == "transitive" and _can_be_accusative(candidate):
             score -= 0.22
+        if (
+            _feature(predicate, "transitivity") == "transitive"
+            and _feature(candidate, "animacy") == "animate"
+        ):
+            score += 0.30
         # Proximity only breaks genuinely equivalent analyses; agreement must
         # beat the old "last noun before the verb" shortcut.
         distance = abs(predicate_index - index)
@@ -942,6 +1446,10 @@ def _roles_for_frame(frame: ClauseFrame) -> dict[int, str]:
         roles[index] = "direct_object"
     for index in frame.indirect_object_indices:
         roles[index] = "indirect_object"
+    for index in frame.duration_indices:
+        roles[index] = "duration"
+    for index in frame.experiencer_indices:
+        roles[index] = "experiencer"
     for complement in frame.complements:
         roles[complement.preposition_index] = f"complement_link:{complement.role}"
         for index in complement.object_indices:
@@ -1004,6 +1512,8 @@ def _dependency_arcs(
                     )
                 )
         connect(frame.indirect_object_indices, "iobj")
+        connect(frame.duration_indices, "obl:duration")
+        connect(frame.experiencer_indices, "experiencer")
         connect(
             frame.predicate_complement_indices,
             "copular_complement" if frame.predicate_index is None else "xcomp",
@@ -1136,6 +1646,13 @@ def _clause_ranges(
                     candidate
                     for candidate in range(sentence_start, index)
                     if cards[candidate].surface[:1].isalnum()
+                    and not (
+                        # A leading coordinating conjunction ("а если…, то…")
+                        # does not hide the subordinate marker behind it.
+                        cards[candidate].lemma in _COORDINATION_RELATIONS
+                        and candidate + 1 < index
+                        and cards[candidate + 1].lemma in _SUBORDINATE_MARKERS
+                    )
                 ),
                 None,
             )
@@ -1155,6 +1672,14 @@ def _clause_ranges(
                 ),
                 None,
             )
+            indirect_polar = any(cards[j].lemma == "ли" for j in range(index + 1, sentence_end))
+            if (
+                indirect_polar
+                and _has_finite_predicate(cards, sentence_start, index)
+                and _has_finite_predicate(cards, index + 1, sentence_end)
+            ):
+                boundaries.append((index, index + 1))
+                continue
             if (
                 marker_index is not None
                 and (
@@ -1208,7 +1733,10 @@ def _has_clause_core(
         role(card.surface) == "question" or role(card.lemma) == "question" for card in lexical
     )
     definitional = any(card.lemma == "такой" for card in lexical)
-    return has_nominal and (has_question or definitional)
+    has_property = any(
+        card.part_of_speech in {"adjective", "participle", "predicate"} for card in lexical
+    )
+    return has_nominal and (has_question or definitional or has_property)
 
 
 def _has_finite_predicate(
@@ -1283,6 +1811,18 @@ def _clause_links(
                 ClauseLink(child_index - 1, child_index, subordinate_relation, first_lexical)
             )
             continue
+        polar_marker = next(
+            (i for i in range(child.token_start, child.token_end) if cards[i].lemma == "ли"), None
+        )
+        parent = frames[child_index - 1]
+        parent_lemma = (
+            cards[parent.predicate_index].lemma if parent.predicate_index is not None else None
+        )
+        if polar_marker is not None and parent_lemma in _INTERROGATIVE_COMPLEMENT_PREDICATES:
+            links.append(
+                ClauseLink(child_index - 1, child_index, "ccomp:interrogative", polar_marker)
+            )
+            continue
         if (
             role(cards[first_lexical].surface) == "question"
             or role(cards[first_lexical].lemma) == "question"
@@ -1339,6 +1879,19 @@ def _normalize_subordinate_scope(
     for link in links:
         if link.relation.startswith("coord:"):
             continue
+        if link.relation == "ccomp:interrogative":
+            parent = frames[frame_positions[link.parent_clause_index]]
+            parent_lemma = (
+                cards[parent.predicate_index].lemma if parent.predicate_index is not None else None
+            )
+            if parent.clause_kind == "command" or parent_lemma in {
+                "спрашивать",
+                "спросить",
+                "интересоваться",
+            }:
+                position = frame_positions[link.child_clause_index]
+                frames[position] = replace(frames[position], clause_kind="question")
+                continue
         position = frame_positions.get(link.child_clause_index)
         if position is None:
             continue
@@ -1399,10 +1952,27 @@ def _entities_by_index(
     return result
 
 
+def _verb_follows_particle(tokens) -> bool:
+    words = [normalize_word(token) for token in tokens]
+    start = next((i for i, word in enumerate(words) if word == "что"), None)
+    if start is None:
+        return False
+    return any(
+        reading.part_of_speech in {"verb", "infinitive"}
+        for token in tokens[start + 1 :]
+        if token[:1].isalpha()
+        for reading in DEFAULT_MORPHOLOGY.parse_word(token)
+    )
+
+
 def _pragmatics_by_index(tokens, cues) -> dict[int, tuple[str, ...]]:
     result: dict[int, list[str]] = {}
     for cue in cues:
         cue_terms = {normalize_word(token) for token in cue.surface.split()}
+        if cue.function == "rhetorical_challenge" and not _verb_follows_particle(tokens):
+            # The particle carries the challenge ("ты что рад?"); the addressee stays the
+            # subject. With a verb ("ты что делаешь?") "что" is that verb's object.
+            cue_terms -= {"ты", "вы"}
         for index, token in enumerate(tokens):
             if normalize_word(token) in cue_terms:
                 result.setdefault(index, []).append(cue.function)
@@ -1462,6 +2032,80 @@ def _token_confidence(
     return max(morphology, lexical_confidence)
 
 
+def _possessed_by_pp(cards, complements) -> bool:
+    """(wide) One of the complements is «у» + owner: «у меня кот»."""
+    return any(cards[c.preposition_index].lemma == "у" for c in complements
+               if getattr(c, "preposition_index", None) is not None)
+
+
+def _edge_unknowns_as_markers(cards: list) -> list:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) «Я из Омска кст»: a word the dictionary does not know, at
+    the very start or end of the line, where the clause is whole without it, is a word about the
+    talk (as «кстати», «лол» are), not a part of the clause it stands next to."""
+    words = [i for i, c in enumerate(cards) if c.surface[:1].isalnum()]
+    if len(words) < 3:
+        return cards
+    out = list(cards)
+    for i in (words[0], words[-1]):
+        card = out[i]
+        if card.part_of_speech is None and card.morphology_known is False and (
+                card.entity_kind is None):
+            out[i] = replace(card, semantic_role="pragmatic_marker")
+    return out
+
+
+def _states_after(text: str, word: str) -> bool:
+    """What the line says after a bare «не»: a clause that asks nothing."""
+    at = text.casefold().find(word.casefold())
+    rest = text[at + len(word):].lstrip(" ,.!)(…") if at >= 0 else ""
+    if not rest:
+        return True  # «Не.» alone is the answer word
+    if "?" in rest:
+        return False
+    after = _cached_structure(rest)
+    return bool(after.clauses) and all(
+        c.question_target_index is None and c.clause_kind != "question" for c in after.clauses)
+
+
+def _bare_negations_as_answers(cards: list, text: str) -> list:
+    """(``DEBILGI_THOUGHT_FRAGMENTS``) «Не, я из Бишкека»: a negating particle with no word after
+    it to negate is the answer word «нет» said short, the way people say it in chat. It takes the
+    reading the dictionary gives «нет», so a correction, a polar answer and the stripped answer word
+    all see it; the written word stays as it was. Only before a statement: «не, ты чё» pushes
+    back and asks, it puts nothing right."""
+    out = list(cards)
+    for i, card in enumerate(out):
+        if card.lemma != "не" or card.part_of_speech != "particle":
+            continue
+        after = next((c for c in out[i + 1:]), None)
+        if after is not None and after.surface[:1].isalnum():
+            continue
+        before = next((c for c in reversed(out[:i]) if c.surface[:1].isalnum()), None)
+        if before is not None and not any(
+                c.surface in {",", ".", "!", "?", "…", ")", "("} for c in out[out.index(before):i]):
+            continue
+        if not _states_after(text, card.surface):
+            continue
+        answer = _cached_structure("нет").tokens[0]
+        out[i] = replace(
+            answer, index=card.index, clause_index=card.clause_index, surface=card.surface,
+            normalized=card.normalized, corrected_form=card.corrected_form,
+            confidence=card.confidence)
+    return out
+
+
+def _fragments() -> bool:
+    from debilgi.config import thought_fragments_enabled
+
+    return thought_fragments_enabled()
+
+
+def _wide() -> bool:
+    from debilgi.config import thought_wide_enabled
+
+    return thought_wide_enabled()
+
+
 def _feature(card: TokenInterpretation, name: str) -> str | None:
     return dict(card.grammatical_features).get(name)
 
@@ -1475,3 +2119,160 @@ def _can_be_accusative(card: TokenInterpretation) -> bool:
         and reading.case == "accusative"
         for reading in DEFAULT_MORPHOLOGY.parse_word(card.corrected_form or card.surface)
     )
+
+
+@lru_cache(maxsize=512)
+def bind_utterance(
+    structure: StructuredUtterance,
+    *,
+    source_event_id: str,
+    speaker_id: int | None,
+    addressee_id: int | None,
+    agent_id: int | None,
+    observed_at: datetime,
+    entity_analysis: EntityAnalysis | None = None,
+    previous_event_id: str | None = None,
+) -> StructuredUtterance:
+    """Bind syntax to its source; changing grammatical perspective never changes refs."""
+
+    def person(value: int | None, role: str) -> ParticipantRef:
+        return ParticipantRef(
+            f"discord:user:{value}" if value is not None else f"{source_event_id}:{role}",
+            resolved=value is not None,
+        )
+
+    participants = {
+        "speaker": person(speaker_id, "speaker"),
+        "addressee": person(addressee_id, "addressee"),
+        "agent": person(agent_id, "agent"),
+    }
+    entity_analysis = entity_analysis or EntityAnalysis((), (), ())
+    mentions = _entities_by_index(
+        tuple(t.surface for t in structure.tokens), entity_analysis.mentions
+    )
+    tokens = []
+    unresolved = list(structure.unresolved_slots)
+    for token in structure.tokens:
+        mention = mentions.get(token.index)
+        ref = participants.get(
+            "speaker"
+            if token.lemma in {"я", "мы", "мой", "наш"}
+            else "addressee"
+            if token.lemma in {"ты", "вы", "твой", "ваш"}
+            else ""
+        )
+        if token.lemma in {"мы", "вы", "наш", "ваш"}:
+            ref = ParticipantRef(
+                f"{source_event_id}:group:{token.lemma}",
+                kind="group",
+                resolved=False,
+            )
+        if mention is not None and mention.entity_id is not None:
+            ref = person(mention.entity_id, "mention")
+        elif token.entity_id is not None:
+            ref = person(token.entity_id, "mention")
+        elif token.lemma in {"он", "она", "оно", "они", "себя", "свой"}:
+            ref = ParticipantRef(f"{source_event_id}:reference:{token.index}", resolved=False)
+        elif mention is not None and mention.kind == "person":
+            ref = ParticipantRef(f"{source_event_id}:named:{mention.canonical}", resolved=False)
+        if ref is not None and not ref.resolved and token.lemma not in {"себя", "свой"}:
+            unresolved.append(
+                UnresolvedSlot(
+                    token.clause_index or 0, token.semantic_role, "unresolved_participant"
+                )
+            )
+        tokens.append(
+            replace(
+                token,
+                participant=ref,
+                entity_id=mention.entity_id if mention else token.entity_id,
+                entity_kind=mention.kind if mention else token.entity_kind,
+            )
+        )
+    clauses = []
+    for clause in structure.clauses:
+        time = clause.semantic_time
+        deictics = [
+            t.lemma
+            for t in tokens[clause.token_start : clause.token_end]
+            if t.lemma in {*_RELATIVE_DAYS, "сейчас"}
+        ]
+        deictic = deictics[0] if len(set(deictics)) == 1 else None
+        start = end = None
+        if deictic in _RELATIVE_DAYS:
+            start = observed_at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
+                days=_RELATIVE_DAYS[deictic]
+            )
+            end = start + timedelta(days=1)
+        elif deictic == "сейчас":
+            start = end = observed_at
+        if len(set(deictics)) > 1:
+            unresolved.append(UnresolvedSlot(clause.clause_index, "time", "conflicting_deictics"))
+        subject_ref = next(
+            (tokens[i].participant for i in clause.subject_indices if tokens[i].participant), None
+        )
+        if subject_ref is None and clause.implicit_subject in participants:
+            subject_ref = participants[clause.implicit_subject]
+        if subject_ref is None and clause.implicit_subject == "previous_clause_subject":
+            parent = next(
+                (
+                    link.parent_clause_index
+                    for link in structure.clause_links
+                    if link.child_clause_index == clause.clause_index
+                    and link.relation.startswith("coord:")
+                ),
+                None,
+            )
+            if parent is not None and parent < len(clauses):
+                subject_ref = clauses[parent].subject_ref
+        for i in range(clause.token_start, clause.token_end):
+            if tokens[i].lemma in {"себя", "свой"}:
+                if subject_ref is not None:
+                    tokens[i] = replace(tokens[i], participant=subject_ref)
+                else:
+                    unresolved.append(
+                        UnresolvedSlot(
+                            clause.clause_index, tokens[i].semantic_role, "unresolved_participant"
+                        )
+                    )
+        clauses.append(
+            replace(
+                clause,
+                subject_ref=subject_ref,
+                semantic_time=replace(
+                    time,
+                    anchor=observed_at.isoformat(),
+                    start=start.isoformat() if start is not None else None,
+                    end=end.isoformat() if end is not None else None,
+                    deictic=deictic,
+                ),
+            )
+        )
+    return replace(
+        structure,
+        tokens=tuple(tokens),
+        clauses=tuple(clauses),
+        source_event_id=source_event_id,
+        participants=tuple(participants.items()),
+        unresolved_slots=tuple(unresolved),
+        corrections=tuple(
+            replace(c, target_event_id=previous_event_id) for c in structure.corrections
+        ),
+    )
+
+
+def analytic_future_events(structure: StructuredUtterance) -> dict[int, TokenInterpretation]:
+    """Auxiliary «быть» index -> the infinitive naming the event (буду молчать).
+
+    Opt-in helper: the general parse keeps the auxiliary as the clause predicate.
+    """
+    events = {}
+    for clause in structure.clauses:
+        head = (structure.tokens[clause.predicate_index]
+                if clause.predicate_index is not None else None)
+        actions = [structure.tokens[i] for i in clause.action_complement_indices
+                   if "INFN" in structure.tokens[i].grammemes]
+        if (head is not None and head.lemma == "быть" and len(actions) == 1
+                and dict(head.grammatical_features).get("tense") == "future"):
+            events[head.index] = actions[0]
+    return events

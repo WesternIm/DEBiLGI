@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from debilgi.language.generative_planner import ResponseDecision
+
+from debilgi.cognition.dialogue_tasks import DialogueSituation
 from debilgi.cognition.models import ActionIntent, ActionType
+from debilgi.language.assertion_memory import AssertionMemory, ContinuationPlan
+from debilgi.language.canonical_claims import Known, Unknown
 from debilgi.language.construction_nlg import ConstructionSpec
+from debilgi.language.dialogue_acts import TurnForm
+from debilgi.language.dialogue_obligations import BoundDialogueReport
 from debilgi.language.dialogue_state import DialogueStateAnalysis
 from debilgi.language.productive_nlg import DependencyPattern
+from debilgi.language.semantic_graph import MeaningGoal, MeaningRecord
 from debilgi.language.social_reasoning import SocialPolicy
+from debilgi.language.structured_utterance import StructuredUtterance, analyze_structured_utterance
 from debilgi.language.usage_learning import UsageGuidance
+from debilgi.language.word_relations import WordRelation
 from debilgi.personality.expression import PersonalityExpression
 from debilgi.personality.perspective import PersonalityPerspective
 from debilgi.reflection.models import ReflectionGuidance
@@ -24,6 +35,8 @@ class StructuredThought:
     objective: str
     confidence: float
     evidence: tuple[str, ...]
+    intention_id: str = ""
+    state_features: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,17 +44,41 @@ class ReplyContext:
     """Relevant memory supplied to wording without changing the chosen action."""
 
     prompt: str = ""
+    turn_prompt: str = ""
+    response_options: tuple[str, ...] = ()
+    focus_reason: str | None = None
     memory_messages: tuple[str, ...] = ()
     dialogue_messages: tuple[str, ...] = ()
-    # Role-labelled turns are kept separately for the optional semantic
-    # teacher.  Local dialogue algorithms intentionally continue to consume
-    # plain text, while the teacher must know which ``я``/``ты`` belongs to
-    # the user and which belongs to the agent.
+    # The optional teacher receives labelled text. Local assertion reasoning
+    # retains event provenance and participant bindings separately below.
     consultation_messages: tuple[str, ...] = ()
-    memory_ngrams: tuple[tuple[tuple[str, ...], int], ...] = ()
-    experience_transitions: tuple[tuple[tuple[str, ...], float], ...] = ()
     reply_heads: tuple[tuple[str, ...], ...] = ()
     knowledge_facts: tuple[str, ...] = ()
+    # Scoped human statements retained in SQLite, with their source event IDs.
+    proposition_reports: tuple[tuple[str, str], ...] = ()
+    claim_result: Known | Unknown | None = None
+    dialogue_reports: tuple[BoundDialogueReport, ...] = ()
+    meaning_records: tuple[MeaningRecord, ...] = ()
+    meaning_goals: tuple[MeaningGoal, ...] = ()
+    # (DEBILGI_THOUGHT_RULES) rules this server's people showed, and their words for not sure
+    learned_rules: tuple = ()
+    hedges: tuple[tuple[str, int], ...] = ()
+    # (dispute) places this server's people keep one thing in: (verb, role, tense)
+    single_places: frozenset = frozenset()
+    # (surprise) the agent's own record of its ways of guessing with this person:
+    # way → (confirmed, refuted, not known yet)
+    reasoning_record: tuple[tuple[str, tuple[int, int, int]], ...] = ()
+    # (answer on records) the turn as written, its capitals kept: names are read by them
+    written_prompt: str = ""
+    # (answer on records) this server's word vectors (Н6), for a rule to reach a word alike
+    word_vectors: object = None
+    source_event_id: str = ""
+    affect_features: tuple[tuple[str, float], ...] = ()
+    dialogue_situation: DialogueSituation | None = None
+    # Raw human language remains useful when a proposition cannot be parsed.
+    corpus_utterances: tuple[tuple[str, str], ...] = ()
+    word_relations: tuple[WordRelation, ...] = ()
+    reference_definitions: tuple[tuple[str, str], ...] = ()
     required_facts: tuple[str, ...] = ()
     seed: str = ""
     personality: PersonalityExpression | None = None
@@ -58,6 +95,27 @@ class ReplyContext:
     learned_registers: tuple[str, ...] = ()
     social_policies: tuple[SocialPolicy, ...] = ()
     dialogue_state: DialogueStateAnalysis | None = None
+    assertion_memory: AssertionMemory = field(default_factory=AssertionMemory)
+    assertion_continuation: ContinuationPlan | None = None
+    assertion_feedback_counts: tuple[int, int] = (0, 0)
+    input_meaning: StructuredUtterance | None = None
+    response_decision: ResponseDecision | None = None
+    turn_form: TurnForm | None = None
+    prior_bot_turn: dict | None = None
+    # (preferences) what the agent took over what else it could have taken (thing → Taste), and
+    # the verbs people here use for what they like
+    own_tastes: dict | None = None
+    liking_verbs: frozenset = frozenset()
+    # Thinking (flag): what the person has just said about a thing the agent could not judge,
+    # read as further ground for its own view of that thing (never as a fact about itself).
+    thinking_topics: tuple[str, ...] = ()
+
+    @property
+    def structure(self) -> StructuredUtterance:
+        # Focusing an earlier request invalidates only that projection.
+        if self.input_meaning is not None and self.input_meaning.text == self.prompt:
+            return self.input_meaning
+        return analyze_structured_utterance(self.prompt)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,11 +126,6 @@ class UtterancePlan:
     context: ReplyContext = field(default_factory=ReplyContext)
 
 
-class PhraseGenerator(Protocol):
-    def generate(self, plan: UtterancePlan) -> str:
-        """Render a plan; implementations must not choose the underlying action."""
-
-
 def thought_from_intent(intent: ActionIntent) -> StructuredThought:
     return StructuredThought(
         action_type=intent.action_type,
@@ -80,6 +133,12 @@ def thought_from_intent(intent: ActionIntent) -> StructuredThought:
         objective=str(intent.expected_effect.get("hypothesis", "observe")),
         confidence=intent.confidence,
         evidence=intent.evidence,
+        intention_id=intent.intent_id,
+        state_features=tuple(
+            (key, float(value))
+            for key, value in intent.decision_context.items()
+            if key.startswith("state_") and isinstance(value, (int, float))
+        ),
     )
 
 

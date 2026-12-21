@@ -11,9 +11,14 @@ from functools import lru_cache
 from typing import Any
 
 from debilgi.events.models import Event, EventType
-from debilgi.language.character_markov import is_word_form, normalize_word
 from debilgi.language.lexical_matching import false_friend_group, fuzzy_match_allowed
-from debilgi.language.tokenizer import normalize_chat_token, tokenize
+from debilgi.language.tokenizer import (
+    elongation_variants,
+    is_word_form,
+    normalize_chat_token,
+    normalize_word,
+    tokenize,
+)
 from debilgi.storage.database import Database
 
 try:
@@ -25,9 +30,7 @@ _MESSAGE_TYPES = {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
 morphology_logger = logging.getLogger("debilgi.morphology_disambiguation")
 spelling_logger = logging.getLogger("debilgi.spelling_correction")
 _RUSSIAN_ALPHABET = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
-_NUMERIC_LITERAL_RE = re.compile(
-    r"^[+-]?\d+(?:(?:\.\d+)+|,\d+)?(?:[%‰])?$"
-)
+_NUMERIC_LITERAL_RE = re.compile(r"^[+-]?\d+(?:(?:\.\d+)+|,\d+)?(?:[%‰])?$")
 _INFINITIVE_GOVERNOR_LEMMAS = frozenset(
     {
         "быть",
@@ -67,6 +70,8 @@ CASE_GRAMMEMES = {
     "prepositional": "loct",
 }
 FEATURE_GRAMMEMES = {
+    "short_participle": "PRTS",
+    "short_adjective": "ADJS",
     "singular": "sing",
     "plural": "plur",
     "masculine": "masc",
@@ -129,6 +134,42 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
     "через": frozenset({"accusative"}),
     "про": frozenset({"accusative"}),
 }
+
+
+def _keep_unknown_word_lemma(
+    surface: str, readings: list[MorphologicalReading]
+) -> list[MorphologicalReading]:
+    """A word the dictionary does not know keeps its own spelling as a lemma (4.35, flag only).
+
+    pymorphy's predictor lemmatizes an unknown word by suffix paradigms, and sometimes rewrites
+    the stem to do it (``долбоёб`` -> verb ``долбоести``; the realizer then says ``долбоёл``).
+    A guessed reading is a stem rewrite when the word does not begin with the lemma's stem (the
+    lemma minus its citation ending): ``долбоёб`` is not ``долбоес-`` + ending, it only fits the
+    closed irregular class of ``-ести`` verbs. When another reading keeps the word itself as the
+    lemma, the rewrite is dropped, so an unknown word is never replaced by someone else's lemma.
+    """
+    from debilgi.config import thought_content_enabled
+
+    if (len(readings) < 2 or any(item.is_known for item in readings)
+            or not thought_content_enabled()):
+        return readings
+
+    plain = surface.replace("ё", "е")
+
+    def rewritten(item: MorphologicalReading) -> bool:
+        lemma = (item.lemma or "").replace("ё", "е")
+        if lemma == plain:
+            return False
+        stem = lemma[:-2] if lemma.endswith("ся") else lemma
+        for _ in range(2):
+            if stem and stem[-1] in "аяоеиыуюэьйтч":
+                stem = stem[:-1]
+        return not plain.startswith(stem)
+
+    if not any(item.lemma == surface for item in readings):
+        return readings
+    kept = [item for item in readings if not rewritten(item)]
+    return kept or readings
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,8 +259,7 @@ def _existential_holder_index(
             continue
         for following in range(index + 1, min(len(tokens), index + 3)):
             if any(
-                item.part_of_speech in {"noun", "pronoun"}
-                and item.case == "genitive"
+                item.part_of_speech in {"noun", "pronoun"} and item.case == "genitive"
                 for item in alternatives[following]
             ):
                 return following
@@ -245,12 +285,17 @@ def _existential_predicate_index(
 class RussianMorphology:
     def __init__(self) -> None:
         self._analyzer = pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+        self._spelling_correction = lru_cache(maxsize=32768)(self._spelling_correction)
 
     @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
         normalized = normalize_word(word)
         if not normalized or self._analyzer is None:
             return ()
+        if normalized in {"ок", "окей"}:
+            return (MorphologicalReading(normalized, normalized, "interjection",
+                    None, None, None, None, None, None, None, None, None, None,
+                    1.0, frozenset({"INTJ"}), is_known=True),)
         if _NUMERIC_LITERAL_RE.fullmatch(normalized):
             return (_numeric_reading(normalized),)
         if not is_word_form(normalized):
@@ -259,11 +304,11 @@ class RussianMorphology:
             normalized,
             is_known=self._analyzer.word_is_known,
         )
-        analysis_form = chat_form.canonical
+        # Colloquial interrogatives retain their surface, but share the
+        # grammatical reading of the full form throughout the meaning IR.
+        analysis_form = {"че": "что", "чё": "что"}.get(chat_form.canonical, chat_form.canonical)
         parsed = self._analyzer.parse(analysis_form)
-        corrected_form: str | None = (
-            analysis_form if analysis_form != normalized else None
-        )
+        corrected_form: str | None = analysis_form if analysis_form != normalized else None
         if corrected_form is not None:
             spelling_logger.info(
                 "word=%r corrected=%r reason=expressive_%s intensity=%.3f",
@@ -300,6 +345,16 @@ class RussianMorphology:
                 continue
             seen.add(key)
             readings.append(_reading(normalized, item, corrected_form=corrected_form))
+        readings = _keep_unknown_word_lemma(normalized, readings)
+        if chat_form.kind == "elongation":
+            for variant in elongation_variants(normalized):
+                if variant == analysis_form or not self._analyzer.word_is_known(variant):
+                    continue
+                for item in self._analyzer.parse(variant):
+                    key = (str(item.normal_form), frozenset(map(str, item.tag.grammemes)))
+                    if key not in seen:
+                        seen.add(key)
+                        readings.append(_reading(normalized, item, corrected_form=variant))
         return tuple(readings)
 
     def best(self, word: str) -> MorphologicalReading | None:
@@ -348,6 +403,7 @@ class RussianMorphology:
                     return reading
         return self.best(normalized)
 
+    @lru_cache(maxsize=512)  # noqa: B019 - immutable readings, bounded shared parse cache
     def analyze_sentence(self, text: str) -> SentenceAnalysis:
         tokens = tokenize(text)
         alternatives = tuple(self.parse_word(token) for token in tokens)
@@ -411,6 +467,14 @@ class RussianMorphology:
     ) -> float:
         score = candidate.score
         surface = normalize_word(tokens[index])
+        if (surface == "чем" and index == 0
+                and candidate.lemma == "что" and candidate.case == "instrumental"
+                and "тем" not in {normalize_word(t) for t in tokens}
+                and any(r.part_of_speech == "verb" and "INFN" not in r.grammemes
+                        for options in alternatives[index + 1:] for r in options)):
+            # At a clause opening before a finite predicate, this is the
+            # instrumental interrogative, rather than comparative conjunction.
+            score += 1.40
         likely_finite_predicate = _has_likely_finite_predicate(alternatives)
         infinitive_governor = _infinitive_governor(index, alternatives)
         has_infinitive_alternative = any(
@@ -448,8 +512,7 @@ class RussianMorphology:
             next_has_noun = bool(
                 next_lexical_index is not None
                 and any(
-                    reading.part_of_speech == "noun"
-                    for reading in alternatives[next_lexical_index]
+                    reading.part_of_speech == "noun" for reading in alternatives[next_lexical_index]
                 )
             )
             if next_has_noun:
@@ -481,11 +544,19 @@ class RussianMorphology:
             and index > existential_predicate
             and candidate.part_of_speech == "noun"
             and surface not in {"ли", "же", "бы", "ведь"}
+            and not _governs_next(index, alternatives)
         ):
             score += 0.82 if candidate.case == "nominative" else -0.28
         if candidate.lemma == surface:
             score += 0.30
         expected = _governing_preposition_cases(self, index, tokens, alternatives)
+        if normalize_chat_token(surface).kind == "elongation" and not expected:
+            # A free expressive reaction favours the particle reading. A
+            # preposition instead supplies case evidence for the pronoun.
+            if candidate.part_of_speech in {"particle", "interjection"}:
+                score += 1.25
+            elif candidate.part_of_speech == "pronoun" and candidate.case != "nominative":
+                score -= 0.70
         if expected:
             if candidate.part_of_speech in {"noun", "pronoun", "adjective", "participle"}:
                 score += 1.20 if candidate.case in expected else -0.40
@@ -515,8 +586,7 @@ class RussianMorphology:
             definitional_subject = (
                 index >= 2
                 and normalize_word(tokens[index - 2]) == "что"
-                and normalize_word(tokens[index - 1])
-                in {"такой", "такая", "такое", "такие"}
+                and normalize_word(tokens[index - 1]) in {"такой", "такая", "такое", "такие"}
             )
             if definitional_subject:
                 score += 1.10 if candidate.case == "nominative" else -0.32
@@ -542,10 +612,7 @@ class RussianMorphology:
                     start=index + 1,
                     end=verb_index,
                 )
-                implicit_person = (
-                    verb.person in {"first", "second"}
-                    or "impr" in verb.grammemes
-                )
+                implicit_person = verb.person in {"first", "second"} or "impr" in verb.grammemes
                 if has_other_subject or implicit_person:
                     if candidate.case == "accusative":
                         score += 0.82
@@ -604,7 +671,34 @@ class RussianMorphology:
                     break
             if not likely_finite_predicate and not expected and next_has_noun:
                 score += 0.34 if candidate.case == "nominative" else -0.06
+        from debilgi.config import thought_reading_enabled
+
+        if thought_reading_enabled():
+            score += _by_form_and_place(index, candidate, alternatives)
         return score
+
+    def near_known_words(self, word: str) -> tuple[str, ...]:
+        """Known words one edit away: an unknown word with such neighbours looks like a typo."""
+        word = normalize_word(word)
+        if self._analyzer is None or not 5 <= len(word) <= 32:
+            return ()
+        return tuple(sorted(
+            candidate for candidate in _single_edit_candidates(word)
+            if candidate[:1] == word[:1]
+            and fuzzy_match_allowed(word, candidate)
+            and self._analyzer.word_is_known(candidate)
+        ))
+
+    def has_known_neighbour(self, word: str) -> bool:
+        """The word is one keystroke away from a word the dictionary knows (a likely typo)."""
+
+        normalized = normalize_word(word)
+        if self._analyzer is None or len(normalized) < 4:
+            return False
+        return any(
+            candidate[:1] == normalized[:1] and self._analyzer.word_is_known(candidate)
+            for candidate in _single_edit_candidates(normalized)
+        )
 
     def _spelling_correction(self, word: str) -> str | None:
         if self._analyzer is None or not 5 <= len(word) <= 32:
@@ -633,11 +727,7 @@ class RussianMorphology:
     ) -> bool:
         """Preserve colloquial ``base + ка`` nouns such as ``мусорку``."""
 
-        if (
-            self._analyzer is None
-            or not word.endswith("ку")
-            or len(word) < 5
-        ):
+        if self._analyzer is None or not word.endswith("ку") or len(word) < 5:
             return False
         base = word[:-2]
         expected_lemma = f"{word[:-1]}а"
@@ -677,11 +767,7 @@ class RussianMorphology:
             if productive_feminine:
                 readings = (
                     *productive_feminine,
-                    *(
-                        reading
-                        for reading in readings
-                        if reading not in productive_feminine
-                    ),
+                    *(reading for reading in readings if reading not in productive_feminine),
                 )
         grammemes: set[str] = set()
         for name, value in features.items():
@@ -831,6 +917,20 @@ def _nearest_verb(
     return None
 
 
+def _governs_next(index: int, alternatives) -> bool:
+    """(``DEBILGI_THOUGHT_READING``) the word reads also as a preposition and the next word reads
+    in an oblique case it could stand in: «есть дом в Москве», where the letter-noun «в» is no
+    second thing that exists. Off: ``False``."""
+    from debilgi.config import thought_reading_enabled
+
+    if not thought_reading_enabled() or index + 1 >= len(alternatives):
+        return False
+    if not any(r.part_of_speech == "preposition" for r in alternatives[index]):
+        return False
+    return any(r.part_of_speech in {"noun", "pronoun", "adjective"} and r.case not in {
+        None, "nominative"} for r in alternatives[index + 1])
+
+
 def _has_likely_finite_predicate(
     alternatives: tuple[tuple[MorphologicalReading, ...], ...],
 ) -> bool:
@@ -856,19 +956,13 @@ def _infinitive_governor(
             if reading.lemma in _INFINITIVE_GOVERNOR_LEMMAS
             and (
                 reading.part_of_speech == "predicate"
-                or (
-                    reading.part_of_speech == "verb"
-                    and "INFN" not in reading.grammemes
-                )
+                or (reading.part_of_speech == "verb" and "INFN" not in reading.grammemes)
                 or reading.lemma == "должный"
             )
         )
         if candidates:
             return previous, max(candidates, key=lambda reading: reading.score)
-        if any(
-            reading.part_of_speech in {"noun", "pronoun"}
-            for reading in alternatives[previous]
-        ):
+        if any(reading.part_of_speech in {"noun", "pronoun"} for reading in alternatives[previous]):
             break
     return None
 
@@ -908,10 +1002,7 @@ def _subject_agreement_features(
         )
         previous_is_cardinal = bool(
             index > start
-            and any(
-                reading.part_of_speech == "number"
-                for reading in alternatives[index - 1]
-            )
+            and any(reading.part_of_speech == "number" for reading in alternatives[index - 1])
         )
         if genitives and previous_is_cardinal:
             return {"number": "plural"}
@@ -979,8 +1070,7 @@ def _has_nominative_argument(
     return any(
         index != excluded_index
         and any(
-            reading.part_of_speech in {"noun", "pronoun"}
-            and reading.case == "nominative"
+            reading.part_of_speech in {"noun", "pronoun"} and reading.case == "nominative"
             for reading in alternatives[index]
         )
         for index in range(start, end)
@@ -1117,8 +1207,10 @@ def _reading(
 
 
 def _numeric_reading(surface: str) -> MorphologicalReading:
-    numeric_kind = "percentage" if surface.endswith(("%", "‰")) else (
-        "real" if "." in surface or "," in surface else "integer"
+    numeric_kind = (
+        "percentage"
+        if surface.endswith(("%", "‰"))
+        else ("real" if "." in surface or "," in surface else "integer")
     )
     return MorphologicalReading(
         surface_form=surface,
@@ -1245,3 +1337,112 @@ def _feature_mismatches(
 
 
 DEFAULT_MORPHOLOGY = RussianMorphology()
+
+
+# --- Deixis: смена лица говорящий↔адресат -------------------------------------------------
+# Закрытая парадигма задаётся клетками (лицо, число); смена лица — это операция над признаками
+# (первое↔второе при том же числе), а не перечень пар «форма→форма». Лицо у местоимения — из
+# морфологического разбора леммы (NPRO + 1per/2per). Притяжательные pymorphy лица не несут, поэтому
+# их клетка определяется якорем клетки; падеж, род и число словоформы ставит реализатор по лемме.
+_PERSON_FEATURE = {"1per": "first", "2per": "second"}
+_NUMBER_FEATURE = {"sing": "singular", "plur": "plural"}
+DEIXIS_CELLS: dict[tuple[str, str], tuple[str, str]] = {
+    ("first", "singular"): ("я", "мой"),
+    ("second", "singular"): ("ты", "твой"),
+    ("first", "plural"): ("мы", "наш"),
+    ("second", "plural"): ("вы", "ваш"),
+}
+_SWAPPED_PERSON = {"first": "second", "second": "first"}
+
+
+@lru_cache(maxsize=512)
+def person_cell(lemma: str) -> tuple[str, str, str] | None:
+    """(лицо, число, вид) личного или притяжательного местоимения по лемме; иначе None.
+
+    Вид: ``personal`` — по тегам NPRO+1per/2per; ``possessive`` — прилагательное-Apro, чья лемма
+    является якорем притяжательного для клетки парадигмы.
+    """
+    analyzer = DEFAULT_MORPHOLOGY._analyzer
+    if analyzer is None:
+        return None
+    for parse in analyzer.parse(lemma):
+        if parse.normal_form != lemma:
+            continue
+        tag = parse.tag
+        if "NPRO" in tag:
+            person = next((_PERSON_FEATURE[g] for g in tag.grammemes if g in _PERSON_FEATURE), None)
+            number = next((_NUMBER_FEATURE[g] for g in tag.grammemes if g in _NUMBER_FEATURE), None)
+            if person and number:
+                return person, number, "personal"
+        if "Apro" in tag and "ADJF" in tag:
+            for (person, number), (_, possessive) in DEIXIS_CELLS.items():
+                if possessive == lemma:
+                    return person, number, "possessive"
+    return None
+
+
+def deictic_counterpart(
+    lemma: str, *, possessives: bool = True, inclusive_possessives: bool = True
+) -> str | None:
+    """Лемма того же вида и числа с противоположным лицом (говорящий↔адресат).
+
+    ``possessives=False`` — только личные местоимения. ``inclusive_possessives=False`` —
+    множественные
+    притяжательные не меняются: «наш» может включать или не включать собеседника, и без сигнала в
+    контексте смена лица была бы выдумкой (решение В2).
+    """
+    cell = person_cell(lemma)
+    if cell is None:
+        return None
+    person, number, kind = cell
+    if kind == "possessive" and (
+        not possessives or (number == "plural" and not inclusive_possessives)
+    ):
+        return None
+    target = DEIXIS_CELLS.get((_SWAPPED_PERSON[person], number))
+    if target is None:
+        return None
+    return target[0] if kind == "personal" else target[1]
+
+
+def deictic_person(person: str | None, number: str | None) -> str | None:
+    """Лемма личного местоимения клетки (лицо, число) — для подлежащего по лицу глагола."""
+    cell = DEIXIS_CELLS.get((person, number))  # type: ignore[arg-type]
+    return cell[0] if cell else None
+
+
+def _finite_verb(options) -> MorphologicalReading | None:
+    return next((r for r in options if r.part_of_speech == "verb"
+                 and "INFN" not in r.grammemes and r.number), None)
+
+
+def _by_form_and_place(index, candidate, alternatives) -> float:
+    """(``DEBILGI_THOUGHT_READING``) What form and place say where the dictionary has no answer.
+
+    A word the dictionary does not know, standing before a verb that nothing else before it
+    can agree with, is that verb's subject: of its guessed readings the one that agrees with
+    the verb (nominative, the verb's number) is taken («зурбы светятся», not «of a зурба»).
+    A word that may be an adverb or an adjective, right before a verb (past «не»), says how
+    the doing goes rather than describing a thing («больше не думает»), unless a noun follows
+    for it to describe. Grammar alone: no word is named."""
+    options = alternatives[index]
+    after = [i for i in range(index + 1, len(alternatives)) if alternatives[i]
+             and not any(r.lemma == "не" for r in alternatives[i])]
+    if (candidate.part_of_speech == "adverb" and after
+            and any(r.part_of_speech == "adjective" for r in options)):
+        # an adjective describes a thing, never a doing: by a verb the adverb reading stands
+        nxt = alternatives[after[0]]
+        if _finite_verb(nxt) is not None and not any(r.part_of_speech == "noun" for r in nxt):
+            return 0.75
+    if options and not any(r.is_known for r in options) and candidate.part_of_speech == "noun":
+        verb_at = next((i for i in after if _finite_verb(alternatives[i]) is not None
+                        and any(r.is_known for r in alternatives[i])), None)
+        if verb_at is None:
+            return 0.0
+        verb = _finite_verb(alternatives[verb_at])
+        rival = any(r.part_of_speech in {"noun", "pronoun"} and r.case == "nominative"
+                    and r.is_known for i in range(verb_at) if i != index
+                    for r in alternatives[i])
+        if not rival and candidate.case == "nominative" and candidate.number == verb.number:
+            return 0.5
+    return 0.0

@@ -1,3 +1,5 @@
+import pytest
+
 from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.self_state_reasoning import (
     analyze_self_state,
@@ -5,6 +7,13 @@ from debilgi.language.self_state_reasoning import (
 )
 from debilgi.language.sentence_understanding import UtteranceUnderstanding
 from debilgi.language.structured_utterance import analyze_structured_utterance
+
+
+@pytest.fixture(autouse=True)
+def _ready_self_view(monkeypatch):
+    # these are the agent's ready views of itself, which ``DEBILGI_THOUGHT_SELF`` takes away
+    # (tests/integration/test_thought_self.py); here they are checked with it off
+    monkeypatch.delenv("DEBILGI_THOUGHT_SELF", raising=False)
 
 
 def _understanding(*known: str) -> UtteranceUnderstanding:
@@ -17,6 +26,15 @@ def _understanding(*known: str) -> UtteranceUnderstanding:
         comprehension_score=0.92,
         sufficient=True,
     )
+
+
+def test_understanding_an_evaluation_is_not_evidence_that_it_is_true() -> None:
+    frame = analyze_self_state(analyze_structured_utterance('Ты считаешь себя тупым?'))
+    assert frame is not None
+    result = reason_about_self_state(frame, _understanding('считать', 'тупой'))
+    assert result.actual is None
+    assert result.thought is None
+    assert result.evidence == ('requires_contextual_owned_position',)
 
 
 def test_self_understanding_question_is_resolved_from_context_then_realized() -> None:
@@ -52,6 +70,11 @@ def test_same_reasoner_handles_knowledge_and_memory_predicates() -> None:
 
     assert realize_thought(known.thought)[0].text == "Да, я знаю термин."
     assert realize_thought(remembered.thought)[0].text == "Да, я помню разговор."
+
+
+def test_content_request_with_what_is_not_binary_knowledge_state() -> None:
+    frame = analyze_self_state(analyze_structured_utterance("Что знаешь про кварц?"))
+    assert frame is None
 
 
 def test_ungrounded_idea_does_not_create_a_fake_confident_answer() -> None:

@@ -96,6 +96,8 @@ def _profile(
 _PROFILES = {
     item.lemma: item
     for item in (
+        _profile("заниматься", _SUBJECT,
+                 ValencySlot("direct_object", grammatical_case="instrumental")),
         _profile(
             "брать", _SUBJECT, _DIRECT, _SOURCE, complement_roles={"с": "source", "со": "source"}
         ),
@@ -120,10 +122,20 @@ _PROFILES = {
         _profile("наносить", _SUBJECT, _DIRECT, _INDIRECT),
         _profile("любить", _SUBJECT, _DIRECT),
         _profile("иметь", _SUBJECT, _DIRECT),
+        _profile(
+            "называться", _SUBJECT,
+            ValencySlot("direct_object"), ValencySlot("predicate_complement"),
+        ),
         _profile("мочь", _SUBJECT, _ACTION_COMPLEMENT),
         _profile("уметь", _SUBJECT, _ACTION_COMPLEMENT),
         _profile("мешать", _SUBJECT, _INDIRECT, _ACTION_COMPLEMENT),
-        _profile("нравиться", _SUBJECT, _INDIRECT),
+        _profile(
+            "нравиться",
+            _SUBJECT,
+            _INDIRECT,
+            _OPTIONAL_ACTION_COMPLEMENT,
+            complement_roles={"dative": "experiencer"},
+        ),
         _profile("хотеть", _SUBJECT, _DIRECT, _OPTIONAL_ACTION_COMPLEMENT),
         _profile("понять", _SUBJECT, _DIRECT),
         _profile(
@@ -143,6 +155,12 @@ _PROFILES = {
         _profile("избегать", _SUBJECT, _GENITIVE_OBJECT),
         _profile("управлять", _SUBJECT, _INSTRUMENTAL_OBJECT),
         _profile("пользоваться", _SUBJECT, _INSTRUMENTAL_OBJECT),
+        _profile(
+            "являться",
+            _SUBJECT,
+            ValencySlot("direct_object", grammatical_case="instrumental"),
+            ValencySlot("predicate_complement", grammatical_case="instrumental"),
+        ),
         _profile("интересоваться", _SUBJECT, _INSTRUMENTAL_OBJECT),
         _profile("удивляться", _SUBJECT, _REQUIRED_INDIRECT),
         _profile("радоваться", _SUBJECT, _REQUIRED_INDIRECT),
@@ -169,6 +187,8 @@ _PROFILES = {
         _profile(
             "говорить",
             _SUBJECT,
+            ValencySlot("direct_object", grammatical_case="accusative"),
+            _INDIRECT,
             _TOPIC,
             _COMPANION,
             complement_roles={"с": "companion", "со": "companion"},
@@ -229,10 +249,24 @@ def assess_predicate_valency(
     complement_roles: frozenset[str] = frozenset(),
     implicit_subject: bool = False,
     imperative: bool = False,
+    object_case: str | None = None,
 ) -> ValencyAssessment:
-    """Check whether an isolated proposition supplies its core arguments."""
+    """Check whether an isolated proposition supplies its core arguments.
+
+    ``object_case`` is the case of the direct object. With ``DEBILGI_THOUGHT_LANGUAGE`` an
+    instrumental object («работаю учителем», «увлекаюсь музыкой») is an oblique the verb takes
+    in the instrumental, not the accusative object a profile or a reflexive verb rules out, so it
+    is no anomaly; it still fills a profile's object slot when the profile has one.
+    """
 
     normalized = lemma.casefold()
+    from debilgi.config import thought_content_enabled, thought_language_enabled
+
+    if object_case == "instrumental" and thought_language_enabled() and "direct_object" in (
+            present_roles):
+        profile = predicate_valency(normalized)
+        if profile is None or "direct_object" not in {slot.role for slot in profile.slots}:
+            present_roles = present_roles - {"direct_object"}
     profile = predicate_valency(normalized)
     available = set(present_roles)
     available.update(complement_roles)
@@ -263,23 +297,23 @@ def assess_predicate_valency(
         for slot in profile.slots
         if slot.required_in_isolated_fact and slot.role not in available
     )
-    if (
-        normalized == "хотеть"
-        and "action_complement" in available
-        and "direct_object" in missing
-    ):
+    # (4.41, flag only) the infinitive of «любить спать» likewise stands for the object
+    infinitive_object = ((thought_content_enabled() or thought_language_enabled())
+                         and "action_complement" in available
+                         and "direct_object" in missing and "action_complement" in present_roles)
+    if (normalized == "хотеть" or infinitive_object) and (
+            "action_complement" in available and "direct_object" in missing):
         # ``Хотеть`` selects either a nominal object (``хочу чай``) or an
         # infinitival action (``хочу побегать``). The infinitive fills the
         # semantic object slot instead of requiring a second accusative noun.
-        missing = tuple(
-            role for role in missing if role != "direct_object"
-        )
+        missing = tuple(role for role in missing if role != "direct_object")
     # Complements outside a lexical profile are still legal adjuncts.  Only
     # core object roles are useful as an anomaly signal here.
     unexpected = tuple(
         role
         for role in ("direct_object", "indirect_object", "action_complement")
         if role in present_roles and role not in expected
+        and not (infinitive_object and role == "action_complement")
     )
     confidence = 0.96 - 0.34 * len(missing) - 0.08 * len(unexpected)
     return ValencyAssessment(

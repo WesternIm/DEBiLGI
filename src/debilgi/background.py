@@ -24,7 +24,6 @@ from debilgi.knowledge.policy import media_article_reasons
 from debilgi.knowledge.wikipedia import WikipediaClient
 from debilgi.language.abstract_reasoning import AbstractReasoningService
 from debilgi.language.causal_reasoning import CausalReasoningRepository
-from debilgi.language.character_markov import normalize_word
 from debilgi.language.content import content_lemmas
 from debilgi.language.context_gate import ContextGateDeferred
 from debilgi.language.lexical_matching import fuzzy_match_allowed
@@ -35,6 +34,7 @@ from debilgi.language.semantic_consultant import (
     SemanticConsultationService,
 )
 from debilgi.language.structured_utterance import analyze_structured_utterance
+from debilgi.language.tokenizer import normalize_word
 from debilgi.language.usage_learning import (
     LexicalStudyMaterial,
     LexicalUsageLearningService,
@@ -104,6 +104,7 @@ class BackgroundLearningService:
         autonomy: AutonomyRepository,
         *,
         sender: BackgroundSender | None = None,
+        awake: Callable[[], bool] | None = None,
         usage_learning: LexicalUsageLearningService | None = None,
         enabled: bool = False,
         interval: timedelta = timedelta(minutes=10),
@@ -142,6 +143,7 @@ class BackgroundLearningService:
         self._long_term_memory = long_term_memory
         self._autonomy = autonomy
         self._sender = sender
+        self._awake = awake or (lambda: True)
         self._usage_learning = usage_learning or LexicalUsageLearningService(database, dataset)
         self.enabled = enabled
         self.interval = interval
@@ -277,7 +279,8 @@ class BackgroundLearningService:
         while True:
             self._study_wake.clear()
             try:
-                await self.run_once()
+                if self._awake():
+                    await self.run_once()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -538,6 +541,13 @@ class BackgroundLearningService:
                        WHERE guild_id = ? AND channel_id = ? AND concept_key = ?""",
                     (attempts, now.isoformat(), status, guild_id, channel_id, word),
                 )
+                if status == "exhausted":
+                    await self._finish_quality_study_action(
+                        guild_id,
+                        word,
+                        status="failed",
+                        study_status=status,
+                    )
                 logger.info(
                     "cycle=%s semantic_word=%r reason=%s result=%s attempt=%d status=%s",
                     cycle_id,
@@ -564,6 +574,12 @@ class BackgroundLearningService:
                    SET study_attempts = ?, last_study_attempt_at = ?, study_status = 'learned'
                    WHERE guild_id = ? AND channel_id = ? AND concept_key = ?""",
                 (attempts, now.isoformat(), guild_id, channel_id, word),
+            )
+            await self._finish_quality_study_action(
+                guild_id,
+                word,
+                status="applied",
+                study_status="learned",
             )
             pattern_summary = _pattern_summary(lesson.pattern)
             learned = LearnedConcept(
@@ -594,6 +610,33 @@ class BackgroundLearningService:
             [learned for learned, _ in results if learned is not None],
             len(rows),
             sum(missing for _, missing in results),
+        )
+
+    async def _finish_quality_study_action(
+        self,
+        guild_id: int,
+        concept_key: str,
+        *,
+        status: str,
+        study_status: str,
+    ) -> None:
+        await self._database.execute(
+            """UPDATE learning_quality_actions
+               SET status = ?, details_json = ?
+               WHERE action_type = 'semantic_study' AND target_key = ?
+                 AND status = 'queued' AND case_id IN (
+                     SELECT case_id FROM learning_quality_cases WHERE guild_id = ?
+                 )""",
+            (
+                status,
+                json.dumps(
+                    {"term": concept_key, "study_status": study_status},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                concept_key,
+                guild_id,
+            ),
         )
 
     async def _consult_unknown_concept(

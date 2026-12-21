@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from debilgi.events.models import Event, EventType
+from debilgi.language.repair_signals import signals_prior_answer_correction
 from debilgi.language.tokenizer import tokenize
 from debilgi.social.signals import AFFIRMATION, APPROVAL, AVERSION, DISAPPROVAL, REFUSAL
 
@@ -62,15 +63,28 @@ class FeedbackAttributor:
             return self._neutral(event, target, "empty_reply")
         normalized = content.casefold().replace("ё", "е")
         words = set(tokenize(normalized))
-        if any(phrase in normalized for phrase in _NEGATIVE_PHRASES) or words & (
-            DISAPPROVAL | AVERSION
-        ):
+        short_answer_rejection = bool(
+            target is not None and len(words) <= 6
+            and words & {"бред", "чушь"} and words & {"что", "че", "чё"}
+        )
+        if (short_answer_rejection
+                or any(phrase in normalized for phrase in _NEGATIVE_PHRASES)
+                or words & (DISAPPROVAL | AVERSION)):
             return AttributedFeedback(
                 event.event_id,
                 target,
                 "explicit_rejection",
                 -1.0,
                 0.95,
+                True,
+            )
+        if target is not None and signals_prior_answer_correction(content):
+            return AttributedFeedback(
+                event.event_id,
+                target,
+                "contextual_correction",
+                -0.85,
+                0.86,
                 True,
             )
         if words & (APPROVAL | AFFIRMATION):

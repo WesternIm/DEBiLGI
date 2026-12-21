@@ -17,6 +17,374 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def thought_content_enabled() -> bool:
+    """``DEBILGI_THOUGHT_CONTENT=1``: own doings and the request focus (stage 4.32); off by default.
+
+    Read per call (like ``DEBILGI_GRAMMARIAN``), so a test or a probe can switch it per process.
+    """
+    return os.environ.get("DEBILGI_THOUGHT_CONTENT", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def dense_outcomes_enabled() -> bool:
+    """``DEBILGI_DENSE_OUTCOMES=1`` (stage Н1): a person's next message right after the agent's turn
+    to them is read as their reaction to it even without a Discord reply link; off by default.
+
+    It feeds what the agent learns of reactions (consequences, the person forecast), never reward,
+    a goal or a fact. Read per call, like ``DEBILGI_THOUGHT_CONTENT``.
+    """
+    return os.environ.get("DEBILGI_DENSE_OUTCOMES", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def gain_modulation_enabled() -> bool:
+    """``DEBILGI_GAIN_MODULATION=1`` (stage Н5): the arbitrator's feature weights are modulated by
+    the agent's current state, ``w_eff = w * (1 + tanh(sum_k M[f, k] * s_k))``, and by the kind
+    of the incoming turn (an expert offset per turn kind, mixed in by ``n / (n + 20)`` of its own
+    observations). Both start at zero, so without experience the choice is the old one; they move
+    only by the same explicit feedback that moves the weights. Off by default. Read per call."""
+    return os.environ.get("DEBILGI_GAIN_MODULATION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def sleep_replay_enabled() -> bool:
+    """``DEBILGI_SLEEP_REPLAY=1`` (stage Н9): once a sleep every server's learned arbitration
+    values drift a little back toward their base (forgetting), and with arbitration learning on
+    the latest explicit feedback is replayed at a quarter of the learning rate. Off by default.
+    Read per call."""
+    return os.environ.get("DEBILGI_SLEEP_REPLAY", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def late_inhibition_enabled() -> bool:
+    """``DEBILGI_LATE_INHIBITION=1``: a reaction that cannot be said this turn (a question right
+    after the agent's own question) no longer suppresses the other reactions it competes with.
+    Inhibition comes after the gate, as in winner-take-all over admissible units only. Off by
+    default. Read per call."""
+    return os.environ.get("DEBILGI_LATE_INHIBITION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thinking_enabled() -> bool:
+    """``DEBILGI_THINKING=1``: when the first pass finds nothing to say, the agent thinks before
+    falling silent. A bounded chain of inner moves over meanings (restating an elliptic turn
+    first) runs further passes; the chain is written to the trace. Off by default. Read per
+    call."""
+    return os.environ.get("DEBILGI_THINKING", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_language_enabled() -> bool:
+    """``DEBILGI_THOUGHT_LANGUAGE=1``: a turn is read into one thought (``ClauseThought``, the
+    record the agent plans in before any wording) with its question kept: a question stays a
+    question and the asked role holds the interrogative. The record is what two agents, or two
+    passes of thinking, hand each other instead of text. Off by default. Read per call."""
+    return os.environ.get("DEBILGI_THOUGHT_LANGUAGE", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_inference_enabled() -> bool:
+    """``DEBILGI_THOUGHT_INFERENCE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a genitive noun right
+    after a noun is read as its possessor («брат Оли»), and a question about someone else is
+    answered on records in up to two steps: «Петя — брат Оли» and «Петя живёт в Алматы» answer
+    «Где живёт брат Оли?»; a step that only the other speaker's records can make is asked of
+    them as a question of its own. Off by default. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_INFERENCE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_answer_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ANSWER=1`` (with ``DEBILGI_THOUGHT_INFERENCE``): the live reply answers a
+    question about someone else on what the asker told in this channel, in up to four records
+    («Петя — брат Оли», «Петя живёт в Туле» → «Где живёт брат Оли?»), and, with
+    ``DEBILGI_THOUGHT_RULES``, on the rules people of this server confirmed, or says a guess with
+    a word people here use for not being sure. Nothing anyone else told is used. Off by default.
+    Read per call."""
+    return thought_inference_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_ANSWER", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_fragments_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FRAGMENTS=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes
+    the pieces people leave unsaid from the conversation and the verb: a bare «да»/«нет» answers
+    the yes/no question just heard, a bare noun phrase answers any question just heard, and a
+    past verb without a subject («в двух местах сломала ногу») is the speaker's own. Off: the
+    reader reads exactly as before. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_FRAGMENTS", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_dispute_enabled() -> bool:
+    """``DEBILGI_THOUGHT_DISPUTE=1`` (with ``DEBILGI_THOUGHT_FRAGMENTS``): when a person says of
+    themselves something other than they said before («Не, я из Бишкека» after «я из Казани»),
+    the turn is marked as going against their own word, a «нет» only counts against the agent's
+    reply when it is about what that reply said, and how to answer such a turn is learned from
+    how people answer it. Off: as before. Read per call."""
+    return thought_fragments_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_DISPUTE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_islands_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ISLANDS=1``: the agent puts a word of the person into a reply it learned
+    from people only where people of this server were heard to use that word so: a verb takes
+    an asked slot («кем ...?», «на кого ...?») only with the preposition and case people used
+    with that verb («работаю врачом» lets «кем работаешь?» through, nothing lets «кем
+    живёшь?»). Off: as before. Read per call."""
+    return os.environ.get("DEBILGI_THOUGHT_ISLANDS", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_roles_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ROLES=1``: before answering, the agent asks itself of the line «кто?
+    что делает? кого? кому? где? откуда? когда? сколько?» from its own reading, and from the
+    questions people of this server answered with such words; a line where «ты» does something
+    («пока ты спал») is not taken for an opinion of the addressee. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_ROLES", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_knowledge_enabled() -> bool:
+    """``DEBILGI_THOUGHT_KNOWLEDGE=1``: each record of meaning keeps where it came from (the
+    person said it, or said yes to the agent's own guess) and what it rests on. A record the
+    person has since said otherwise of is the past, not the present; a record from a message they
+    deleted is forgotten, and so is all that rested only on it. Off: every record stands as
+    before."""
+    return os.environ.get("DEBILGI_THOUGHT_KNOWLEDGE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_concepts_enabled() -> bool:
+    """``DEBILGI_THOUGHT_CONCEPTS=1`` (Я8): the agent's thinking goes by what a reading marked
+    (a link of identity, a name) and not by Russian words, so that it can reason the same on its
+    own concept numbers, the words being only bound to them. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_CONCEPTS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_self_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SELF=1``: the agent holds no ready view of itself (that it is a learning
+    companion, that its thinking develops, that it feels interest); it knows of itself only what
+    its own record shows, as of anyone else, and may not know. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SELF", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_surprise_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
+    person says after it confirms or refutes it, and the agent keeps the record of each way of
+    guessing (carrying a doing over, supposing «а если бы»). A way it was more often wrong in
+    than right with this person it no longer says as a guess, but asks. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SURPRISE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_satiation_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SATIATION=1``: tired of a way of saying a thing, the agent turns to
+    another way people here used, never to a wording people never used so (a guess of the word
+    islands): neither the tiredness nor its own taste ranks such a guess above an attested
+    reply. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SATIATION", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_preferences_enabled() -> bool:
+    """``DEBILGI_THOUGHT_PREFERENCES=1``: the agent learns what it likes from its own choices,
+    made where other ways were open (each choice keeps what the other ways were about), and says
+    it as a guess about itself, in the words people use for what they keep coming back to.
+    Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_PREFERENCES", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_record_enabled() -> bool:
+    """``DEBILGI_THOUGHT_RECORD=1``: the agent keeps a record, by person and verb, of how they
+    took its own words to them (held, or put right) and says its next statement to that person
+    with that verb as the record bears it out: more carefully («наверное, …») where it was put right more often than not, more
+    boldly (its guess said plainly) where it held more often than not. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_RECORD", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_fillers_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
+    people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the
+    same kind of line as they do (``language/fillers.py``). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_FILLERS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_topics_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TOPICS=1``: where a learned reaction has a place the prompt could fill
+    with any of several things it named («кошка и собака»), the agent has one take about each
+    of them, instead of none, and chooses among them as among any ways. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_TOPICS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_habits_enabled() -> bool:
+    """``DEBILGI_THOUGHT_HABITS=1``: what a person told of themselves on several days at the same
+    time of day is their habit there, an expectation; another doing told then, with the habit
+    not told that day, goes against it, and the agent is surprised and asks about the habit.
+    Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_HABITS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_intent_enabled() -> bool:
+    """``DEBILGI_THOUGHT_INTENT=1``: what the person does with a line decides the reply. A line
+    that tells («Я живу в Омске») informs: the agent did not know it before, and that is no
+    reply to it, so no «не знаю, живёшь ли ты в Омске»; asking, checking, correcting and
+    supposing keep their replies. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_INTENT", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_speech_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SPEECH=1``: what is thought is said. Not knowing the cause of a thing
+    someone told here is said as such («я не знаю, почему…»), as for the person's own story;
+    what someone thinks is told as theirs («Вася думает, что Тимур врёт»), both when asked what
+    they think and when asked whether it is so. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SPEECH", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_reading_enabled() -> bool:
+    """``DEBILGI_THOUGHT_READING=1``: reading by form and place where the dictionary has no
+    answer. An unknown word takes the reading its sentence needs (the subject a verb agrees
+    with); a comparative form that stands by a verb with nothing to compare says how the doing
+    goes («больше не думает»); a bare instrumental with a verb that takes no object says as
+    what («работает пилотом»), not what is done. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_READING", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_revision_enabled() -> bool:
+    """``DEBILGI_THOUGHT_REVISION=1``: what was said later stands. Where people of this server
+    keep one thing (``places_held_one``: where one lives), a new thing told there takes the old
+    one's place even without «нет» («живу в Омске», later «теперь живу в Алматы»); records of
+    others are taken in the order they were told; and a later word of a holder on what they
+    think stands over the earlier one. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_REVISION", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_beliefs_enabled() -> bool:
+    """``DEBILGI_THOUGHT_BELIEFS=1``: a thought someone holds or tells («Вася думает, что Тимур
+    врёт») is read as an object of its own in the web: the holding thought takes it as its
+    content by a node, the content stays the holder's, never a fact of the agent's, and may in
+    turn hold a thought. Off: each clause is a flat thought of its own, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_BELIEFS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_senses_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SENSES=1``: a word whose uses fall apart into ways that share nothing,
+    each with places of its own («ключ» beside «замок» and «открыть», «ключ» beside «вода» and
+    «бить»), has an image for each sense in the agent's web of likeness, found the way languages
+    and their dialects are. Off: one image for each word, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SENSES", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_events_enabled() -> bool:
+    """``DEBILGI_THOUGHT_EVENTS=1``: in the agent's web of meaning each told event also links
+    its participants with one another by their roles in it («Петя пьёт кофе»: Петя is the doer
+    of what was done to кофе), not only each of them with the doing; the link names roles,
+    never words, so it is the same in any language. Off: the web as before."""
+    return os.environ.get("DEBILGI_THOUGHT_EVENTS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_same_line_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SAME_LINE=1``: a short line the agent knows no use for («пока», «прив»)
+    is answered the way people of this server answered that very line, once two of them were
+    seen to answer it alike. Off: no reaction to such a line, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SAME_LINE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_holding_enabled() -> bool:
+    """``DEBILGI_THOUGHT_HOLDING=1``: what a person says of themselves in the present («я из
+    Казани», «живу в Москве», «я дома») holds as long as people of this server show that place
+    holds: until they are seen to change it, it holds until the person says otherwise; once
+    people change it, it holds for as long as their changes took. Off: one hour, as before.
+    Read per call."""
+    return os.environ.get("DEBILGI_THOUGHT_HOLDING", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_wide_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WIDE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): the reader takes more of
+    what people actually write as thoughts: a zero copula before a place («я из России», «у
+    меня большая семья»), and the other constructions its docstrings name. Off: the reader
+    reads exactly as before. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_WIDE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_image_enabled() -> bool:
+    """``DEBILGI_THOUGHT_IMAGE=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a word is met through
+    what stands around it. Its image is the places it takes in what people said (whose object,
+    beside what, with which attribute); words with a like image, and what people said those words
+    are, tell what the new one may be, said only as a guess. Off by default. Read per call."""
+    return thought_language_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_IMAGE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_rules_enabled() -> bool:
+    """``DEBILGI_THOUGHT_RULES=1`` (with ``DEBILGI_THOUGHT_INFERENCE``): rules learned from what
+    people said take part in answering on records. A rule is the shape of a few records with
+    their names taken out («@1 — брат @2», «@2 — дочь @3» → «@1 — сын @3»), learned when someone
+    says a thing the records held only in parts; one person is one vote, and until people
+    confirm it a rule only guesses. No rule is written by hand. Off by default. Read per call."""
+    return thought_inference_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_RULES", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thinking_generalize_enabled() -> bool:
+    """``DEBILGI_THINKING_GENERALIZE=1`` (with ``DEBILGI_THINKING``): the second inner move,
+    a rule learned on another turn kind answering this one at lower confidence. Off by
+    default: in the 40-dialogue check it found three replies, one of them fitting."""
+    return os.environ.get("DEBILGI_THINKING_GENERALIZE", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def attention_enabled() -> bool:
+    """``DEBILGI_ATTENTION=1`` (stage Н7): an elliptic «какой?» is bound to a noun of the last
+    turns by soft attention (agreement of the interrogative, recency, similarity of the word
+    vectors), and a repair names that noun instead of asking «о чём?». Off by default. Read per
+    call."""
+    return os.environ.get("DEBILGI_ATTENTION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def habituation_enabled() -> bool:
+    """``DEBILGI_HABITUATION=1`` (stage Н4): the agent tires of a clause skeleton it has used in
+    this channel lately, by the same decay and genome constants as boredom (4.33), so among
+    wordings of equal standing it prefers a construction it has not just used; off by default. It
+    never changes which meaning is chosen and never ranks a wording above one of a better answer
+    status. Read per call."""
+    return os.environ.get("DEBILGI_HABITUATION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def expected_utility_enabled() -> bool:
+    """``DEBILGI_EXPECTED_UTILITY=1`` (stage Н3): what a move costs with a person is the expected
+    worth of that person's predicted reactions, each reaction worth what the agent's explicit
+    rewards after it have shown; off by default. With no such experience every reaction keeps the
+    worth the reception cost gives it (unwelcome -1, else 0), so the choice is unchanged until
+    experience moves it. Read per call."""
+    return os.environ.get("DEBILGI_EXPECTED_UTILITY", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def alternatives_enabled() -> bool:
+    """``DEBILGI_ALTERNATIVES=1`` (stage Н2, first step): record which kinds of move the agent
+    had to choose from on each turn and which kinds it never got; off by default. Diagnostic only:
+    it changes no proposal and no choice.
+    """
+    return os.environ.get("DEBILGI_ALTERNATIVES", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def _path_from_env(name: str, default: str, root: Path) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else root / value
@@ -62,10 +430,17 @@ class Settings:
     database_path: Path
     migrations_path: Path
     log_level: str = "INFO"
+    slovnet_enabled: bool = False
+    ruwordnet_enabled: bool = False
+    ruwordnet_path: Path = field(default_factory=lambda: (
+        _project_root() / "data/models/ruwordnet/ruwordnet-2021.db"
+    ))
+    slovnet_model_dir: Path = field(default_factory=lambda: _project_root() / "data/models/slovnet")
     sync_commands: bool = False
     dev_guild_id: int | None = None
     test_replies_enabled: bool = False
     productive_only_replies: bool = False
+    response_deliberation_enabled: bool = True
     initiative_enabled: bool = False
     wikipedia_enabled: bool = False
     wikipedia_language: str = "ru"
@@ -81,10 +456,6 @@ class Settings:
     language_context_chars: int = 600
     discourse_context_turns: int = 80
     discourse_max_turns: int = 20_000
-    character_markov_min_order: int = 2
-    character_markov_max_order: int = 8
-    character_markov_max_word_length: int = 32
-    character_markov_generation_attempts: int = 24
     conversation_idle_timeout_minutes: int = 45
     conversation_max_idle_timeout_minutes: int = 60
     neologism_min_response_interval: int = 75
@@ -94,8 +465,6 @@ class Settings:
     curiosity_max_consecutive_questions: int = 1
     curiosity_threshold: float = 0.68
     unknown_word_threshold: float = 0.45
-    response_confidence_threshold: float = 0.45
-    response_plan_retry_limit: int = 2
     semantic_consultant_enabled: bool = False
     semantic_consultant_model: str = "@cf/meta/llama-3.1-8b-instruct-fast"
     semantic_consultant_account_id: str | None = None
@@ -106,9 +475,7 @@ class Settings:
     semantic_consultant_timeout_seconds: int = 45
     semantic_consultant_trigger_threshold: float = 0.72
     semantic_consultant_minimum_confidence: float = 0.58
-    arbitration_mode: str = "active"
     arbitration_minimum_score: float = 0.45
-    arbitration_max_total_candidates: int = 48
     arbitration_learning_enabled: bool = False
     arbitration_learning_rate: float = 0.03
     arbitration_minimum_feedback_observations: int = 20
@@ -153,10 +520,6 @@ class Settings:
     raw_text_retention_days: int = 30
 
     def __post_init__(self) -> None:
-        if self.character_markov_min_order > self.character_markov_max_order:
-            raise ConfigurationError("character Markov minimum order cannot exceed maximum")
-        if self.character_markov_max_order > 16:
-            raise ConfigurationError("character Markov maximum order cannot exceed 16")
         if self.conversation_idle_timeout_minutes > self.conversation_max_idle_timeout_minutes:
             raise ConfigurationError("conversation idle timeout cannot exceed maximum")
 
@@ -185,11 +548,6 @@ class Settings:
         wikipedia_language = os.getenv("DEBILGI_WIKIPEDIA_LANGUAGE", "ru").strip().lower()
         if not wikipedia_language or not wikipedia_language.replace("-", "").isalpha():
             raise ConfigurationError("DEBILGI_WIKIPEDIA_LANGUAGE must be a language code")
-        arbitration_mode = os.getenv("DEBILGI_ARBITRATION_MODE", "active").strip().lower()
-        if arbitration_mode not in {"off", "shadow", "active"}:
-            raise ConfigurationError(
-                "DEBILGI_ARBITRATION_MODE must be off, shadow or active"
-            )
         consultant_model = os.getenv(
             "DEBILGI_CLOUDFLARE_MODEL",
             "@cf/meta/llama-3.1-8b-instruct-fast",
@@ -223,6 +581,14 @@ class Settings:
                 )
 
         return cls(
+            ruwordnet_enabled=_bool_from_env("DEBILGI_RUWORDNET_ENABLED"),
+            ruwordnet_path=_path_from_env(
+                "DEBILGI_RUWORDNET_PATH", "data/models/ruwordnet/ruwordnet-2021.db", root,
+            ),
+            slovnet_enabled=_bool_from_env("DEBILGI_SLOVNET_ENABLED"),
+            slovnet_model_dir=_path_from_env(
+                "DEBILGI_SLOVNET_MODEL_DIR", "data/models/slovnet", root,
+            ),
             discord_token=os.getenv("DISCORD_TOKEN") or None,
             database_path=_path_from_env("DEBILGI_DATABASE_PATH", "data/debilgi.sqlite3", root),
             migrations_path=_path_from_env("DEBILGI_MIGRATIONS_PATH", "migrations", root),
@@ -232,6 +598,9 @@ class Settings:
             test_replies_enabled=_bool_from_env("DEBILGI_TEST_REPLIES"),
             productive_only_replies=_bool_from_env(
                 "DEBILGI_PRODUCTIVE_ONLY_REPLIES"
+            ),
+            response_deliberation_enabled=_bool_from_env(
+                "DEBILGI_RESPONSE_DELIBERATION_ENABLED", default=True
             ),
             initiative_enabled=_bool_from_env("DEBILGI_INITIATIVE"),
             wikipedia_enabled=_bool_from_env("DEBILGI_WIKIPEDIA_ENABLED"),
@@ -266,18 +635,6 @@ class Settings:
             language_context_chars=_positive_int_from_env("DEBILGI_LANGUAGE_CONTEXT_CHARS", 600),
             discourse_context_turns=_positive_int_from_env("DEBILGI_DISCOURSE_CONTEXT_TURNS", 80),
             discourse_max_turns=_positive_int_from_env("DEBILGI_DISCOURSE_MAX_TURNS", 20_000),
-            character_markov_min_order=_positive_int_from_env(
-                "DEBILGI_CHARACTER_MARKOV_MIN_ORDER", 2
-            ),
-            character_markov_max_order=_positive_int_from_env(
-                "DEBILGI_CHARACTER_MARKOV_MAX_ORDER", 8
-            ),
-            character_markov_max_word_length=_positive_int_from_env(
-                "DEBILGI_CHARACTER_MARKOV_MAX_WORD_LENGTH", 32
-            ),
-            character_markov_generation_attempts=_positive_int_from_env(
-                "DEBILGI_CHARACTER_MARKOV_GENERATION_ATTEMPTS", 24
-            ),
             conversation_idle_timeout_minutes=_positive_int_from_env(
                 "DEBILGI_CONVERSATION_IDLE_TIMEOUT_MINUTES", 45
             ),
@@ -301,12 +658,6 @@ class Settings:
             ),
             curiosity_threshold=_unit_float_from_env("DEBILGI_CURIOSITY_THRESHOLD", 0.68),
             unknown_word_threshold=_unit_float_from_env("DEBILGI_UNKNOWN_WORD_THRESHOLD", 0.45),
-            response_confidence_threshold=_unit_float_from_env(
-                "DEBILGI_RESPONSE_CONFIDENCE_THRESHOLD", 0.45
-            ),
-            response_plan_retry_limit=_positive_int_from_env(
-                "DEBILGI_RESPONSE_PLAN_RETRY_LIMIT", 2
-            ),
             semantic_consultant_enabled=consultant_enabled,
             semantic_consultant_model=consultant_model,
             semantic_consultant_account_id=consultant_account_id,
@@ -321,12 +672,8 @@ class Settings:
             semantic_consultant_minimum_confidence=_unit_float_from_env(
                 "DEBILGI_SEMANTIC_CONSULTANT_MINIMUM_CONFIDENCE", 0.58
             ),
-            arbitration_mode=arbitration_mode,
             arbitration_minimum_score=_unit_float_from_env(
                 "DEBILGI_ARBITRATION_MIN_SCORE", 0.45
-            ),
-            arbitration_max_total_candidates=_positive_int_from_env(
-                "DEBILGI_ARBITRATION_MAX_TOTAL_CANDIDATES", 48
             ),
             arbitration_learning_enabled=_bool_from_env(
                 "DEBILGI_ARBITRATION_LEARNING_ENABLED", True
