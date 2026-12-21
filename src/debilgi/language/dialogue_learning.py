@@ -3189,16 +3189,17 @@ class DialogueStructureLearning:
         from debilgi.language.communication import MessagePlan, reader_goal
         from debilgi.language.dialogue_obligations import thought_from_data
         from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
-        from debilgi.language.habits import surprise
+        from debilgi.language.habits import surprise, track_record
         from debilgi.language.semantic_graph import read_thoughts
 
-        # each telling of a claim is its own evidence row, with its own time: the same words on
-        # another day are another day of the doing
+        # each telling of a claim is its own evidence row, with its own time and polarity: the
+        # same words on another day are another day of the doing, «не» a day against it
         rows = await self._database.fetchall(
-            "SELECT c.thought_json,e.observed_at AS source_time,e.source_event_id "
+            "SELECT c.thought_json,COALESCE(e.polarity,c.polarity) AS polarity,"
+            "e.observed_at AS source_time,e.source_event_id "
             "FROM meaning_evidence e JOIN meaning_claims c ON c.claim_id=e.claim_id "
             "WHERE c.guild_id=? AND c.speaker_id=? AND c.source_kind='self_report' "
-            "AND c.polarity=1 AND e.actor_id=? AND e.observed_at IS NOT NULL "
+            "AND e.actor_id=? AND e.observed_at IS NOT NULL "
             "AND e.observed_at<? AND e.source_event_id!=? "
             "ORDER BY e.observed_at DESC LIMIT 512",
             (event.guild_id, event.actor_id, event.actor_id, event.utc_timestamp.isoformat(),
@@ -3206,10 +3207,12 @@ class DialogueStructureLearning:
         before = []
         for row in rows:
             try:
-                before.append((thought_from_data(json.loads(row["thought_json"])),
-                               row["source_time"], row["source_event_id"]))
+                thought = thought_from_data(json.loads(row["thought_json"]))
             except (KeyError, TypeError, ValueError):
                 continue
+            if row["polarity"] is not None:
+                thought = replace(thought, negated=int(row["polarity"]) == 0)
+            before.append((thought, row["source_time"], row["source_event_id"]))
         told = tuple(t for t in read_thoughts(context.structure, perspective="user")
                      if any(d.role == "subject" and d.argument.head.lemma == "ты"
                             for d in t.dependencies))
@@ -3218,11 +3221,32 @@ class DialogueStructureLearning:
         found = surprise(before, told, event.utc_timestamp, zone)
         if found is None:
             return ()
-        # the strength of the surprise is how sure the expectation was: the habit is the
-        # person's own word about themselves on several days, so it is not weighed by trust
+        # its own earlier surprises at this person and how they turned out: the history of its
+        # predictions, kept where its delivered turns are kept
+        asked = []
+        for row in await self._database.fetchall(
+                "SELECT plan_json,sent_at FROM language_meaning_intentions WHERE guild_id=? "
+                "AND user_id=? AND operation='curiosity' AND response_message_id IS NOT NULL "
+                "AND sent_at<? AND plan_json LIKE '%surprise:habit%' "
+                "ORDER BY sent_at DESC LIMIT 64",
+                (event.guild_id, event.actor_id, event.utc_timestamp.isoformat())):
+            try:
+                claim = thought_from_data(json.loads(row["plan_json"])["claim"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            asked.append((replace(claim, clause_kind="statement", negated=False),
+                          row["sent_at"]))
+        right, wrong = track_record(asked, before, zone)
+        # the strength of the surprise is how sure the expectation was (the person's own word
+        # about themselves on several days, so not weighed by trust), times how its surprises at
+        # this person have turned out: until one was wrong it trusts them, each wrong one halves,
+        # thirds… what a right one restores
+        strength = found.expected * (right + 1) / (right + wrong + 1)
         thought = replace(found.habit, clause_kind="question", negated=True, focus_role=None,
-                          confidence=found.expected,
-                          evidence=(event.event_id, f"surprise:habit:{found.expected:.3f}",
+                          confidence=strength,
+                          evidence=(event.event_id, f"surprise:habit:{strength:.3f}",
+                                    f"habit:bits:{found.bits:.2f}",
+                                    f"habit:record:{right}:{wrong}:{found.against}",
                                     *found.sources))
         premises = tuple(SemanticEvidence(source, "learned_fact", "habit", found.habit)
                          for source in found.sources)
