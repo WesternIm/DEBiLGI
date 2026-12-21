@@ -90,7 +90,11 @@ def world(seed: int = 0, share: float = 1.0, varied: bool = False
     for index, ((ru_thing, en_thing), doings) in enumerate(THINGS.items()):
         for doing in doings.split():
             ru_verb, en_verb, doers = DOINGS[doing]
-            if varied:
+            if doing == "live":
+                # each one lives in one place
+                places = [t for t, d in THINGS.items() if "live" in d.split()]
+                doers = doers[places.index((ru_thing, en_thing))]
+            elif varied:
                 doers = (doers * 2)[index % 3: index % 3 + 2]
             for letter in doers:
                 ru_name, en_name = letters[letter]
@@ -212,6 +216,24 @@ def pure(languages, truth) -> tuple[int, bool]:
     real = [{truth[i] for i in lang.conversations} for lang in languages.languages]
     every = [t for r in real for t in r]
     return len(real), all(len(r) == 1 for r in real) and len(every) == len(set(every))
+
+
+def kept_one(lines) -> frozenset:
+    """The places (doing, role) where everyone told of keeps one thing, from what was heard:
+    three people at least, none with two things there."""
+    held: dict = {}
+    for line in lines:
+        thoughts, _ = read(line)
+        for t in thoughts:
+            if t.clause_kind != "statement" or t.negated:
+                continue
+            subject = [d.argument.head.lemma for d in t.dependencies if d.role == "subject"]
+            for d in t.dependencies:
+                if d.role != "subject" and subject:
+                    held.setdefault((t.predicate.lemma, d.role), {}).setdefault(
+                        subject[0], set()).add(d.argument.head.lemma)
+    return frozenset(place for place, people in held.items()
+                     if len(people) >= 3 and all(len(v) == 1 for v in people.values()))
 
 
 def labels(russian, english, taught=()) -> dict:
@@ -432,6 +454,47 @@ RUSSIAN, ENGLISH = world()
 PAIRS, _ = labels(RUSSIAN, ENGLISH)
 BINDINGS = Bindings(PAIRS)
 HEARD = (*RUSSIAN, *ENGLISH)
+# the places people keep one thing in, on concepts
+SINGLE = frozenset((BINDINGS.of.get((verb, "ru")) or BINDINGS.of.get((verb, "en")), role)
+                   for verb, role in kept_one(HEARD))
+
+
+def talk(lines, bindings=None, heard=HEARD):
+    """A talk: each line read in its own language; what is told is kept in the order told,
+    each question answered in its language on all that was told so far. Returns (line, reply)."""
+    bindings = bindings or BINDINGS
+    facts, said, replies = [], list(heard), []
+    for line in lines:
+        thoughts, language = read(line)
+        if language is None or not thoughts:
+            replies.append((line, None))
+            continue
+        thought = thoughts[0]
+        if thought.clause_kind == "statement":
+            facts.append(to_concepts(thought, language, bindings))
+            said.append(line)
+            replies.append((line, "(запомнил)"))
+            continue
+        before = install_binding(bindings)
+        try:
+            moves = list(moves_on_records(to_concepts(thought, language, bindings),
+                                          tuple(facts), single=SINGLE))
+        finally:
+            install_binding(before)
+        answers = [t for kind, t in moves if kind == "answer"]
+        replies.append((line, " ".join(
+            say(to_words(a, language, bindings, heard_marks(said)), language) for a in answers)
+            or f"({moves[0][0] if moves else 'нет ответа'})"))
+    return replies
+
+
+MASHA = ("Маша живёт в Лондоне", "Where does Masha live?", "Masha drinks coffee",
+         "что пьёт Маша?", "Маша не пьёт чай", "Does Masha drink tea?",
+         "Masha works in Moscow", "где работает Маша?", "Маша читает книгу",
+         "What does Masha read?", "кто пьёт кофе?", "Who lives in London?", "Маша loves tea",
+         "Masha drinks kvass", "что пьёт Маша?", "Petya mora em Moscou",
+         "Маша теперь живёт в Москве", "Where does Masha live?",
+         "Masha doesn't work in Moscow", "где работает Маша?")
 SMALL, _ = labels(*world(0, 0.4))
 
 CASES = (
@@ -480,6 +543,12 @@ CASES = (
     ("сказали по-английски, спросили по-русски: что",
      lambda: answer(["Masha lives in London", "Petya drinks coffee"], "что пьёт Петя?",
                     BINDINGS, HEARD), "Петя пьёт кофе."),
+    ("разговор о Маше: пить можно и кофе, и квас",
+     lambda: dict(talk(MASHA))["что пьёт Маша?"], "Маша пьёт кофе. Маша пьёт kvass."),
+    ("разговор о Маше: «теперь живёт в Москве» заменяет Лондон",
+     lambda: talk(MASHA)[17][1], "Masha lives in Moscow."),
+    ("разговор о Маше: позднее «не работает в Москве» отменяет старое",
+     lambda: talk(MASHA)[19][1], "(unknown)"),
     ("слово без места в паутине: мысль есть, русского слова нет",
      lambda: answer(["Petya drinks kvass"], "что пьёт Петя?", BINDINGS, HEARD),
      "Петя пьёт kvass."),
