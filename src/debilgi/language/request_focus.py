@@ -40,6 +40,11 @@ def polarity_of(word: str) -> bool | None:
     return _POLARITY.get(word.casefold())
 
 
+def offers_things(options: tuple[str, ...]) -> bool:
+    """The offered options are things («чай или кофе»), not a yes or a no."""
+    return bool(options) and not all(word in _POLARITY for word in options)
+
+
 def supported_alternative(
     request: str, options: tuple[str, ...], thought: ClauseThought
 ) -> str | None:
