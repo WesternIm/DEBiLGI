@@ -2366,8 +2366,31 @@ def _either_on_records(asked, held, goal) -> tuple[DerivedPlan, ...]:
         SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
             r.source_event_id,)))
         for r, t in held if repr(proposition_key(t)) in used)
+    if len(said) == 2:
+        joined = _joined(said[0], said[1], "и")
+        if joined is not None:
+            said = [joined]  # «Оля любит чай и кофе», not the clause said twice
     plan = MessagePlan(goal, said[0], additional_claims=tuple(said[1:]))
     return (DerivedPlan(plan, "infer_on_records", premises, goal.question_word),)
+
+
+def _joined(one, other, word):
+    """Two thoughts that differ in one participant, as one thought naming both with ``word``."""
+    differ = [i for i, (a, b) in enumerate(zip(one.dependencies, other.dependencies, strict=False))
+              if a.argument.head.lemma != b.argument.head.lemma or a.role != b.role]
+    if len(one.dependencies) != len(other.dependencies) or len(differ) != 1:
+        return None
+    at = differ[0]
+    first, second = one.dependencies[at], other.dependencies[at]
+    if first.role != second.role or first.argument.preposition != second.argument.preposition:
+        return None
+    joined = replace(first, argument=replace(first.argument, postmodifiers=(
+        *first.argument.postmodifiers, ConceptLexeme(word, word, "conjunction"),
+        second.argument.head)))
+    dependencies = list(one.dependencies)
+    dependencies[at] = joined
+    return replace(one, dependencies=tuple(dependencies),
+                   evidence=tuple(dict.fromkeys((*one.evidence, *other.evidence))))
 
 
 def _said_as_theirs(question, held, kind, moves, goal) -> DerivedPlan | None:
