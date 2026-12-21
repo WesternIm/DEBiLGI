@@ -1833,9 +1833,12 @@ class MeaningIntentRepository:
         if ("?" in content and lexical
                 and all(t.lemma in {"это", "то"} for t in lexical
                         if t.part_of_speech in {"noun", "pronoun"})
-                and any(t.lemma in {"это", "то"} for t in lexical)):
-            # «Верно ли это?», «а это правда?»: a question about what was just said, pointed at
-            # and not named, asks of the agent's own turn: the same demand pressed again
+                and any(t.lemma in {"это", "то"} for t in lexical)
+                and not any(t.semantic_role == "question_target" or t.part_of_speech == "verb"
+                            for t in lexical)):
+            # «Верно ли это?»: a question whether what was just said holds, pointed at and not
+            # named, asks of the agent's own turn: the same demand pressed again. One that asks
+            # something of it («Как это работает?», «Где это находится?») asks on.
             return True
         asked = await self._database.fetchone(
             "SELECT json_extract(payload_json,'$.content') AS content FROM events WHERE event_id=?",
