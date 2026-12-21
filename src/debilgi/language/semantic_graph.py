@@ -1295,7 +1295,36 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             return None
     if question.focus_role is not None and (fact.negated or question.focus_role not in held):
         return None
+    if question.focus_role is not None and not _same_case(
+            next(d.argument for d in question.dependencies if d.role == question.focus_role),
+            held[question.focus_role]):
+        return None
     return _filled(question, fact)
+
+
+def _same_case(asked: ConceptArgument, found: ConceptArgument) -> bool:
+    """(``DEBILGI_THOUGHT_READING``) The asked place is filled only by a thing in the case it
+    is asked in: «кем работает?» by «пилотом», never «что работает?». A place with a
+    preposition, or a case not read, is not judged."""
+    from debilgi.config import thought_reading_enabled
+
+    if not thought_reading_enabled() or asked.preposition or found.preposition:
+        return True
+    if not (asked.grammatical_case and found.grammatical_case):
+        return True
+    return bool(_cases_of(asked) & _cases_of(found))
+
+
+def _cases_of(argument: ConceptArgument) -> frozenset:
+    """Every case its word form may be in («кого»: genitive or accusative)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    form = argument.head.surface
+    if form == argument.head.lemma and argument.grammatical_case:
+        # a question word is kept by its lemma: its form in that case shows its homonyms
+        form = DEFAULT_MORPHOLOGY.inflect(form, case=argument.grammatical_case) or form
+    return frozenset({argument.grammatical_case} | {
+        r.case for r in DEFAULT_MORPHOLOGY.parse_word(form) if r.case})
 
 
 def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
