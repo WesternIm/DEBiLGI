@@ -224,6 +224,24 @@ class _InnerFailure:
         self.reason = reason
 
 
+def _meant_shapes(planning) -> dict:
+    """(``DEBILGI_THOUGHT_UNSAID``) the shapes of what the planner meant to say, kept at the
+    top of its trace step: the full plans sit deeper than the trace keeps."""
+    from debilgi.config import thought_unsaid_enabled
+
+    if not thought_unsaid_enabled():
+        return {}
+    from debilgi.cognition.continuous import _thought_shape
+
+    shapes = []
+    for proposal in getattr(planning, "proposals", ()) or ():
+        claim = getattr(getattr(proposal, "plan", None), "claim", None)
+        if claim is not None:
+            shapes.append(_thought_shape(claim.clause_kind, claim.predicate.lemma,
+                                         (d.role for d in claim.dependencies)))
+    return {"meant": shapes} if shapes else {}
+
+
 class SafeMentionReplyService:
     def __init__(
         self,
@@ -2157,6 +2175,7 @@ class SafeMentionReplyService:
             status="derived" if planning.proposals else "unresolved",
             summary="local response meanings retain their actual source propositions",
             details={
+                **_meant_shapes(planning),
                 "planning": planning,
                 "input_parse": {
                     "parser_version": context.structure.parser_version,
