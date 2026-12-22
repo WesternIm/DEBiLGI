@@ -120,7 +120,8 @@ class Said:
     senses: dict[str, frozenset[str]]  # each node of it → every node its word there may name
     state: bool = False  # it says what someone is, not what they do
     kinds: tuple[ConceptLexeme, ...] = ()  # ... with what describes that («добрый» человек)
-    doubt: bool = False  # a word of it that is no name was taken for a known one by its sound
+    # a word of it that is no name was taken for a known one by its sound, or most are unknown
+    doubt: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,6 +365,7 @@ class ConceptWeb:
             return None
 
         reader, senses = self.readers.get(language), {}
+        strangers = reader is not None and self._mostly_strange(line, language, reader)
 
         def lexeme(word: str, role: str) -> ConceptLexeme:
             node = (self._russian(word, role) if reader is None
@@ -376,7 +378,8 @@ class ConceptWeb:
         kinds = tuple(lexeme(word, "kind") for word in clause.kinds)
         return thought and Said(thought, language, line, senses, clause.state, kinds, any(
             word in self.names[node].get(language, ()) for node in senses
-            for spoken, word in self._by_sound if spoken == language))
+            for spoken, word in self._by_sound if spoken == language)
+            or strangers)
 
     def _understood(self, clause: Clause, language: str) -> bool:
         """The place of its words alone makes no thought of a line: what is done has to be a word
@@ -385,6 +388,18 @@ class ConceptWeb:
         reader = self.readers.get(language)
         return reader is None or reader.concept(clause.doing, "doing") is not None or (
             self.node(language, clause.doing) is not None)
+
+    def _mostly_strange(self, line: str, language: str, reader) -> bool:
+        """More than half of a line is no word of the language, no name written as one and has no
+        ending the language marks a place with: one known word does not make it that language's,
+        so what it tells is only likely."""
+        parts = reader.described(line)
+        written = {w.casefold() for w in words(line) if w[:1].isupper()}
+        strange = [w for w, role, _ in parts if role != "small" and w.casefold() not in written
+                   and not reader.heard[w.casefold()] and reader.concept(w) is None
+                   and self.node(language, w) is None
+                   and reader.root(w, role) == w.casefold()]
+        return 2 * len(strange) > len(parts)
 
     def tell(self, line: str, language: str) -> Said | None:
         """Take a line as said; nothing where it is not read."""

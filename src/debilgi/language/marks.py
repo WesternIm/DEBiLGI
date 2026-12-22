@@ -402,6 +402,7 @@ class LanguageMarks:
     def __init__(self) -> None:
         self.frequent: set[str] = set()
         self.heard: Counter = Counter()  # how often each word was met
+        self.letters: frozenset[str] = frozenset()  # what those words are written with
         self.roles_known: list[str] = []
         # a form met in the lesson → the agent's concept it says
         self.means: dict[str, str] = {}
@@ -433,6 +434,7 @@ class LanguageMarks:
         counts = Counter(t.casefold() for text in (*heard, *(p[0] for p in pairs))
                          for t in words(text) if _spoken(t))
         self.heard = counts
+        self.letters = frozenset(c for w in counts for c in w)
         self.frequent = {w for w, n in counts.most_common(_FREQUENT) if n > 2}
         self.forms = _Forms((t.casefold() for line in lines for t in line.tokens if _spoken(t)),
                             counts)
@@ -753,9 +755,18 @@ class LanguageMarks:
                 return word[:-size].rstrip("'’")
         return word
 
+    def foreign(self, word: str) -> bool:
+        """Written mostly in letters this language was never met in."""
+        spoken = [c for c in word.casefold() if c.isalpha()]
+        return 2 * sum(c in self.letters for c in spoken) < len(spoken)
+
     def clause(self, line: str) -> Clause | None:
         """One simple clause taken apart: the doing and what takes part in it. Nothing where a
-        word's role is not sure, or the line has no doing or no doer."""
+        word's role is not sure, or the line has no doing or no doer, or half of it or more is
+        written in other letters: a name may be («Марат Minecraft ойнайды»), a line is not."""
+        spoken = [w for w in words(line) if _spoken(w)]
+        if 2 * sum(self.foreign(w) for w in spoken) >= max(len(spoken), 1):
+            return None
         found = self.described(line)
         said = [(w, r) for w, r, _ in found if r != "small"]
         doings = [w for w, r in said if r == "doing"]

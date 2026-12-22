@@ -182,3 +182,21 @@ def test_a_forgotten_language_leaves_no_doubts(web):
     web._by_sound |= {("kk", "базар"), ("tr", "pazar")}
     web.forget_language("kk")
     assert web._by_sound == {("tr", "pazar")}
+
+
+def test_one_known_word_does_not_make_a_foreign_line_the_language(runic):
+    web = deepcopy(runic)
+    eats = _in_runes("жейді")
+    foreign = f"ᛖᚲ ᚺᛚᛖᚹᚨᚷᚨᛊᛏᛁᛉ {eats}"
+    assert web.readers["runes"].clause("ᛖᚲ ᚺᛚᛖᚹᚨᚷᚨᛊᛏᛁᛉ ᚺᛟᛚᛏᛁᛃᚨᛉ ᚺᛟᚱᚾᚨ ᛏᚨᚹᛁᛞᛟ") is None
+    assert web.readers["runes"].clause(foreign) is None and web.tell(foreign, "runes") is None
+    # in its own letters nothing but the words tells: what most of them do not is only likely
+    said = web.tell(f"{_in_runes('хундр брод')} {eats}", "runes")
+    assert said is None or said.doubt
+
+
+def test_new_names_and_a_word_in_other_letters_are_no_foreign_line(web):
+    for line, language in (("Бауыржан балықты жейді", "kk"), ("Minecraft балықты жейді", "kk"),
+                           ("Bauyrzhan balığı yiyor", "tr"), ("Bauyrzhan eats fish", "en")):
+        said = web.tell(line, language)
+        assert said is not None and not said.doubt, line
