@@ -507,6 +507,16 @@ def realize_thought(
             replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
                 f" {unread.argument.head.surface}{end[1]}"), s.text, count=1))
             for s in realize_thought(bare, patterns, limit=limit))
+    again = _said_again(thought)
+    if again is not None:
+        # «с компанией … по договору …»: two things of one kind are both said, in their order
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not again))
+        more = realize_argument(
+            again.argument, predicate_lemma=thought.predicate.lemma, role=again.role)
+        return tuple(replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
+            f" {more}{end[1]}"), s.text, count=1))
+            for s in realize_thought(bare, patterns, limit=limit)) if more else ()
     surfaces = _realize_thought_deterministic(thought, patterns, limit=limit)
     from debilgi.language import grammarian
 
@@ -533,6 +543,18 @@ def realize_thought(
     )
     rest = tuple(s for s in surfaces if " ".join(s.text.casefold().split()) != seen)
     return (network, *rest)[: max(1, min(limit, 12))]
+
+
+def _said_again(thought: ClauseThought):
+    """(``DEBILGI_THOUGHT_PARTS``) The last part of a thought whose place another one before it
+    already holds: a wording by places would say only one of them."""
+    from debilgi.config import thought_parts_enabled
+
+    if not thought_parts_enabled():
+        return None
+    held = [d.role for d in thought.dependencies]
+    return next((d for i, d in reversed(list(enumerate(thought.dependencies)))
+                 if d.argument.preposition and d.role in held[:i]), None)
 
 
 def _close_sentence(thought: ClauseThought, body: str) -> str:

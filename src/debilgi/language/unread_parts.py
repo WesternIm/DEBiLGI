@@ -27,12 +27,19 @@ _MARK = re.compile(
     rf"|\s+{_CODE}(?!\s*,\s*\d)(?=\s*(?:[,.;:!?)]|$)))")
 _THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)")
 _SHORTENED = re.compile(r"\b[^\W\d_]*[А-ЯЁA-Z]{2}[^\W\d_]*\b")
+# «ООО»: three letters alike are a drawn-out sound to the reader, so a short name of the same
+# kind that is none stands in for it while the line is read
+_DRAWN = re.compile(r"(?<!\w)(?:О{3}|O{3})(?!\w)")
+_STANDS_IN = "ТОО"
+_DATE = re.compile(r"\d{1,2}[.]\d{1,2}[.]\d{4}")
+_NUMBER = re.compile(r"\d[\d.,]*%?")
 _NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
 # A sentence ends at «!» and «?», and at a full stop after a word or a number inside the line:
 # «А.С.» and the «3.» that opens a point of a list end none.
 _SENTENCE = re.compile(
     r"(?:(?<=[!?…])|(?<=[^\W\d_]{2}[.])|(?<=[^\W_]\s\d[.])|(?<=[^\W_]\s\d\d[.])"
-    r"|(?<=[^\W_]\s\d{4}[.]))\s+")
+    r"|(?<=[^\W_]\s\d{4}[.]))\s+"
+    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])")  # «… 2026 г. Оплата …»
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
                     "participle", "adverb"})
@@ -45,7 +52,7 @@ def sentences_of(text: str) -> tuple[str, ...]:
 
 def kept_whole(thought) -> bool:
     """The thought holds a piece, a mark, a time or an amount kept as it was said."""
-    return any(d.role in {UNREAD, TIME} or "count" in dict(d.argument.head.features) or any(
+    return any(d.role in {UNREAD, TIME} or d.argument.head.part_of_speech == "number" or "count" in dict(d.argument.head.features) or any(
         m.part_of_speech == "mark" for m in d.argument.postmodifiers)
                for d in thought.dependencies)
 
@@ -103,7 +110,12 @@ def _read_sentence(text: str, read, analyze, say_back, perspective: str) -> tupl
         return re.sub(r"\s", "", said)
 
     text = _THOUSANDS.sub(whole, text)
-    as_written |= {w.casefold(): w for w in _SHORTENED.findall(text)}
+    drawn = _DRAWN.search(text)
+    if drawn and any(c.islower() for c in text) and _STANDS_IN not in text:
+        text = _DRAWN.sub(_STANDS_IN, text)
+        as_written[_STANDS_IN.casefold()] = drawn.group()
+    for word in _SHORTENED.findall(text):
+        as_written.setdefault(word.casefold(), word)
     plain, marks = without_marks(text)
     for line, pieces, more in _with_less(plain, analyze):
         if line == given:
@@ -129,12 +141,56 @@ def _read_sentence(text: str, read, analyze, say_back, perspective: str) -> tupl
         placed |= {m for m in every if any(m.word in d.argument.head.surface.casefold().split()
                                            for t in thoughts for d in t.dependencies
                                            if d.role == "condition")}
+        amounts = [m for m in every if m not in placed and _NUMBER.fullmatch(m.text)]
+        if len(amounts) == 1 and len(thoughts) == 1 and (
+                told := _amount(thoughts[0], amounts[0])) is not None:
+            thoughts, held = (told[0],), [*held, *told[1]]
+            placed |= {*amounts}
         if placed != set(every):
             return ()  # a mark whose thing was not read has nothing to stay with
         if held:
             thoughts = tuple(_holding(t, held) for t in thoughts)
         return tuple(_as_written(t, as_written) for t in thoughts) if as_written else thoughts
     return ()
+
+
+def nothing_lost(thoughts, text: str, say_back, perspective: str) -> tuple:
+    """A piece that a comma sets apart («По договору № 42-П, Смирнова …») and that no thought of
+    the line holds is kept with the thought said next to it, as what was not read."""
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+    from debilgi.language.time_spans import without_time
+
+    told = [t for t in thoughts if t.clause_kind in {"statement", "content"}]
+    if not told or len(told) != len(thoughts) or "?" in text or "," not in text:
+        return thoughts
+    held = {w.casefold() for t in thoughts for d in t.dependencies for x in (
+        d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)
+            for w in re.findall(r"[\w-]+", f"{x.surface} {x.lemma}")}
+    at = {id(t): text.casefold().find(t.predicate.surface.casefold()) for t in told}
+    lost: dict[int, list[str]] = {}
+    for found in re.finditer(r"[^,;:.!?…()]+", without_marks_kept(text)):
+        piece = found.group().strip()
+        tokens = analyze_structured_utterance(piece).tokens if piece else ()
+        if len(tokens) < 2 or tokens[0].part_of_speech != "preposition" or any(
+                t.part_of_speech in _BOUND - {"participle", "adverb"} for t in tokens) or not any(
+                t.part_of_speech == "noun" for t in tokens) or any(
+                t.surface.casefold() in held for t in tokens[1:] if t.part_of_speech in {
+                    "noun", "pronoun", "adjective", "number"}) or without_time(piece):
+            continue
+        piece = piece[:1].lower() + piece[1:].replace("\u2024", ".")
+        said = say_back(piece, perspective)
+        if said is None:
+            return ()
+        if said.casefold() == piece.casefold():
+            said = piece  # a mark keeps its letters as they were written
+        lost.setdefault(id(min(told, key=lambda t: abs(at[id(t)] - found.start()))), []).append(
+            said)
+    return tuple(_holding(t, lost[id(t)]) if id(t) in lost else t for t in thoughts)
+
+
+def without_marks_kept(text: str) -> str:
+    """The text with the stops inside its marks («12.03.2026», «А.С.») out of the way."""
+    return re.sub(r"(?<=\w)[.](?=\w)", "\u2024", text)
 
 
 def _reads_alike(thoughts, whole) -> bool:
@@ -157,7 +213,9 @@ def _as_written(thought, as_written):
         text = word.surface
         for short, full in as_written.items():
             text = re.sub(rf"(?<!\w){re.escape(short)}(?!\w)", full, text)
-        return word if text == word.surface else replace(word, surface=text)
+        lemma = as_written[_STANDS_IN.casefold()].casefold() if (
+            word.lemma.casefold() == _STANDS_IN.casefold() in as_written) else word.lemma
+        return word if text == word.surface else replace(word, surface=text, lemma=lemma)
 
     return replace(thought, dependencies=tuple(replace(d, argument=replace(
         d.argument, head=said(d.argument.head),
@@ -198,7 +256,8 @@ def _with_less(text: str, analyze):
 
 def _pieces(text: str, structure):
     """What of a line may be set aside: a preposition with what it brings along, or a noun the
-    reader found no place for whose form says it neither does nor is done to. The longest come first, so nothing is torn in two.
+    reader found no place for whose form says it neither does nor is done to. The longest come
+    first, so nothing is torn in two.
     What stands between a thing and the doing is said of that thing (``owned``)."""
     from debilgi.language.semantic_graph import _token_starts
 
@@ -287,11 +346,13 @@ def _marked(thoughts, marks, structure):
 
     def joined(d):
         after = []
+        described = d.argument.head.part_of_speech in {"adjective", "participle", "verb"}
         for word in (d.argument.head, *d.argument.postmodifiers):
             if word is not d.argument.head:
                 after.append(word)
             for mark in marks:
-                if fits(mark, word, d.role):
+                if fits(mark, word, d.role) and not (  # «должна 300»: no name of what she is
+                        described and _NUMBER.fullmatch(mark.text)):
                     placed.add(mark)
                     after.append(ConceptLexeme(mark.text.casefold(), mark.text, "mark"))
         return replace(d, argument=replace(d.argument, postmodifiers=tuple(after)))
@@ -299,6 +360,31 @@ def _marked(thoughts, marks, structure):
     made = tuple(replace(t, dependencies=tuple(joined(d) for d in t.dependencies))
                  for t in thoughts)
     return made, placed
+
+
+def _amount(thought, mark):
+    """«Вася заплатил 5000.»: a bare number after a doing is what was done to; after a doing that
+    takes nothing it stays as it was said. The thought and the pieces to keep with it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.productive_nlg import (
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
+    )
+
+    said = {thought.predicate, *(d.argument.head for d in thought.dependencies
+                                 if d.role in {"predicate_complement", "action_complement"})}
+    if not any(mark.word in {w.surface.casefold(), w.lemma} for w in said):
+        return None
+    if _DATE.fullmatch(mark.text):
+        return replace(thought, dependencies=(*thought.dependencies, SemanticDependency(
+            TIME, ConceptArgument(ConceptLexeme(mark.text, mark.text, "clause"))))), []
+    takes = any("tran" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(mark.word)[:1])
+    if not takes or any(d.role == "direct_object" for d in thought.dependencies):
+        return thought, [mark.text]
+    return replace(thought, dependencies=(*thought.dependencies, SemanticDependency(
+        "direct_object", ConceptArgument(ConceptLexeme(
+            mark.text, mark.text, "number"), grammatical_case="accusative")))), []
 
 
 def _with_marks(piece: str, marks) -> str:

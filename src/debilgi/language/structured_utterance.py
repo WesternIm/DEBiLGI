@@ -311,6 +311,8 @@ def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = Fa
     nominative (the form a clause takes for a subject or a predicate noun); right after a noun
     the genitive comes first («сестра Кати»); a name with a form for each case comes before one
     that never changes («Ани» of «Аня», not the name «Ани»)."""
+    if opening and reading is not None and reading.part_of_speech in {"preposition", "conjunction"}:
+        return reading  # «По договору …»: every first word has a capital, and «По» is a river
     names = [a for a in alternatives if _NAME_GRAMMEMES & set(a.grammemes)]
     if reading is not None and _NAME_GRAMMEMES & set(reading.grammemes) and (
             "Fixd" not in reading.grammemes) and not (

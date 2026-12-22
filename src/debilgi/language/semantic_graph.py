@@ -670,8 +670,10 @@ def read_thoughts(
                                  _said_to_speaker, perspective)
     if thoughts and thought_parts_enabled():
         from debilgi.language.soundness import sound
+        from debilgi.language.unread_parts import nothing_lost
 
-        thoughts = sound(thoughts, text.text if isinstance(text, StructuredUtterance) else text)
+        line = text.text if isinstance(text, StructuredUtterance) else text
+        thoughts = nothing_lost(sound(thoughts, line), line, _said_to_speaker, perspective)
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts
@@ -1598,8 +1600,7 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             != dict(question.predicate.features).get("tense", "present")):
         return None
     held = {d.role: d.argument for d in fact.dependencies}
-    if TIME in held:
-        question = _asks_when(question)
+    question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
     for dep in question.dependencies:
         if dep.role == question.focus_role:
             continue
@@ -1613,6 +1614,26 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             held[question.focus_role]):
         return None
     return _filled(question, fact)
+
+
+def _amounts_to(argument: ConceptArgument) -> bool:
+    """A bare number, or a thing with its number («5000 тенге», «2 билета»)."""
+    return any(w.surface[:1].isdigit() for w in (argument.head, *argument.modifiers)) or (
+        "count" in dict(argument.head.features))
+
+
+def _asks_how_many(question: ClauseThought, held: dict) -> ClauseThought:
+    """«Сколько заплатил», «сколько стоит» ask for the amount a record holds, wherever it is."""
+    if question.focus_role not in {None, "manner"} or not any(
+            d.role == "manner" and d.argument.head.lemma == "сколько"
+            for d in question.dependencies):
+        return question
+    where = next((r for r in ("direct_object", "unread", "predicate_complement")
+                  if r in held and _amounts_to(held[r])), None)
+    return question if where is None else replace(
+        question, focus_role=where, dependencies=tuple(
+            replace(d, role=where) if d.argument.head.lemma == "сколько" else d
+            for d in question.dependencies))
 
 
 def _asks_when(question: ClauseThought) -> ClauseThought:
@@ -1657,14 +1678,14 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     # (parts) what the record says word for word is said with it: the mark a thing carries, and
     # the piece no one understood
     held = {d.role: d.argument for d in fact.dependencies}
-    if TIME in held:
-        question = _asks_when(question)
+    question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
     told = tuple(
         replace(d, argument=held[d.role]) if d.role != question.focus_role and d.role in held and (
             "count" in dict(held[d.role].head.features) or any(
                 m.part_of_speech == MARK for m in held[d.role].postmodifiers))
         else d for d in question.dependencies) + tuple(
-        d for d in fact.dependencies if d.role == "unread" or d.role == TIME and not any(
+        d for d in fact.dependencies if d.role == "unread" != question.focus_role or (
+            d.role == TIME) and not any(
             q.role == TIME for q in question.dependencies))
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
