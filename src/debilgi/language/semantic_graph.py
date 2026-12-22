@@ -39,6 +39,7 @@ from debilgi.language.structured_utterance import (
     TokenInterpretation,
     analyze_structured_utterance,
 )
+from debilgi.language.time_spans import TIME, told_apart
 from debilgi.language.tokenizer import tokenize
 
 _UNSUPPORTED = {
@@ -1544,7 +1545,7 @@ def _same_marked(asked: ConceptArgument, held: ConceptArgument) -> bool:
     № 43-П» does not; «Омега» is the «ТОО «Омега»» by the name it carries."""
     marks = [m for m in held.postmodifiers if m.part_of_speech == MARK]
     if not marks:
-        return False
+        return _same_counted(asked, held)
     plain = replace(held, postmodifiers=tuple(
         m for m in held.postmodifiers if m.part_of_speech != MARK))
     asked_marks = {m.lemma for m in asked.postmodifiers if m.part_of_speech == MARK}
@@ -1554,6 +1555,18 @@ def _same_marked(asked: ConceptArgument, held: ConceptArgument) -> bool:
         return asked_marks <= {m.lemma for m in marks}
     return not bare.modifiers and not bare.postmodifiers and bare.preposition == (
         held.preposition) and any(m.lemma.strip("«»\"“”") == bare.head.lemma for m in marks)
+
+
+def _same_counted(asked: ConceptArgument, held: ConceptArgument) -> bool:
+    """«Кто купил билеты?» asks of «2 билета» too, and «кто купил цемент?» of «40 тонн цемента»:
+    the answer says how much."""
+    if "count" not in dict(held.head.features) or asked.preposition != held.preposition or any(
+            m.part_of_speech == "number" for m in asked.modifiers):
+        return False
+    uncounted = replace(held, modifiers=tuple(
+        m for m in held.modifiers if m.part_of_speech != "number"))
+    return _same_thing(asked, uncounted) or not (asked.modifiers or asked.postmodifiers) and any(
+        m.lemma == asked.head.lemma for m in held.postmodifiers)
 
 
 def _identities(facts) -> tuple[tuple[ConceptArgument, ConceptArgument], ...]:
@@ -1581,6 +1594,8 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             != dict(question.predicate.features).get("tense", "present")):
         return None
     held = {d.role: d.argument for d in fact.dependencies}
+    if TIME in held:
+        question = _asks_when(question)
     for dep in question.dependencies:
         if dep.role == question.focus_role:
             continue
@@ -1596,6 +1611,15 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
     return _filled(question, fact)
 
 
+def _asks_when(question: ClauseThought) -> ClauseThought:
+    """«Когда» asks for the time where a record tells one apart (``time_spans``)."""
+    return replace(question, focus_role=TIME, dependencies=tuple(
+        replace(d, role=TIME) if d.role == question.focus_role else d
+        for d in question.dependencies)) if question.focus_role == "manner" and any(
+        d.role == "manner" and d.argument.head.lemma == "когда"
+        for d in question.dependencies) else question
+
+
 def _same_case(asked: ConceptArgument, found: ConceptArgument) -> bool:
     """(``DEBILGI_THOUGHT_READING``) The asked place is filled only by a thing in the case it
     is asked in: «кем работает?» by «пилотом», never «что работает?». A place with a
@@ -1606,6 +1630,8 @@ def _same_case(asked: ConceptArgument, found: ConceptArgument) -> bool:
         return True
     if not (asked.grammatical_case and found.grammatical_case):
         return True
+    if "count" in dict(found.head.features):
+        return True  # «2 билета»: the form is the one its number asks for
     return bool(_cases_of(asked) & _cases_of(found))
 
 
@@ -1627,11 +1653,15 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     # (parts) what the record says word for word is said with it: the mark a thing carries, and
     # the piece no one understood
     held = {d.role: d.argument for d in fact.dependencies}
+    if TIME in held:
+        question = _asks_when(question)
     told = tuple(
-        replace(d, argument=held[d.role]) if d.role != question.focus_role and any(
-            m.part_of_speech == MARK for m in getattr(held.get(d.role), "postmodifiers", ()))
+        replace(d, argument=held[d.role]) if d.role != question.focus_role and d.role in held and (
+            "count" in dict(held[d.role].head.features) or any(
+                m.part_of_speech == MARK for m in held[d.role].postmodifiers))
         else d for d in question.dependencies) + tuple(
-        d for d in fact.dependencies if d.role == "unread")
+        d for d in fact.dependencies if d.role == "unread" or d.role == TIME and not any(
+            q.role == TIME for q in question.dependencies))
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
                        dependencies=told)
@@ -3309,6 +3339,7 @@ class Hearsay:
 
 
 @lru_cache(maxsize=2048)
+@told_apart
 def parse_proposition(
     text: str | StructuredUtterance,
     *,
@@ -3371,9 +3402,14 @@ def parse_proposition(
     ):
         return None
     unsupported = _UNSUPPORTED - {"бы"} if irrealis else _UNSUPPORTED
-    if any(t.lemma in unsupported or t.surface in {"«", "»", '"'} for t in tokens):
+    from debilgi.config import thought_content_enabled, thought_parts_enabled
+
+    # («Когда Оля купила билеты?»: the word that asks opens no other clause)
+    asks_when = c.question_target_index if (
+        allow_question and "?" in text and thought_parts_enabled()) else None
+    if any(t.lemma in unsupported and not (t.lemma == "когда" and t.index == asks_when)
+           or t.surface in {"«", "»", '"'} for t in tokens):
         return None
-    from debilgi.config import thought_content_enabled
 
     if (evaluation or definition) and (thought_content_enabled() or language):
         from debilgi.language.evaluative_reading import read_evaluative

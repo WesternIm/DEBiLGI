@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
+from debilgi.language.time_spans import TIME
+
 UNREAD = "unread"
 _MOST_PIECES = 2
 # where a line stands in a list, which says nothing of what it tells
@@ -42,8 +44,9 @@ def sentences_of(text: str) -> tuple[str, ...]:
 
 
 def kept_whole(thought) -> bool:
-    """The thought holds a piece or a mark kept word for word."""
-    return any(d.role == UNREAD or any(m.part_of_speech == "mark" for m in d.argument.postmodifiers)
+    """The thought holds a piece, a mark, a time or an amount kept as it was said."""
+    return any(d.role in {UNREAD, TIME} or "count" in dict(d.argument.head.features) or any(
+        m.part_of_speech == "mark" for m in d.argument.postmodifiers)
                for d in thought.dependencies)
 
 
@@ -194,8 +197,8 @@ def _with_less(text: str, analyze):
 
 
 def _pieces(text: str, structure):
-    """What of a line may be set aside: a preposition with what it brings along, a counted thing
-    or a noun the reader found no place for. The longest come first, so nothing is torn in two.
+    """What of a line may be set aside: a preposition with what it brings along, or a noun the
+    reader found no place for whose form says it neither does nor is done to. The longest come first, so nothing is torn in two.
     What stands between a thing and the doing is said of that thing (``owned``)."""
     from debilgi.language.semantic_graph import _token_starts
 
@@ -211,10 +214,6 @@ def _pieces(text: str, structure):
             end = _phrase_end(tokens, i + 1)
             if end is not None:
                 found.append((i, end, after and i < doing))
-        elif token.part_of_speech == "number" and i + 1 < len(tokens) and (
-                tokens[i + 1].part_of_speech == "noun"):
-            if not i or tokens[i - 1].part_of_speech != "preposition":
-                found.append((i, i + 2, False))
         elif token.part_of_speech == "noun" and after and text[starts[i]].isupper() and dict(
                 token.grammatical_features).get("case") == "nominative":
             found.append((i, i + 1, True))  # «компания Вектор»: what the thing is called
@@ -231,7 +230,8 @@ def _pieces(text: str, structure):
             after = after and first == i and token.part_of_speech == "noun"
             case = dict(token.grammatical_features).get("case")
             # who does and what is done to are the heart of a thought and never set aside
-            if after or case in {"instrumental", "dative", "genitive"}:
+            # (a thing in the genitive with no owner or count may well be what is done to)
+            if after or case in {"instrumental", "dative"}:
                 found.append((first, i + 1, after))
     for first, last, owned in sorted(found, key=lambda span: span[0] - span[1]):
         if first and tokens[first - 1].part_of_speech in {"particle", "conjunction"}:

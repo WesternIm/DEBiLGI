@@ -54,6 +54,7 @@ from debilgi.language.structured_utterance import (
     TokenInterpretation,
     analyze_structured_utterance,
 )
+from debilgi.language.time_spans import told_apart
 from debilgi.language.valency import ValencySlot, predicate_valency
 
 _CONTENT_PREDICATES = frozenset(
@@ -1365,6 +1366,7 @@ def _lexeme(token: TokenInterpretation, *, speaker: str | None = None) -> Concep
     )
 
 
+@told_apart
 def statement_thought(
     text: str | StructuredUtterance, *, speaker: str | None = None
 ) -> ClauseThought | None:
