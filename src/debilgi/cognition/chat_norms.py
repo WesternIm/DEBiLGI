@@ -45,13 +45,18 @@ def _lemmas(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def reaction_kind(prompt: str, answer: str) -> str | None:
+def reaction_kind(prompt: str, answer: str, weights=None) -> str | None:
     """How the other person took a turn: hostile (an attack on the speaker — read after an attack
     when the turn itself was one), friendly (laughter) or None (no signal)."""
     from debilgi.cognition.affect import hostility_cues
     from debilgi.language.pragmatics import analyze_pragmatics
 
-    if hostility_cues(answer, bool(hostility_cues(prompt))):
+    if weights is not None:
+        from debilgi.cognition.banter import laughs
+
+        if laughs(answer):  # («сам дебил ахах»: whoever laughs was not attacked)
+            return FRIENDLY
+    if hostility_cues(answer, bool(hostility_cues(prompt, False, None, weights)), None, weights):
         return HOSTILE
     if "amusement" in analyze_pragmatics(answer).functions:
         return FRIENDLY
@@ -119,7 +124,7 @@ async def consolidate(database, guild_id: int, now: datetime) -> int:
     half_life = social_half_life()
     rows = await database.fetchall(
         """SELECT p.content AS prompt, a.content AS answer, a.actor_id AS reactor,
-                  x.observed_at AS observed_at
+                  p.actor_id AS speaker, x.observed_at AS observed_at
            FROM language_observed_exchanges x
            JOIN language_discourse_turns p ON p.source_id = x.prompt_event_id
            JOIN language_discourse_turns a ON a.source_id = x.answer_event_id
@@ -135,8 +140,18 @@ async def consolidate(database, guild_id: int, now: datetime) -> int:
         (guild_id, now.isoformat(), (now - timedelta(seconds=6 * half_life)).isoformat()))
     # one person, one vote per word and side (the latest reaction of theirs weighs)
     votes: dict[str, dict[str, dict[int, float]]] = {}
-    for row in rows:
-        kind = reaction_kind(row["prompt"] or "", row["answer"] or "")
+    from debilgi.cognition import banter, word_weight
+
+    weights = word_weight.for_guild(guild_id)
+    jabs = [False] * len(rows) if weights is None else banter.read_exchanges(
+        ((r["speaker"], r["prompt"] or "", r["reactor"], r["answer"] or "") for r in rows), weights)
+    for row, jab in zip(rows, jabs, strict=True):
+        kind = reaction_kind(row["prompt"] or "", row["answer"] or "", weights)
+        if jab is not False:
+            # (``DEBILGI_THOUGHT_WEIGHT``) a jab laughed off is the play of these two, and says
+            # nothing of how the word lands from anyone else; one nobody can read yet votes for
+            # neither side
+            kind = HOSTILE if jab == banter.HURT else None
         if kind is None:
             continue
         age = max(0.0, (now - datetime.fromisoformat(row["observed_at"])).total_seconds())

@@ -2312,6 +2312,10 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                              alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
+    if kind not in {"answer", "guess"} and context.word_weights is not None:
+        felt = _felt_on_records(asked[0], held, context.word_weights)
+        if felt is not None:
+            kind, thought = "guess", felt
     from debilgi.config import thought_speech_enabled
 
     if thought_speech_enabled() and kind in {"held", "unknown"}:
@@ -2337,6 +2341,36 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         for r, t in held if repr(proposition_key(t)) in used)
     return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
                         "infer_on_records", premises, goal.question_word),)
+
+
+def _felt_on_records(asked, held, weights):
+    """(``DEBILGI_THOUGHT_WEIGHT``) «Петя обиделся?» with nothing told of it, but a word told of
+    Петя: a bad word is unpleasant to whoever it is said of, a good one pleasant, so a feeling of
+    the same side is guessed and one of the other side is guessed not to be. The latest such word
+    counts. None when the question is not about someone's feeling or no such word was told."""
+    from debilgi.cognition.affect import felt_valence
+    from debilgi.cognition.word_weight import feeling_sign
+
+    feeling = feeling_sign(asked.predicate.lemma, weights)
+    if feeling is None or asked.focus_role is not None:
+        return None
+    roles = {d.role: d.argument.head.lemma for d in asked.dependencies}
+    whose = roles.get("indirect_object") or roles.get("subject")
+    if whose is None or set(roles) - {"subject", "indirect_object"}:
+        return None
+    for _, told in reversed(held):
+        named = {d.role: d.argument.head.lemma for d in told.dependencies}
+        word = named.get("predicate_complement")
+        if told.predicate.lemma != "быть" or named.get("subject") != whose or not word:
+            continue
+        sign = felt_valence(word, weights)
+        if sign:
+            same = (sign * feeling > 0) != told.negated
+            return replace(
+                asked, clause_kind="statement", negated=not same,
+                evidence=(*asked.evidence, "guess", f"felt_from:{word}",
+                          "answer_on:" + repr(proposition_key(told))))
+    return None
 
 
 def _either_on_records(asked, held, goal) -> tuple[DerivedPlan, ...]:

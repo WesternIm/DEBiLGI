@@ -287,6 +287,10 @@ class RussianMorphology:
         self._analyzer = pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
         self._spelling_correction = lru_cache(maxsize=32768)(self._spelling_correction)
 
+    def knows(self, word: str) -> bool:
+        """Is this very form in the dictionary (no correction of its spelling)?"""
+        return self._analyzer is not None and self._analyzer.word_is_known(normalize_word(word))
+
     @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
         normalized = normalize_word(word)

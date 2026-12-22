@@ -1550,6 +1550,7 @@ class SafeMentionReplyService:
             from debilgi.config import thought_answer_enabled
 
             if thought_answer_enabled():
+                from debilgi.cognition import word_weight
                 from debilgi.language import distributional
 
                 # (answer on records) the rules of this server and its words for not sure
@@ -1560,6 +1561,7 @@ class SafeMentionReplyService:
                     written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
                         str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
+                    word_weights=word_weight.for_guild(event.guild_id),
                 )
                 from debilgi.config import thought_dispute_enabled, thought_revision_enabled
 
