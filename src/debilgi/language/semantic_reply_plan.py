@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
-
 EXPRESS_LACK_OF_UNDERSTANDING = "express_lack_of_understanding"
 REQUEST_CLARIFICATION = "request_clarification"
 

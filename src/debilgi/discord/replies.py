@@ -19,6 +19,7 @@ from debilgi.cognition.affect import AffectRepository
 from debilgi.cognition.core_repository import CognitiveRepository
 from debilgi.cognition.dialogue_tasks import DialogueTaskRepository, task_candidate_metadata
 from debilgi.cognition.models import ActionIntent, ActionType
+from debilgi.config import thought_roles_enabled
 from debilgi.dataset.self_dataset import SelfDatasetRepository
 from debilgi.events.models import Event
 from debilgi.experience.consolidation import ExperienceConsolidator
@@ -71,7 +72,6 @@ from debilgi.language.reference_answers import unrequested_definition
 from debilgi.language.request_focus import supported_alternative
 from debilgi.language.research_wait import LexicalResearchPending
 from debilgi.language.response_requirements import response_requirement
-from debilgi.config import thought_roles_enabled
 from debilgi.language.response_trace import ResponseTraceRepository
 from debilgi.language.semantic_assimilation import (
     SemanticAssimilationService,
