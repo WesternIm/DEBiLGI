@@ -44,15 +44,6 @@ def test_with_nothing_said_of_itself_it_does_not_know(self_on):
     assert _answer("что ты любишь?", []) == []
 
 
-def test_no_ready_view_of_itself(self_on):
-    from debilgi.language.self_state_reasoning import analyze_self_state, reason_about_self_state
-
-    frame = analyze_self_state(analyze_structured_utterance("Что ты чувствуешь?"))
-    result = reason_about_self_state(frame, SimpleNamespace(
-        known_terms=(), sufficient=True))
-    assert result.thought is None and "self_not_observed" in result.evidence
-
-
 def test_where_it_lives_is_also_its_own_word(self_on):
     history = [_turn("Я люблю собак.", 1), _turn("Я живу в Алматы.", 2)]
     assert _answer("где ты живёшь?", history) == ["Я живу в Алматы."]

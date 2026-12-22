@@ -1,12 +1,10 @@
 import pytest
 
 from debilgi.language.content import content_lemmas
-from debilgi.language.dialogue_acts import analyze_dialogue_act
-from debilgi.language.dialogue_move_planner import plan_dialogue_moves
+from debilgi.language.dialogue_obligations import resolve_dialogue_exchange
 from debilgi.language.morphology import RussianMorphology
 from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.recovery import is_clarification_request
-from debilgi.language.structured_utterance import analyze_structured_utterance
 from debilgi.language.tokenizer import tokenize
 
 
@@ -17,17 +15,10 @@ def test_clarification_is_not_spelling_corrected_to_fiction(prompt):
     assert "всмысле" not in tokenize(prompt)
 
 
-def plans(prompt, context=()):
-    structure = analyze_structured_utterance(prompt)
-    return plan_dialogue_moves(analyze_dialogue_act(structure), structure=structure,
-                              prompt=prompt, context_messages=context)
-
-
 def test_definition_reply_binds_previous_word_and_preserves_purpose():
-    result = plans("Это бумага такая для гигиены", ("Что ты подразумеваешь под «салфетка»?",))
-    assert len(result) == 1
-    assert result[0].strategy == "resolve_dialogue_obligation"
-    text = realize_thought(result[0].thought, limit=1)[0].text
+    bound = resolve_dialogue_exchange(
+        "Это бумага такая для гигиены", ("Что ты подразумеваешь под «салфетка»?",))
+    text = realize_thought(bound.bound_proposition, limit=1)[0].text
     assert "Салфетка" in text and "бумагой" in text and "для гигиены" in text
     assert text.endswith("?")
 
@@ -39,13 +30,12 @@ def test_definition_reply_binds_previous_word_and_preserves_purpose():
     ("Это бумага", ()),
 ])
 def test_definition_binding_does_not_invent_missing_or_qualified_reference(prompt, context):
-    assert all(p.strategy != "resolve_dialogue_obligation" for p in plans(prompt, context))
+    exchange = resolve_dialogue_exchange(prompt, context)
+    assert exchange is None or exchange.bound_proposition is None
 
 
 def test_pronoun_is_not_a_word_meaning_gap():
     assert "этот" not in content_lemmas("Это бумага такая для гигиены")
-    result = plans("Это бумага такая для гигиены")
-    assert not any(p.strategy == "ask_semantic_scope" and "этот" in p.key_points for p in result)
 
 
 def test_repeated_sentence_does_not_rescore_all_tokens(monkeypatch):

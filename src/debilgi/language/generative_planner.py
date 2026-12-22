@@ -1284,37 +1284,28 @@ def response_act_plan(context, decision, forms=()):
             (),
         )
     if decision.mode == "free_form":
-        from debilgi.language.affective_stance import reaction_alignment
-        from debilgi.language.dialogue_acts import analyze_dialogue_act
-        from debilgi.language.dialogue_move_planner import plan_dialogue_moves
-
         review = decision.selection_context or {}
         forms = tuple(
             replace(f, component="core") if f.recovery_only else f
             for f in forms
             if not f.recovery_only or review.get("phase") in {"tone", "clarification"}
         )
-        moves = plan_dialogue_moves(
-            analyze_dialogue_act(context.structure),
-            prompt=context.prompt,
-            observed_forms=tuple(
-                f
-                for f in forms
-                if f.component != "core"
-                or decision.target_meaning is None
-                or f.meaning == decision.target_meaning
-            ),
-            reaction_act=decision.act,
-            allow_hook_question=decision.allow_hook_question,
-            alignment=reaction_alignment(
-                form=context.turn_form,
-                affect_features=context.affect_features,
-                personality=context.personality,
-            ),
-        )
-        if not moves:
+        cores = [f for f in forms if f.component == "core"
+                 and (decision.target_meaning is None or f.meaning == decision.target_meaning)
+                 and (f.clause_kind != "question" or decision.allow_hook_question)]
+        # Input features have already propagated through the learned exchange graph: the
+        # strongest meaning is bound without a table of acts and their priorities.
+        winner = max(cores, key=lambda f: (f.activation, f.relevance, f.support,
+                                           f.rule_id or ""), default=None)
+        if winner is None:
             return None
-        confidence = decision.activation or moves[0].thought.confidence
+        act = ClauseThought(
+            ConceptLexeme(winner.meaning, winner.meaning, "dialogue_act"), (),
+            clause_kind="fragment", predicate_class="dialogue_act",
+            evidence=tuple(dict.fromkeys(
+                e for f in forms if f.meaning == winner.meaning for e in f.evidence_ids)),
+        )
+        confidence = decision.activation or (winner.activation if winner.rule_id else 1.0)
         if review.get("enabled"):
             seen, members, residual = set(), [], 1.0
             for f in sorted(forms, key=lambda f: -f.activation):
@@ -1339,7 +1330,7 @@ def response_act_plan(context, decision, forms=()):
                 "strength": confidence,
                 "independent_sources": len(seen),
             }
-        thought = replace(moves[0].thought, confidence=confidence)
+        thought = replace(act, confidence=confidence)
         return DerivedPlan(
             MessagePlan(
                 goal,
@@ -1350,7 +1341,7 @@ def response_act_plan(context, decision, forms=()):
                 hypothesis=decision.hypothesis,
                 deliberation=review,
             ),
-            "compose_reaction:" + moves[0].move,
+            "compose_reaction:" + winner.meaning,
             (),
         )
     return None

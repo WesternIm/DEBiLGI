@@ -15,10 +15,7 @@ from debilgi.language.productive_nlg import (
     SemanticDependency,
     realize_thought,
 )
-from debilgi.language.question_reasoning import SemanticQuestionFrame
-from debilgi.language.relation_reasoning import RelationQuestionFrame
 from debilgi.language.repair_signals import signals_prior_answer_correction
-from debilgi.language.self_state_reasoning import SelfStateFrame
 from debilgi.language.structured_utterance import StructuredUtterance
 from debilgi.language.tokenizer import tokenize
 from debilgi.social.models import SocialReaction
@@ -211,9 +208,6 @@ def analyze_dialogue_act(
     *,
     pragmatics: PragmaticAnalysis | None = None,
     reaction: SocialReaction | None = None,
-    semantic_question: SemanticQuestionFrame | None = None,
-    relation_question: RelationQuestionFrame | None = None,
-    self_state: SelfStateFrame | None = None,
 ) -> DialogueActFrame:
     """Turn syntax, social evidence and pragmatics into one response contract."""
 
@@ -455,109 +449,6 @@ def analyze_dialogue_act(
                 evidence=("construction:evaluative_copular_question",),
             )
 
-    if semantic_question is not None and semantic_question.complete:
-        return DialogueActFrame(
-            kind=(
-                "alternative_choice"
-                if semantic_question.kind == "choice"
-                else "alternative_comparison"
-            ),
-            response_obligation="select_or_compare",
-            subject=subject or (clause.implicit_subject if clause else None),
-            predicate=predicate,
-            objects=semantic_question.alternative_surfaces,
-            polarity=0.0,
-            register=register,
-            complete=True,
-            confidence=semantic_question.confidence,
-            evidence=("alternative_pair", "question"),
-        )
-
-    if relation_question is not None and relation_question.complete:
-        return DialogueActFrame(
-            kind="relation_question",
-            response_obligation="resolve_relation",
-            subject=relation_question.holder_lemma,
-            predicate=predicate,
-            objects=(relation_question.object_surface,),
-            polarity=0.0,
-            register=register,
-            complete=True,
-            confidence=relation_question.confidence,
-            evidence=(f"relation:{relation_question.relation}",),
-        )
-    if (
-        self_state is not None
-        and self_state.complete
-        and self_state.clause_kind == "question"
-        and self_state.experiencer_kind == "self"
-    ):
-        return DialogueActFrame(
-            kind=(
-                "self_reflection_question"
-                if self_state.state == "self_reflection"
-                else "self_state_question"
-            ),
-            response_obligation=(
-                "express_position"
-                if self_state.state == "self_reflection"
-                else "resolve_self_state"
-            ),
-            subject=self_state.experiencer_kind,
-            predicate=self_state.predicate_lemma,
-            objects=self_state.target_lemmas,
-            polarity=0.0,
-            register=register,
-            complete=True,
-            confidence=self_state.confidence,
-            evidence=(f"self_state:{self_state.state}",),
-        )
-    if (
-        self_state is not None
-        and self_state.complete
-        and self_state.clause_kind == "statement"
-        and self_state.experiencer_kind == "self"
-    ):
-        return DialogueActFrame(
-            kind=(
-                "self_evaluation"
-                if self_state.state == "self_role_assessment"
-                else "self_state_attribution"
-            ),
-            response_obligation=(
-                "respond_to_evaluation"
-                if self_state.state == "self_role_assessment"
-                else "resolve_self_state"
-            ),
-            subject="addressee",
-            predicate=self_state.predicate_lemma,
-            objects=self_state.target_lemmas,
-            polarity=positive - negative,
-            register=register,
-            complete=True,
-            confidence=self_state.confidence,
-            evidence=(f"contextual_self_state:{self_state.state}",),
-        )
-    if (
-        self_state is not None
-        and self_state.complete
-        and self_state.clause_kind == "statement"
-        and self_state.experiencer_kind == "speaker"
-        and self_state.state == "understanding"
-        and self_state.negated
-    ):
-        return DialogueActFrame(
-            kind="understanding_failure_report",
-            response_obligation="repair_understanding",
-            subject="speaker",
-            predicate=self_state.predicate_lemma,
-            objects=self_state.target_lemmas,
-            polarity=-1.0,
-            register=register,
-            complete=True,
-            confidence=self_state.confidence,
-            evidence=("speaker_reported_misunderstanding",),
-        )
     is_question = question_clause is not None
     if is_question:
         complete = bool(
