@@ -30,6 +30,7 @@ from debilgi.language.marks import (
     LanguageMarks,
     Telling,
     apart,
+    falls,
     scene,
     telling_in_russian,
     whole_clause,
@@ -301,42 +302,33 @@ class ConceptWeb:
         the one it is said to. «Not» turns what someone is round."""
         reader = self.readers.get(language)
         said = self.read(line, language)
+        state = said is not None and said.state
+        parts = [(self._russian(word, role) if reader is None
+                  else self._of(language, word, role), role) for word, role in (
+            (word, role or "small") for word, role in (
+                telling_in_russian(line).words if reader is None
+                else ((word, role) for word, role, _ in reader.described(line))))
+            if role != "small"]
+        if state:
+            # (what the line says someone is was settled by reading the whole of it)
+            inside = {d.argument.head.lemma for d in said.thought.dependencies
+                      if d.role == "subject"}
+            parts = [(word, "doing" if word == said.thought.predicate.lemma else
+                      "who" if word in inside else role) for word, role in parts]
         found = []
-
-        def node(word: str, role: str) -> str:
-            return (self._russian(word, role) if reader is None
-                    else self._of(language, word, role))
-
-        def lands(word: str, on: str, turn: bool = False) -> None:
+        for at, on, turn in falls(
+                [(role, None if len(parts) == 1 else word not in self.persons
+                  and bool(self.someone(word))) for word, role in parts],
+                state, state and said.thought.negated):
+            word, whom = parts[at][0], None if on is None else parts[on][0]
             sign = self.signs.get(word)
             if not sign:
-                return
-            someone = self.someone(on)
-            where = self.persons.get(on) or (
+                continue
+            someone = whom and self.someone(whom)
+            where = "addressee" if whom is None else self.persons.get(whom) or (
                 "unknown" if someone is None else "person" if someone else "thing")
             found.append(Landing(word, -sign if turn else sign, where,
-                                 None if on in self.persons else on))
-
-        parts = [(node(word, role or "small"), role) for word, role in (
-            telling_in_russian(line).words if reader is None
-            else ((word, role) for word, role, _ in reader.described(line)))
-            if role != "small"]
-        if len(parts) == 1:
-            sign = self.signs.get(parts[0][0])
-            return (Landing(parts[0][0], sign, "addressee", None),) if sign else ()
-        if said is not None and said.state:
-            who = next(d.argument.head.lemma for d in said.thought.dependencies
-                       if d.role == "subject")
-            for word in (*said.kinds, said.thought.predicate):
-                lands(word.lemma, who, said.thought.negated)
-        # what stands right before the name of a thing describes it, whatever else is in the line
-        for at, (word, role) in enumerate(parts):
-            if role == "kind":
-                on = next((n for n, r in parts[at + 1:] if r != "kind"), None)
-                if on is not None and dict(parts[at + 1:]).get(on) in _THINGS:
-                    lands(word, on)
-            elif role in _THINGS and word not in self.persons and self.someone(word):
-                lands(word, word)
+                                 None if whom is None or whom in self.persons else whom))
         return tuple(found)
 
     # reading
@@ -492,7 +484,6 @@ class _Nodes:
 
 
 # the roles of what takes part in a doing: what a word before it can describe
-_THINGS = frozenset({"who", "what", "to", "at", "from", "with", "about"})
 # who talks, in the language the first lesson starts from; the nodes then carry it to the others
 _TALKERS = {"ты": "addressee", "вы": "addressee", "я": "speaker", "мы": "speaker"}
 

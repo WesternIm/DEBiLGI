@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -122,6 +123,11 @@ _SMALL_PARTS = {"preposition", "conjunction", "particle", "interjection"}
 
 def telling_in_russian(line: str) -> Telling:
     """A Russian line through the agent's usual reader, its cases put into roles."""
+    return told_words(line)[0]
+
+
+def told_words(line: str) -> tuple[Telling, tuple]:
+    """``telling_in_russian`` and the word of the line behind each of its words."""
     structure = analyze_structured_utterance(line, whole=True)
     tokens = structure.tokens
     before = {}
@@ -167,7 +173,8 @@ def telling_in_russian(line: str) -> Telling:
         said.append((token.lemma, role))
         nominative.append(case == "nominative")
     state = not any(role == "doing" for _, role in said) and _find_state(said, nominative)
-    return Telling(tuple(said), any(c.negated for c in structure.clauses), tense, asked, state)
+    return (Telling(tuple(said), any(c.negated for c in structure.clauses), tense, asked, state),
+            tuple(t for t in tokens if _spoken(t.surface)))
 
 
 def _find_state(said: list[tuple[str, str | None]], nominative: list[bool]) -> bool:
@@ -175,11 +182,14 @@ def _find_state(said: list[tuple[str, str | None]], nominative: list[bool]) -> b
     first noun as «who» and the last word as the doing, in place."""
     named = [i for i, (_, role) in enumerate(said) if role in {None, "who"} and nominative[i]]
     # («этот нож тупой»: the last word may read as another case, but it has no noun to describe)
-    if not named or named[0] == len(said) - 1 or not (
-            said[-1][1] == "kind" or nominative[-1] and said[-1][1] in {None, "who"}):
+    last = len(said) - 1
+    while last > 0 and said[last][1] in {"how", "small"}:
+        last -= 1  # («он не дорогой особо»)
+    if not named or named[0] >= last or not (
+            said[last][1] == "kind" or nominative[last] and said[last][1] in {None, "who"}):
         return False
     said[named[0]] = (said[named[0]][0], "who")
-    said[-1] = (said[-1][0], "doing")
+    said[last] = (said[last][0], "doing")
     return all(role is not None for _, role in said)
 
 
@@ -865,6 +875,46 @@ def scene(clause: Clause, lexeme_of, openings: dict[str, str], place=None
         dependencies=tuple(dependencies), negated=clause.negated,
         clause_kind="question" if clause.asking else "statement", focus_role=focus,
         confidence=clause.sure, semantic_time=SemanticTime(tense=clause.tense))
+
+
+THINGS = frozenset({"who", "what", "to", "at", "from", "with", "about"})
+
+
+def falls(
+    parts: Sequence[tuple[str | None, bool | None]], state: bool, negated: bool,
+) -> tuple[tuple[int, int | None, bool], ...]:
+    """On what each word of a clause falls, by the roles alone, so in any language: ``parts`` are
+    (role, whether it is someone living; ``None``: not known) in the order said; the answer is
+    (the word, what it falls on or ``None`` for the one it is said to, whether «not» turns it
+    round).
+
+    What someone is said to be falls on them; what stands before a thing falls on that thing; a
+    word that names someone living falls on them; alone in its clause it falls on the hearer."""
+    if len(parts) == 1:
+        return ((0, None, negated),) if parts[0][1] is not False else ()
+    found: dict[int, tuple[int, int | None, bool]] = {}
+    who = next((i for i, (role, _) in enumerate(parts) if role == "who"), None)
+    said = next((i for i, (role, _) in enumerate(parts) if role == "doing"), None)
+    if state and who is not None and said is not None:
+        described = said - 1
+        while described > who and parts[described][0] == "kind":
+            found[described] = (described, who, negated)  # («ты тупой человек»)
+            described -= 1
+        found[said] = (said, who, negated)
+    for i, (role, living) in enumerate(parts):
+        if i in found:
+            continue
+        if role == "kind":
+            on = next((j for j in range(i + 1, len(parts)) if parts[j][0] != "kind"), None)
+            if on is not None and parts[on][0] in THINGS | {"whose"}:
+                found[i] = (i, on, False)
+        elif role == "as":  # «назвал меня дебилом»: called so is the one it was done to
+            on = next((j for j, (r, _) in enumerate(parts) if r == "what"), None)
+            if on is not None:
+                found[i] = (i, on, negated)
+        elif role != "doing" and living:
+            found[i] = (i, i, False)
+    return tuple(found[i] for i in sorted(found))
 
 
 def _thought_role(role: str, has_what: bool, lexeme: ConceptLexeme):

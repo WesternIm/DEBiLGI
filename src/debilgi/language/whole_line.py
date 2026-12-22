@@ -108,7 +108,6 @@ def _agrees(reading, doing) -> bool:
 
 def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, at, asks, doings):
     doing = chosen[at] if at is not None else None
-    silent = not doings  # nothing said to be done: what the thing is to it stays open
     takes = doing is not None and "tran" in doing.grammemes and not _undergone(doing)
     being = doing is None or doing.lemma == "быть"
     at = end if at is None else at
@@ -116,6 +115,9 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     asked = next((i for i in range(start, at) if tokens[i].casefold() in {"что", "кого", "кто"}
                   ), None) if asks else None
     opens = asked is not None and tokens[asked].casefold() != "кто"
+    silent = not doings  # nothing said to be done: what the thing is to it stays open
+    if silent:
+        _short_forms(alternatives, chosen, start, end)
     words, options, held = [], {}, {}
     for i in range(start, end):
         if i == at or chosen[i] is None:
@@ -226,6 +228,25 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
         if tokens[i].casefold() != "что" or chosen[i].part_of_speech in _NOMINAL:
             chosen[i] = r
     _dress(alternatives, chosen, start, end)
+
+
+def _short_forms(alternatives, chosen, start, end) -> None:
+    """«Ты прав», «она рада»: with nothing done, a form that may say what the one named is does
+    say it, though the same letters are a case of some noun («прав»)."""
+    who = next((chosen[i] for i in range(start, end) if chosen[i] is not None
+                and chosen[i].part_of_speech == "pronoun" and chosen[i].case == "nominative"),
+               None)
+    if who is None:
+        return
+    for i in range(start, end):
+        r = chosen[i]
+        if r is None or r.part_of_speech != "noun" or r.case == "nominative":
+            continue
+        short = next((o for o in alternatives[i] if "ADJS" in o.grammemes
+                      and o.number == who.number and (
+                          not o.gender or not who.gender or o.gender == who.gender)), None)
+        if short is not None:
+            chosen[i] = short
 
 
 def _before(i, start, chosen):

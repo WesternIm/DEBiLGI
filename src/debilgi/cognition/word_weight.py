@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -383,6 +384,52 @@ def _described(structure, token):
     return token
 
 
+def _by_roles(text: str, weights: WordWeights) -> tuple[Landing, ...]:
+    """``landings`` of a Russian line, through the roles every language is read into."""
+    from debilgi.cognition.affect import felt_valence
+    from debilgi.language.marks import falls, told_words
+    from debilgi.language.semantic_graph import _clause_texts
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    found = []
+    for sentence in _SENTENCES.split(text):
+        structure = analyze_structured_utterance(sentence, whole=True)
+        clauses = _clause_texts(structure)
+        # («дебил, иди сюда» calls the hearer so, «… и дурак», «…, а дурак» go on about someone)
+        goes_on = {after.surface for word, after in zip(
+            structure.tokens, structure.tokens[1:], strict=False)
+            if word.part_of_speech == "conjunction"}
+        pieces = [p for clause in clauses for p in _PIECES.split(clause) if p.strip()]
+        for piece in pieces:
+            told, tokens = told_words(piece)
+            parts = [(t, _RUSSIAN_AS.get((role, _case(t)), role)) for t, (_, role) in zip(
+                tokens, told.words, strict=True) if role != "small"]
+            for word, on, turn in falls(
+                    [(role, dict(t.grammatical_features).get("animacy") == "animate")
+                     for t, role in parts], told.state, told.negated):
+                token = parts[word][0]
+                if token.part_of_speech not in _JUDGING_PARTS - {"adverb"} or (
+                        # «тот», «такой» only point, «лучше» weighs one thing by another
+                        {"Apro", "COMP"} & set(token.grammemes)):
+                    continue
+                sign = felt_valence(token.surface, weights)
+                about = _target(parts[on][0]) if on is not None else (
+                    ("addressee", None) if len(pieces) == 1 or (
+                        token.surface not in goes_on) else _target(token))
+                if sign and about is not None:
+                    found.append(Landing(token.lemma, -sign if turn else sign, *about))
+    return tuple(found)
+
+
+_SENTENCES = re.compile(r"(?<=[.!?…])\s+|(?<=\))\s+")
+_PIECES = re.compile(r"[,;:]|\s[-–—]+\s(?=\S+\s+\S+\s)")
+_RUSSIAN_AS = {("with", "instrumental"): "as"}
+
+
+def _case(token) -> str | None:
+    return dict(token.grammatical_features).get("case")
+
+
 def landings(text: str, weights: WordWeights | None) -> tuple[Landing, ...]:
     """Each judging word of the line with whom it is said about, by the grammar of the line: the
     subject it is predicated of («ты тупой», «ты тупой человек»), else the noun it describes
@@ -394,6 +441,10 @@ def landings(text: str, weights: WordWeights | None) -> tuple[Landing, ...]:
     text = strip_mentions(text)
     if not text:
         return ()
+    from debilgi.config import thought_whole_line_enabled
+
+    if thought_whole_line_enabled() and weights is not None:
+        return _by_roles(text, weights)
     structure = exchange_analysis(text)[0]
     content = [t for t in structure.tokens if t.surface[:1].isalpha()
                and t.semantic_role != "pragmatic_marker"
