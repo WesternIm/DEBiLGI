@@ -222,6 +222,30 @@ def move_families(proposals, mode: str | None = None) -> dict:
             "choice_possible": len(proposals) > 1}
 
 
+# what a person does only once they understood the line: answer it, take or refuse it, correct
+# it, laugh or frown at it, ask on about it
+UNDERSTOOD_OUTCOMES = frozenset({
+    "answered", "requested_information_received", "explicit_confirmation", "explicit_rejection",
+    "contextual_correction", "refusal", "positive_reaction", "negative_reaction",
+    "follow_up_question", "question_answer",
+})
+
+
+def guess_tally(outcomes) -> tuple[int, int]:
+    """(understood, not understood) of the agent's guessed wordings, from what people did next.
+
+    Off (``DEBILGI_THOUGHT_GUESSES``): every outcome but «чё?» counts as understood, as before.
+    On: only an outcome that shows the line was understood counts so; going on to something
+    else, or saying nothing to it, shows neither, and is not counted."""
+    from debilgi.config import thought_guesses_enabled
+
+    outcomes = list(outcomes)
+    missed = sum(1 for o in outcomes if o == "guess_not_understood")
+    if not thought_guesses_enabled():
+        return len(outcomes) - missed, missed
+    return sum(1 for o in outcomes if o in UNDERSTOOD_OUTCOMES), missed
+
+
 def reaction_class(text: str, outcome: str, hostile: bool) -> str:
     from debilgi.language.dialogue_learning import reactive_act
 
@@ -1332,8 +1356,7 @@ class MeaningIntentRepository:
                  AND json_extract(i.selection_json, '$.island_guess') IS NOT NULL
                ORDER BY i.sent_at DESC LIMIT 64""",
             (event.guild_id, event.actor_id, event.utc_timestamp.isoformat()))
-        missed = sum(1 for r in rows if r["outcome_type"] == "guess_not_understood")
-        return len(rows) - missed, missed
+        return guess_tally(r["outcome_type"] for r in rows)
 
     async def observe(self, event: Event) -> bool:
         if event.payload.get("author_is_bot") or event.actor_id is None:
