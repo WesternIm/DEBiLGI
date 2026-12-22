@@ -95,3 +95,37 @@ def test_a_telling_whose_content_was_not_understood_is_not_kept():
 def test_off_it_is_as_before(monkeypatch):
     monkeypatch.delenv("DEBILGI_THOUGHT_CONDITIONS")
     assert _answers(["Если идёт дождь, Петя пьёт чай"], "Что пьёт Петя?") == ["Петя пьёт чай."]
+
+
+@pytest.mark.parametrize("line", [
+    "Если честно, Петя любит кошек.", "Если что, Петя любит кошек.",
+    "Петя любит кошек, если честно."])
+def test_a_way_of_talking_is_no_condition(line):
+    (record,) = extract_meanings(line, "e1", perspective="user")
+    (thought,) = record.conclusions
+    assert (record.kind, thought.clause_kind) == ("fact", "statement")
+    assert thought.predicate.lemma == "любить"
+
+
+def test_a_state_is_a_condition():
+    (record,) = extract_meanings("Петя сидит дома, когда холодно.", "e1", perspective="user")
+    assert record.conclusions[0].clause_kind == "content"
+
+
+def test_what_is_said_with_its_condition_is_heard_so(monkeypatch):
+    from debilgi.language.communication import heard_issues
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_EAR", "1")
+    (_, answer), = _moves(["Если идёт дождь, Петя сидит дома."], "Петя сидит дома?")
+    answer = replace(answer, clause_kind="statement")
+    assert heard_issues(answer, realize_thought(answer)[0].text) == ()
+    # without the condition it says another thing
+    bare = replace(answer, dependencies=tuple(
+        d for d in answer.dependencies if d.role != "condition"))
+    assert heard_issues(bare, "Петя сидит дома, если идёт дождь.") != ()
+
+
+def _moves(told, asked):
+    facts = tuple(t for line in told for t in read_thoughts(line, perspective="other"))
+    question, = read_thoughts(asked, perspective="other")
+    return moves_on_records(question, facts)

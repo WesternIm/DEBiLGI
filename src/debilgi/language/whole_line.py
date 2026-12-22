@@ -233,6 +233,10 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     for i, r in best.items():
         if tokens[i].casefold() != "что" or chosen[i].part_of_speech in _NOMINAL:
             chosen[i] = r
+        if doing is not None and not takes and r.case in {"accusative", "genitive"} and (
+                i in free and before[i] is None):
+            # «сидит дома»: nothing is done to anything, so the word tells how or where
+            chosen[i] = next((o for o in alternatives[i] if o.part_of_speech == "adverb"), r)
     _dress(alternatives, chosen, start, end)
 
 

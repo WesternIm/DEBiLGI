@@ -708,6 +708,8 @@ def _under_conditions(structure: StructuredUtterance, thoughts, perspective: str
     condition = re.sub(r"[\s,;]+то$", "", condition.strip(" ,;.!…—–-"), flags=re.I)
     if not condition or not main.strip(" ,;.!…—–-"):
         return ()
+    if not _can_be_so(condition):
+        return thoughts  # «если честно», «если что»: a way of talking, nothing hangs on it
     condition = _said_to_speaker(condition, perspective)
     if condition is None:
         return ()
@@ -717,6 +719,15 @@ def _under_conditions(structure: StructuredUtterance, thoughts, perspective: str
         condition.casefold(), condition[:1].lower() + condition[1:], "clause")))
     return tuple(replace(t, clause_kind="content", dependencies=(*t.dependencies, node))
                  for t in thoughts if proposition_key(t) in under)
+
+
+def _can_be_so(condition: str) -> bool:
+    """The words after «если» name something done, a thing, someone or a state («холодно»)."""
+    words = [w for w in tokenize(condition)[1:] if w[:1].isalnum() and w.casefold() != "что"]
+    readings = [r for w in words for r in _morphology().parse_word(w.casefold())]
+    return any({"VERB", "INFN", "NOUN", "NPRO", "PRED", "Prdx", "PRTS", "NUMR"} & r.grammemes
+               or "ADJS" in r.grammemes and "neut" not in r.grammemes
+               for r in readings) or any(w[:1].isdigit() for w in words)
 
 
 def _said_to_speaker(text: str, perspective: str) -> str | None:
@@ -4163,8 +4174,9 @@ def extract_meanings(
             from debilgi.config import thought_conditions_enabled
 
             if thought_conditions_enabled():
+                # («если честно, я люблю кошек»: nothing hangs on it, so it is said plainly)
                 under = tuple(t for t in read_thoughts(sentence, perspective=perspective)
-                              if conditional(t))
+                              if conditional(t) or t.clause_kind == "statement")
                 if under:
                     results.append(_record(source_event_id, sentence, "fact", (), under))
             continue
@@ -4226,8 +4238,15 @@ def extract_meanings(
             subject_of(t).head.entity_kind == "semantic_variable" for t in thoughts
         ):
             results.append(_record(source_event_id, sentence, "fact", (), thoughts))
-        elif not thoughts:
-            held_in_parts(sentence)
+        elif not thoughts and not held_in_parts(sentence):
+            from debilgi.config import thought_conditions_enabled
+
+            if thought_conditions_enabled() and _CONDITIONAL & set(tokenize(lower)):
+                # («Петя живёт в Омске, если что»)
+                told = tuple(t for t in read_thoughts(sentence, perspective=perspective)
+                             if t.clause_kind == "statement")
+                if told:
+                    results.append(_record(source_event_id, sentence, "fact", (), told))
     return tuple(results)
 
 

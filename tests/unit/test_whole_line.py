@@ -95,3 +95,11 @@ def test_who_someone_is_may_be_said_as_the_answer():
     # the same words with nothing they were compared with are still held back
     unproved = replace(answer, evidence=())
     assert plan_issues(MessagePlan(goal, unproved)) != ()
+
+
+def test_a_doing_that_takes_nothing_is_told_where_or_how():
+    (thought,) = read_thoughts("Петя сидит дома.", perspective="other")
+    assert [(d.role, d.argument.head.lemma) for d in thought.dependencies] == [
+        ("subject", "петя"), ("manner", "дома")]
+    (thought,) = read_thoughts("Петя строит дома.", perspective="other")
+    assert thought.dependencies[1].role == "direct_object"
