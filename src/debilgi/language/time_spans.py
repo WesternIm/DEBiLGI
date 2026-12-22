@@ -32,6 +32,7 @@ _WITH = {"в": {"accusative", "prepositional"}, "на": {"accusative", "preposit
          "течение": {"genitive"}}
 _SPELLED = {"во": "в", "ко": "к", "со": "с"}
 _NEARLY = frozenset({"уже", "почти", "примерно", "ещё", "еще", "целых", "около", "где-то"})
+_COUNTED_BACK = frozenset({"тому", "назад", "спустя", "подряд"})
 _WORD = re.compile(r"\d+(?:[:.,]\d+)*|[^\W\d_]+(?:-[^\W\d_]+)*|[^\w\s]")
 _CLOCK = re.compile(r"[0-2]?\d:[0-5]\d")
 _YEAR = re.compile(r"(?:1[5-9]|20)\d\d")
@@ -54,7 +55,8 @@ class _Word:
     @property
     def counts(self) -> bool:
         """It says how many («7», «два», «пару», «несколько», «весь»)."""
-        return self.text.isdigit() or self.low in {"пару", "пара", "несколько"} or any(
+        return self.text.isdigit() or self.low in {
+            "пару", "пара", "несколько", "много", "сколько-то"} or any(
             r.part_of_speech == "number" for r in self.readings[:1])
 
     @property
@@ -81,6 +83,8 @@ def time_spans(text: str) -> tuple[tuple[int, int], ...]:
         if end is None:
             i += 1
             continue
+        while end < len(words) and words[end].low in _COUNTED_BACK:
+            end += 1  # «3 года назад», «две недели подряд»
         start = i
         while start and words[start - 1].low in _NEARLY and words[start - 1].low != "ещё":
             start -= 1
@@ -135,7 +139,7 @@ def _phrase(words, i, cases, among=_CALENDAR) -> tuple[int, bool] | None:
     more = _phrase(words, end, {"genitive"}) if end < len(words) else None
     if more is not None and (more[1] or not counted or word.as_noun({"час"})):
         end = more[0]
-    elif named[0].lemma == "день" and end < len(words) and any(
+    elif named[0].lemma == "день" and at == i and end < len(words) and any(
             r.part_of_speech == "noun" and r.case == "genitive" for r in words[end].readings[:1]):
         end += 1
     if named[0].lemma == "час" and end < len(words) and words[end].low == "пик":

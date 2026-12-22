@@ -614,6 +614,20 @@ def _morphology():
     return DEFAULT_MORPHOLOGY
 
 
+def _in_full(text):
+    """(``DEBILGI_THOUGHT_HEARD``) The line with the words people write short («тож», «оч»)
+    written in full, as the book of real talk has them."""
+    from debilgi.language.heard_forms import heard
+
+    book = heard()
+    if book is None:
+        return text
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    full = book.put_right(line)
+    return text if full == line else analyze_structured_utterance(full) if isinstance(
+        text, StructuredUtterance) else full
+
+
 def read_thoughts(
     text: str | StructuredUtterance, *, perspective: str = "user",
     heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
@@ -634,6 +648,7 @@ def read_thoughts(
     """
     from debilgi.config import thought_fragments_enabled
 
+    text = _in_full(text)
     thoughts = _read_thoughts(text, perspective=perspective, heard=heard, before=before)
     from debilgi.config import (
         thought_conditions_enabled,
@@ -660,9 +675,20 @@ def read_thoughts(
         thoughts = tuple(t for t in thoughts if not (_implied_past(t, text) and any(
             dict(o.features).get("gender") in {None, dict(t.predicate.features).get("gender")}
             for o in others)))
-    if thoughts and thought_conditions_enabled():
+    sentences = ()
+    if thoughts and thought_parts_enabled() and not (heard or before):
+        from debilgi.language.unread_parts import sentences_of
+
+        sentences = sentences_of(text.text if isinstance(text, StructuredUtterance) else text)
+    if len(sentences) > 1:
+        # each sentence on its own: «если» of one says nothing about what another tells
+        thoughts = tuple({proposition_key(t): t for line in sentences
+                          for t in conditioned(line)}.values())
+    elif thoughts and thought_conditions_enabled():
         thoughts = _under_conditions(text if isinstance(text, StructuredUtterance) else
                                      analyze_structured_utterance(text), thoughts, perspective)
+    if thought_parts_enabled() and isinstance(text, str) and "№" in text:
+        thoughts = ()  # «по накладной № 9 склад …»: the number is no count of what follows it
     if not thoughts and isinstance(text, str) and thought_parts_enabled():
         from debilgi.language.unread_parts import read_in_parts
 
@@ -670,10 +696,17 @@ def read_thoughts(
                                  _said_to_speaker, perspective)
     if thoughts and thought_parts_enabled():
         from debilgi.language.soundness import sound
-        from debilgi.language.unread_parts import nothing_lost
+        from debilgi.language.unread_parts import nothing_lost, owed
 
         line = text.text if isinstance(text, StructuredUtterance) else text
-        thoughts = nothing_lost(sound(thoughts, line), line, _said_to_speaker, perspective)
+        # what an answer or «а ты?» says is on the record of the turn before, not in its words
+        recalled = tuple(t for t in thoughts if any(e.startswith("ellipsis") for e in t.evidence))
+        view = turned_thought if perspective == "user" else None
+        kept = sound([t for t in thoughts if t not in recalled], line, view) or sound(
+            () if recalled else owed(line, conditioned, analyze_structured_utterance), line, view)
+        kept = tuple(t for t in thoughts if t in recalled or t in kept) + tuple(
+            t for t in kept if t not in thoughts)
+        thoughts = nothing_lost(kept, line, _said_to_speaker, perspective)
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts
@@ -695,7 +728,9 @@ def _under_conditions(structure: StructuredUtterance, thoughts, perspective: str
     markers = _CONDITIONAL if any(
         dict(t.grammatical_features).get("tense") == "past" for t in said) else (
         _CONDITIONAL | _WHENEVER)
-    marker = next((t for t in said if t.surface.casefold() in markers), None)
+    marker = next((t for t, after in zip(said, [*said[1:], None], strict=True)
+                   if t.surface.casefold() in markers and not (
+                       after is not None and after.surface.casefold() == "что")), None)
     if marker is None:
         return thoughts
     text, at = structure.text, _token_starts(structure)
@@ -3937,11 +3972,16 @@ def _possessors(tokens, clause) -> dict[int, tuple[int, ...]]:
     owned: dict[int, tuple[int, ...]] = {}
     nouns = {t.index for t in tokens if t.part_of_speech == "noun"}
     subject = set(clause.subject_indices)
+    from debilgi.config import thought_whole_line_enabled
+
+    # («дал Маше деньги»: what is given is not hers yet)
+    given = set(clause.direct_object_indices) if thought_whole_line_enabled() else set()
     for token in tokens:
         if token.index not in nouns or token.index in {j for r in owned.values() for j in r}:
             continue
         after, run = token.index + 1, []
         while (after in nouns and not (subject == {after} and token.index not in subject)
+               and not (given == {after} and token.index in clause.indirect_object_indices)
                and _genitive_reading(tokens[after]) is not None):
             run.append(after)
             after += 1
@@ -4242,7 +4282,7 @@ def extract_meanings(
             or any(word in _UNSUPPORTED - {"если", "когда"} for word in tokenize(sentence))
         ):
             continue
-        if any(mark in sentence for mark in ('"', "«", "»")) and held_in_parts(sentence):
+        if any(mark in sentence for mark in ('"', "«", "»", "№")) and held_in_parts(sentence):
             continue
         if any(mark in sentence for mark in ('"', "«", "»")):
             continue
@@ -4325,8 +4365,22 @@ def extract_meanings(
         if thoughts and not any(
             subject_of(t).head.entity_kind == "semantic_variable" for t in thoughts
         ):
+            if parts and not read_thoughts(structure if structure is not None and (
+                    sentence == text) else sentence, perspective=perspective):
+                continue  # what the line speaks against is no more a fact read one way than another
             results.append(_record(source_event_id, sentence, "fact", (), thoughts))
         elif not thoughts and not held_in_parts(sentence):
+            from debilgi.config import thought_content_enabled
+
+            # without contents a question is not told from a statement
+            told = tuple(t for t in read_thoughts(sentence, perspective=perspective)
+                         if t.clause_kind == "statement" and not conditional(t) and (
+                             t.predicate.lemma != "быть" or not {d.role for d in t.dependencies}
+                             <= {"subject", "indirect_object", "manner"})) if (
+                                 parts and thought_content_enabled()) else ()
+            if told:  # («Мама и папа купили торт»)
+                results.append(_record(source_event_id, sentence, "fact", (), told))
+                continue
             from debilgi.config import thought_conditions_enabled
 
             if thought_conditions_enabled() and _CONDITIONAL & set(tokenize(lower)):

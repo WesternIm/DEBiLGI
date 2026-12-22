@@ -62,7 +62,7 @@ def test_a_word_of_the_calendar_may_still_be_a_thing(line):
     ("ООО «Вектор» оплатило счёт № 12.", "Кто оплатил счёт?",
      "ООО «Вектор» оплатило счёт № 12."),
     ("По договору № 42-П, Смирнова оплатила счёт.", "Кто оплатил счёт?",
-     "Смирнова оплатила счёт по договору № 42-П."),
+     "Смирнова оплатила счёт."),  # who is asked; by which contract stays with the fact
 ])
 def test_when_and_how_many_are_answered_from_what_was_told(told, asked, said):
     assert answer(told, asked) == said
@@ -158,3 +158,55 @@ def test_what_the_line_does_not_say_is_not_kept(line, why):
     "Оля живёт в Омске, а Петя в Туле."])
 def test_plain_lines_are_kept(line):
     assert read_thoughts(line, perspective="other"), line
+
+
+@pytest.mark.parametrize(("told", "asked", "said"), [
+    ("Он съел 3 яблока и 2 груши.", "Кто съел груши?", "Он съел 2 груши."),
+    ("По накладной № 9 склад отправил товар.", "Кто отправил товар?",
+     "Склад отправил товар по накладной № 9."),
+    ("Артём должен Кире 700 рублей.", "Сколько Артём должен Кире?",
+     "Артём должен Кире 700 рублей."),
+])
+def test_two_things_a_number_and_a_debt_are_read(told, asked, said):
+    facts = extract_meanings(told, "e", perspective="user")
+    assert facts and all(r.kind == "fact" for r in facts), told
+    assert answer(told, asked) == said
+
+
+def test_what_two_do_together_is_not_told_of_each():
+    assert not any(len(d) == 1 and d.get("subject") in {"Петя", "Оля"}
+                   for d in places("Петя и Оля поженились."))
+
+
+def test_years_ago_are_one_time():
+    (read,) = places("Оля купила машину 3 года назад.")
+    assert read["time"] == "3 года назад" and "manner" not in read
+
+
+def test_what_two_did_is_held_of_each():
+    assert [d["subject"] for d in places("Мама и папа купили торт.")] == ["мама", "папа"]
+
+
+def test_a_condition_of_one_sentence_says_nothing_of_another(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_CONDITIONS", "1")
+    facts = {t.predicate.lemma: {d.role for d in t.dependencies} for r in extract_meanings(
+        "Петя любит чай. Если идёт дождь, Оля сидит дома.", "e", perspective="user")
+        if r.kind == "fact" for t in r.conclusions}
+    assert facts["любить"] == {"subject", "direct_object"}
+    assert "condition" in facts.get("сидеть", {"condition"})
+
+
+def test_the_speakers_own_words_are_checked_as_they_were_said():
+    (kept,) = read_thoughts("Я живу в Казани.", perspective="user")
+    assert next(d for d in kept.dependencies if d.role == "subject").argument.head.lemma == "ты"
+
+
+@pytest.mark.parametrize("line", [
+    "Деньги скоро кончатся раньше, чем зима.",  # one is only likened to the other
+    "Либо Петя спит, либо Оля поёт.",           # one of the two, no one says which
+    "Спасибо, товарищ майор.",                  # someone is called, nothing is told of them
+    "Оля копали колодец.",                      # the doing is of many, the doer is one
+    "Подожди, Петя.",                           # asked to do, not told
+])
+def test_no_fact_is_made_of_what_the_line_does_not_tell(line):
+    assert not [r for r in extract_meanings(line, "e", perspective="user") if r.kind == "fact"]

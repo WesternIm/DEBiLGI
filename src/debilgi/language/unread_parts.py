@@ -95,10 +95,125 @@ def read_in_parts(text: str, read, analyze, say_back, perspective: str) -> tuple
     """The thoughts of a line the reader gave nothing for, sentence by sentence. ``read`` reads a
     line, ``analyze`` gives its structure, ``say_back`` turns a piece to the one it is said to."""
     sentences = sentences_of(text)
+
+    def told(sentence: str) -> tuple:
+        return (len(sentences) > 1 and read(sentence)) or _read_sentence(
+            sentence, read, analyze, say_back, perspective)
+
+    def fully(sentence: str) -> tuple:
+        return read(sentence) or _read_sentence(sentence, read, analyze, say_back, perspective)
+
     return tuple(dict.fromkeys(
         thought for sentence in sentences if sentence.strip()
-        for thought in (len(sentences) > 1 and read(sentence)) or _read_sentence(
-            sentence, read, analyze, say_back, perspective)))
+        for thought in told(sentence) or _each_of_two(sentence, fully, analyze) or owed(
+            sentence, fully, analyze)))
+
+
+def _span(tokens, at: int, step: int):
+    """The thing beside «and» with what describes and counts it: (first, last + 1, the thing)."""
+    i, thing = at, None
+    while 0 <= i < len(tokens):
+        part = tokens[i].part_of_speech
+        if part == "noun" and thing is None:
+            thing = i
+            if step > 0:
+                return at, i + 1, i
+        elif part not in {"adjective", "participle", "number"}:
+            break
+        i += step
+    return None if thing is None else (i + 1, at + 1, thing)
+
+
+def _each_of_two(text: str, read, analyze) -> tuple:
+    """«Мама и папа купили торт», «съел 3 яблока и 2 груши»: what is told of two things joined by
+    «and» is told of each. The line is read with one of them and with the other, and is believed
+    only when both hold the same place in the same thought."""
+    from debilgi.language.semantic_graph import _token_starts
+
+    structure = analyze(text)
+    tokens, starts = structure.tokens, _token_starts(structure)
+    joins = [t.index for t in tokens if t.surface.casefold() == "и"]
+    if len(joins) != 1 or not starts or text.rstrip().endswith("?"):
+        return ()
+    at = joins[0]
+    left, right = _span(tokens, at - 1, -1), _span(tokens, at + 1, 1)
+    if left is None or right is None:
+        return ()
+
+    def end(i: int) -> int:
+        return starts[i] + len(tokens[i].surface)
+
+    lines = (text[:starts[at]] + text[end(right[1] - 1):].lstrip(),
+             text[:starts[left[0]]] + text[starts[right[0]]:])
+    doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    before = len(doing) == 1 and doing[0].index > at and dict(
+        doing[0].grammatical_features).get("number") == "plural"
+    if before and doing[0].lemma.endswith(("ся", "сь")):
+        return ()  # «Петя и Оля поженились» is told of the two together
+    found = []
+    for line, thing in zip(lines, (left[2], right[2]), strict=True):
+        if before:
+            line = _said_of_one(line, doing[0], tokens[thing])
+        thoughts = read(line) if line else ()
+        if len(thoughts) != 1 or thoughts[0].clause_kind not in {"statement", "content"}:
+            return ()
+        place = [d.role for d in thoughts[0].dependencies
+                 if d.argument.head.surface.casefold() == tokens[thing].surface.casefold()]
+        found.append((thoughts[0], place))
+    (one, here), (other, there) = found
+
+    def rest(thought, role):
+        return thought.predicate.lemma, thought.negated, {
+            (d.role, d.argument.head.lemma) for d in thought.dependencies if d.role != role}
+
+    if len(here) != 1 or here != there or rest(one, here[0]) != rest(other, there[0]):
+        return ()
+    return one, other
+
+
+def _said_of_one(line: str, doing, who) -> str:
+    """The line with its doing in the form it has when one of the two does it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    features, own = dict(doing.grammatical_features), dict(who.grammatical_features)
+    if own.get("number") == "plural":
+        return line
+    asked = {"number": "singular"}
+    if features.get("tense") == "past" and own.get("gender"):
+        asked["gender"] = own["gender"]
+    one = DEFAULT_MORPHOLOGY.inflect(doing.surface, **asked)
+    return re.sub(rf"(?<!\w){re.escape(doing.surface)}(?!\w)", one, line, count=1) if one else ""
+
+
+def owed(text: str, read, analyze) -> tuple:
+    """«Артём должен Кире 700 рублей»: a quality that is had toward someone. To whom and what are
+    found as they are where the one named gives them, and stay with the quality."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    tokens = analyze(text).tokens
+    short = [t for t in tokens if {"ADJS", "PRTS"} & set(t.grammemes)]
+    if len(short) != 1 or any(t.part_of_speech == "verb" for t in tokens):
+        return ()
+    quality, features = short[0], dict(short[0].grammatical_features)
+    gave = DEFAULT_MORPHOLOGY.inflect("отдал", number="plural") if (
+        features.get("number") == "plural") else DEFAULT_MORPHOLOGY.inflect(
+            "отдал", number="singular", gender=features.get("gender", "masculine"))
+    given = read(re.sub(rf"(?<!\w){re.escape(quality.surface)}(?!\w)", gave or "", text, count=1))
+    if len(given) != 1 or given[0].clause_kind not in {"statement", "question"}:
+        return ()
+    who = next((d for d in given[0].dependencies if d.role == "subject"), None)
+    toward = [d for d in given[0].dependencies if d.role != "subject"]
+    if who is None or not any(d.role == "indirect_object" for d in toward) or any(
+            d.role == "direct_object" for d in toward) and quality.lemma != "должный":
+        return ()
+    said = who.argument.head.surface
+    bare = read(f"{said} {'не ' if given[0].negated else ''}{quality.surface}.")
+    if len(bare) != 1 or {d.role for d in bare[0].dependencies} != {
+            "subject", "predicate_complement"}:
+        return ()
+    held = next(d for d in bare[0].dependencies if d.role == "predicate_complement")
+    return (replace(bare[0], clause_kind=given[0].clause_kind, focus_role=given[0].focus_role,
+                    dependencies=(who, held, *toward)),)
 
 
 def _read_sentence(text: str, read, analyze, say_back, perspective: str) -> tuple:
@@ -118,12 +233,14 @@ def _read_sentence(text: str, read, analyze, say_back, perspective: str) -> tupl
     for word in _SHORTENED.findall(text):
         as_written.setdefault(word.casefold(), word)
     plain, marks = without_marks(text)
-    for line, pieces, more in _with_less(plain, analyze):
+    for line, pieces, more in (*_with_less(plain, analyze), *_opened_by_a_mark(plain, marks)):
         if line == given:
             continue  # tried already
         thoughts = read(line)
+        whole_line = f"{pieces[0]}, {line}" if pieces and marks and marks[0].text.startswith(
+            "№") and plain.casefold().startswith(pieces[0]) else plain
         if not thoughts or (pieces or more) and not _reads_alike(
-                thoughts, analyze(plain)):
+                thoughts, analyze(whole_line)):
             continue
         if pieces and (len(thoughts) != 1 or thoughts[0].clause_kind not in {
                 "statement", "content"}):
@@ -197,6 +314,16 @@ def nothing_lost(thoughts, text: str, say_back, perspective: str) -> tuple:
 def without_marks_kept(text: str) -> str:
     """The text with the stops inside its marks («12.03.2026», «А.С.») out of the way."""
     return re.sub(r"(?<=\w)[.](?=\w)", "\u2024", text)
+
+
+def _opened_by_a_mark(plain: str, marks):
+    """«По накладной № 9 склад отправил товар»: a number names the word before it and ends what
+    the line opens with, so what follows begins anew."""
+    if marks and marks[0].text.startswith("№") and marks[0].count == 1:
+        head = re.match(rf"(?i)[^,]*?(?<!\w){re.escape(marks[0].word)}(?=\s+\w)", plain)
+        if head:
+            opened = head.group()[:1].lower() + head.group()[1:]
+            yield plain[head.end():].strip(), (opened,), ()
 
 
 def _reads_alike(thoughts, whole) -> bool:

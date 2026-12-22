@@ -507,6 +507,16 @@ def realize_thought(
             replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
                 f" {unread.argument.head.surface}{end[1]}"), s.text, count=1))
             for s in realize_thought(bare, patterns, limit=limit))
+    toward = _toward(thought)
+    if toward:
+        # «Артём должен Кире 700 рублей»: to whom and what come after the quality
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d not in toward))
+        more = " ".join(realize_argument(
+            d.argument, predicate_lemma=thought.predicate.lemma, role=d.role) or "" for d in toward)
+        return tuple(replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
+            f" {more}{end[1]}"), s.text, count=1))
+            for s in realize_thought(bare, patterns, limit=limit))
     again = _said_again(thought)
     if again is not None:
         # «с компанией … по договору …»: two things of one kind are both said, in their order
@@ -543,6 +553,21 @@ def realize_thought(
     )
     rest = tuple(s for s in surfaces if " ".join(s.text.casefold().split()) != seen)
     return (network, *rest)[: max(1, min(limit, 12))]
+
+
+def _toward(thought: ClauseThought) -> tuple:
+    """(``DEBILGI_THOUGHT_PARTS``) To whom and what, of a quality that is had toward someone."""
+    from debilgi.config import thought_parts_enabled
+
+    if not thought_parts_enabled() or thought.predicate.lemma != "быть" or not any(
+            d.role == "predicate_complement" and d.argument.head.part_of_speech in {
+                "adjective", "participle"} for d in thought.dependencies) or (
+            thought.focus_role in {"indirect_object", "direct_object"}
+            and thought.clause_kind == "question"):
+        return ()
+    return tuple(sorted((d for d in thought.dependencies if not d.argument.preposition
+                         and d.role in {"indirect_object", "direct_object"}),
+                        key=lambda d: d.role == "direct_object"))
 
 
 def _said_again(thought: ClauseThought):
