@@ -258,6 +258,15 @@ def thought_either_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_amend_enabled() -> bool:
+    """``DEBILGI_THOUGHT_AMEND=1`` (with ``DEBILGI_THOUGHT_CONTENT``): when the person puts the
+    agent's own last statement right with a statement of the same doing («нет, я живу в
+    Томске» after «Ты живёшь в Омске»), the agent takes the correction and says it back as now
+    held («Ты живёшь в Томске.»), not a reaction learned for other lines. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_AMEND", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the
