@@ -1061,6 +1061,13 @@ def _render_argument(
             else "short_adjective"
         )
         short_surface = DEFAULT_MORPHOLOGY.inflect(argument.head.surface, **short)
+        if argument.head.part_of_speech == "adjective" and "case" not in dict(
+                argument.head.features) and any(
+                r.lemma == argument.head.lemma and "ADJS" in r.grammemes
+                for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)):
+            # heard short, said short, though its letters are a noun's too («ты прав»)
+            return DEFAULT_MORPHOLOGY.inflect(argument.head.lemma, **short) or (
+                argument.head.surface)
         original = DEFAULT_MORPHOLOGY.best(argument.head.surface)
         short_reading = DEFAULT_MORPHOLOGY.best(short_surface) if short_surface else None
         if short_surface and (
