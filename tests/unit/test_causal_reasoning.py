@@ -1,8 +1,6 @@
 from debilgi.language.causal_reasoning import (
     CausalCue,
-    analyze_causal_query,
     extract_causal_observations,
-    infer_compositional_consequence,
 )
 
 CUES = (
@@ -67,53 +65,3 @@ def test_temporal_order_is_not_mislabeled_as_causation() -> None:
     )[0]
 
     assert observation.relation == "precedes"
-
-
-def test_questions_choose_the_requested_side_of_the_link() -> None:
-    cause = analyze_causal_query("Почему свет погас?")
-    effect = analyze_causal_query("Что будет если лампа перегорит?")
-
-    assert cause is not None and cause.direction == "cause"
-    assert set(cause.focus_terms) == {"свет", "погаснуть"}
-    assert effect is not None and effect.direction == "effect"
-    assert set(effect.focus_terms) == {"лампа", "перегореть"}
-
-
-def test_short_cause_follow_up_restores_effect_from_dialogue() -> None:
-    query = analyze_causal_query(
-        "Почему?",
-        ("Лампа перегорела.", "Свет погас."),
-    )
-
-    assert query is not None
-    assert query.direction == "cause"
-    assert set(query.focus_terms) == {"свет", "погаснуть"}
-
-
-def test_effect_query_keeps_action_object_and_source_roles() -> None:
-    query = analyze_causal_query("Что будет, если толкнуть книгу со стола?")
-
-    assert query is not None
-    assert query.direction == "effect"
-    assert query.predicate_lemma == "толкнуть"
-    assert query.object_lemma == "книга"
-    assert query.source_lemma == "стол"
-
-
-def test_physical_consequence_is_composed_from_roles_not_a_stored_phrase() -> None:
-    query = analyze_causal_query("Что будет, если толкнуть книгу со стола?")
-
-    assert query is not None
-    inference = infer_compositional_consequence(query)
-
-    assert inference is not None
-    assert inference.text == "Книга, скорее всего, упадёт."
-    assert inference.evidence == ("schema:force_displacement_removes_support",)
-    assert inference.path == ()
-
-
-def test_topical_overlap_without_a_causal_schema_does_not_invent_an_effect() -> None:
-    query = analyze_causal_query("Что будет, если прочитать книгу со стола?")
-
-    assert query is not None
-    assert infer_compositional_consequence(query) is None

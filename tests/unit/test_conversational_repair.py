@@ -1,6 +1,5 @@
 from debilgi.language.conversational_repair import (
     repair_for_utterance,
-    unknown_meaning_repair,
 )
 from debilgi.language.pragmatics import analyze_pragmatics
 from debilgi.language.structured_utterance import analyze_structured_utterance
@@ -33,13 +32,6 @@ def test_isolated_topic_gets_a_natural_intention_question() -> None:
 
     assert repair.truly_unresolved
     assert repair.realize() == "Что ты хочешь сказать про футбол?"
-
-
-def test_unknown_word_question_is_built_from_semantic_roles() -> None:
-    repair = unknown_meaning_repair("бебра")
-
-    assert repair.realize() == "Что значит «бебра»?"
-    assert repair.thought.evidence == ("meaning_unknown_after_internal_study",)
 
 
 def test_personal_evaluation_continues_with_a_reason_question() -> None:

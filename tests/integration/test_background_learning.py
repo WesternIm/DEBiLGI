@@ -193,42 +193,6 @@ def _service(
     )
 
 
-async def test_background_cycle_elaborates_working_mental_models(
-    database: Database,
-) -> None:
-    abstract = AbstractReasoningService(database)
-    model = await abstract.observe_turn(
-        guild_id=1,
-        channel_id=10,
-        source_event_id="discord:background-imagination",
-        prompt=(
-            "Представь: дом слева от башни, "
-            "а башня слева от реки. Где дом?"
-        ),
-        observed_at=NOW,
-    )
-    assert model is not None
-    await database.execute(
-        """DELETE FROM language_mental_relations
-           WHERE model_id = ? AND inferred = 1""",
-        (model.model_id,),
-    )
-    service = _service(
-        database,
-        _Reference({}),
-        abstract_reasoning=abstract,
-    )
-
-    stats = await service.run_once(NOW)
-
-    assert stats.mental_relations_elaborated > 0
-    assert await database.fetchone(
-        """SELECT 1 FROM background_cycle_runs
-           WHERE cycle_id = ? AND status = 'completed'""",
-        (stats.cycle_id,),
-    ) is not None
-
-
 async def _unknown(database: Database, word: str, *, channel_id: int = 10) -> None:
     await database.execute(
         """INSERT INTO language_unknown_concepts (

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
 if TYPE_CHECKING:
-    from debilgi.language.productive_nlg import ClauseThought
+    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,70 +98,3 @@ def definition_relations(
     else:
         add("is_a", body)
     return tuple(result)
-
-
-def definition_answer_thought(
-    prompt: str,
-    meanings: tuple[tuple[str, tuple[tuple[str, str], ...]], ...],
-) -> ClauseThought | None:
-    """Answer an explicit class/purpose question using the selected sense only."""
-    from debilgi.language.productive_nlg import (
-        ClauseThought,
-        ConceptArgument,
-        ConceptLexeme,
-        SemanticDependency,
-    )
-
-    normalized = _plain(prompt)
-    if re.search(r"\b(?:не|либо|или)\b", normalized):
-        return None
-    relation = (
-        "used_for"
-        if re.search(r"\b(?:зачем|для чего)\b", normalized)
-        else "is_a"
-        if re.search(r"\bчто (?:такое|значит|означает)\b", normalized)
-        else None
-    )
-    if relation is None:
-        return None
-    candidates = tuple(
-        dict.fromkeys(
-            (subject, target)
-            for subject, edges in meanings
-            for predicate, target in edges
-            if predicate == relation
-        )
-    )
-    if len(candidates) != 1:
-        return None
-    subject, target = candidates[0]
-    sentence = DEFAULT_MORPHOLOGY.analyze_sentence(target)
-    readings = tuple(item for item in sentence.readings if item is not None)
-    if not readings or readings[-1].part_of_speech != "noun":
-        return None
-
-    def lexeme(reading):
-        return ConceptLexeme(reading.lemma, reading.lemma, reading.part_of_speech)
-
-    argument = ConceptArgument(
-        lexeme(readings[-1]),
-        modifiers=tuple(lexeme(item) for item in readings[:-1]),
-        preposition="для" if relation == "used_for" else None,
-        grammatical_case="genitive" if relation == "used_for" else "instrumental",
-    )
-    return ClauseThought(
-        predicate=ConceptLexeme(
-            "использоваться" if relation == "used_for" else "являться",
-            "используется" if relation == "used_for" else "является",
-            "verb",
-            (("tense", "present"), ("person", "third"), ("number", "singular")),
-        ),
-        dependencies=(
-            SemanticDependency("subject", ConceptArgument(ConceptLexeme(subject, subject, "noun"))),
-            SemanticDependency(
-                "topic" if relation == "used_for" else "predicate_complement", argument
-            ),
-        ),
-        confidence=0.86,
-        evidence=(f"selected_definition:{subject}:{relation}:{target}",),
-    )

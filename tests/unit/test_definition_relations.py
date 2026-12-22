@@ -1,8 +1,7 @@
 import pytest
 
 from debilgi.knowledge.service import _title_matches_query
-from debilgi.language.definition_relations import definition_answer_thought, definition_relations
-from debilgi.language.productive_nlg import realize_thought
+from debilgi.language.definition_relations import definition_relations
 
 
 @pytest.mark.parametrize(
@@ -41,32 +40,6 @@ def test_explicit_relation_keeps_its_definition_evidence(subject, definition, ex
 )
 def test_qualified_or_unrelated_prose_is_not_promoted_to_a_fact(definition):
     assert not definition_relations("ручка", definition, require_subject=True)
-
-
-@pytest.mark.parametrize(
-    "prompt,expected",
-    [
-        ("Что такое ручка?", "Ручка является письменным инструментом."),
-        ("Для чего ручка?", "Ручка используется для письма."),
-    ],
-)
-def test_selected_relation_is_realized_instead_of_copying_source(prompt, expected):
-    definition = "Ручка — письменный инструмент для письма."
-    edges = tuple((e.predicate, e.target) for e in definition_relations("ручка", definition))
-    thought = definition_answer_thought(prompt, (("ручка", edges),))
-    assert thought is not None
-    text = realize_thought(thought, limit=1)[0].text
-    assert text == expected and text != definition
-    assert definition_answer_thought("У тебя есть ручка?", (("ручка", edges),)) is None
-
-
-def test_no_arbitrary_choice_between_competing_definitions():
-    assert (
-        definition_answer_thought(
-            "Что такое ручка?", (("ручка", (("is_a", "инструмент"), ("is_a", "деталь"))),)
-        )
-        is None
-    )
 
 
 @pytest.mark.parametrize(

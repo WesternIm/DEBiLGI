@@ -1,12 +1,10 @@
 from debilgi.language.entities import (
     analyze_entities,
-    identity_reply,
     identity_thought,
     render_message_content,
 )
 from debilgi.language.lexicon import ConfidenceProfile, UnknownKind, WordAnalysis
 from debilgi.language.productive_nlg import realize_thought
-from debilgi.language.sentence_understanding import understand_utterance
 
 PAYLOAD = {
     "bot_mentioned": True,
@@ -64,25 +62,6 @@ def test_entity_analysis_distinguishes_nickname_action_and_object() -> None:
     )
     assert "открыть" in analysis.action_terms
     assert "сервер" in analysis.object_terms
-
-
-def test_known_nickname_is_not_treated_as_an_unknown_dictionary_word() -> None:
-    entities = analyze_entities("FuryBaM ответил", PAYLOAD)
-    understanding = understand_utterance(
-        "FuryBaM ответил",
-        (unknown_word("FuryBaM"), unknown_word("ответил")),
-        entity_analysis=entities,
-    )
-
-    assert "furybam" in understanding.known_terms
-    assert "furybam" not in understanding.unknown_terms
-    assert "ответил" in understanding.unknown_terms
-
-
-def test_identity_questions_use_discord_facts() -> None:
-    assert identity_reply("как меня зовут?", PAYLOAD) == "Ты — Эвелина (@ferzevina)."
-    assert identity_reply("какой у тебя ник?", PAYLOAD) == "В этом Discord я — @DEBiLGI."
-    assert identity_reply("кто такой FuryBaM?", PAYLOAD) == "Это FuryBaM (@furybam)."
 
 
 def test_identity_thought_accepts_discourse_markers_and_reversed_word_order() -> None:

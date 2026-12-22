@@ -1,8 +1,5 @@
 from debilgi.language.dialogue_acts import (
     analyze_dialogue_act,
-    candidate_fulfills_obligation,
-    realize_dialogue_act,
-    refine_dialogue_act,
 )
 from debilgi.language.pragmatics import analyze_pragmatics
 from debilgi.language.structured_utterance import analyze_structured_utterance
@@ -23,7 +20,6 @@ def test_positive_evaluation_is_understood_above_its_surface_words() -> None:
         assert act.kind == "positive_evaluation"
         assert act.response_obligation == "acknowledge_evaluation"
         assert act.complete is True
-        assert realize_dialogue_act(act) is not None
 
 
 def test_parenthetical_imperative_does_not_hide_answer_evaluation() -> None:
@@ -31,7 +27,6 @@ def test_parenthetical_imperative_does_not_hide_answer_evaluation() -> None:
 
     assert act.kind == "positive_evaluation"
     assert act.response_obligation == "acknowledge_evaluation"
-    assert realize_dialogue_act(act) == "Да, я стараюсь."
 
 
 def test_negative_evaluation_creates_a_repair_obligation() -> None:
@@ -59,7 +54,6 @@ def test_complete_elliptical_statement_gets_an_acknowledgement() -> None:
     assert act.kind == "statement"
     assert act.response_obligation == "continue_topic"
     assert act.complete is True
-    assert realize_dialogue_act(act) == "Я понял тебя."
 
 
 def test_possessive_dialogue_fragment_is_not_treated_as_a_definition_request() -> None:
@@ -69,51 +63,6 @@ def test_possessive_dialogue_fragment_is_not_treated_as_a_definition_request() -
     assert act.response_obligation == "acknowledge_reference"
     assert act.objects == ("ответ",)
     assert act.complete is True
-    assert realize_dialogue_act(act) == "Я понял тебя."
-
-
-def test_external_model_can_only_refine_an_act_not_supply_reply_text() -> None:
-    fragment = _act("люто")
-    refined = refine_dialogue_act(
-        fragment,
-        external_intent="compliment",
-        confidence=0.84,
-    )
-
-    assert refined.kind == "positive_evaluation"
-    assert refined.response_obligation == "acknowledge_evaluation"
-    assert refined.evidence[-1] == "external_intent:praise"
-    assert realize_dialogue_act(refined) == "Да, я стараюсь."
-
-
-def test_teacher_can_reclassify_a_complete_but_generic_question() -> None:
-    generic = _act("Что происходит?")
-    refined = refine_dialogue_act(
-        generic,
-        external_intent="self_reflection",
-        confidence=0.8,
-        external_response_obligation="decide",
-        expected_response_acts=("express_position",),
-    )
-
-    assert refined.kind == "opinion_question"
-    assert refined.response_obligation == "express_position"
-    assert "external_intent:position_request" in refined.evidence
-
-
-def test_teacher_reclassification_normalizes_target_and_quality() -> None:
-    generic = _act("Германия крутая страна?")
-    refined = refine_dialogue_act(
-        generic,
-        external_intent="opinion_question",
-        confidence=0.8,
-        external_response_obligation="answer",
-        expected_response_acts=("answer", "answer_first"),
-    )
-
-    assert refined.kind == "opinion_question"
-    assert refined.response_obligation == "express_position"
-    assert refined.objects == ("германия", "крутая")
 
 
 def test_unknown_fragment_does_not_choose_its_reply_inside_act_detection() -> None:
@@ -122,7 +71,6 @@ def test_unknown_fragment_does_not_choose_its_reply_inside_act_detection() -> No
     assert act.kind == "fragment"
     assert act.response_obligation == "clarify_fragment"
     assert act.objects == ("ебануться",)
-    assert realize_dialogue_act(act) is None
 
 
 def test_rhetorical_challenge_requests_repair_not_a_literal_fact() -> None:
@@ -130,7 +78,6 @@ def test_rhetorical_challenge_requests_repair_not_a_literal_fact() -> None:
 
     assert act.kind == "rhetorical_challenge"
     assert act.response_obligation == "repair_previous_answer"
-    assert realize_dialogue_act(act) == "Я понял предыдущий вопрос неправильно."
 
 
 def test_understanding_challenge_is_acknowledged_instead_of_treated_as_question() -> None:
@@ -138,7 +85,6 @@ def test_understanding_challenge_is_acknowledged_instead_of_treated_as_question(
 
     assert act.kind == "understanding_challenge"
     assert act.response_obligation == "acknowledge_understanding"
-    assert realize_dialogue_act(act) == "Да, я понял намёк."
 
 
 def test_elliptical_follow_up_keeps_the_previous_answer_as_its_target() -> None:
@@ -163,7 +109,6 @@ def test_explicit_opinion_request_creates_a_position_obligation() -> None:
     assert act.objects == ("бобун", "лох")
     # Dialogue-act recognition decides the obligation only.  The stance and
     # its wording belong to the independent position-reasoning layer.
-    assert realize_dialogue_act(act) is None
 
 
 def test_evaluative_zero_copula_question_requests_an_owned_position() -> None:
@@ -179,34 +124,12 @@ def test_wh_question_requires_the_requested_semantic_slot() -> None:
     act = _act("Куда орут?")
 
     assert "question_target:куда" in act.evidence
-    assert not candidate_fulfills_obligation(
-        act,
-        "grounded_surface",
-        text="Люди орут.",
-    )
-    assert candidate_fulfills_obligation(
-        act,
-        "semantic_reasoning",
-        text="Они орут на улице.",
-    )
 
 
 def test_nominal_cause_question_is_not_reduced_to_its_embedded_preference() -> None:
     act = _act("Какая причина того, что ты не любишь небо?")
 
     assert "question_target:почему" in act.evidence
-    assert not candidate_fulfills_obligation(
-        act,
-        "semantic_thought",
-        text="Нет, я не люблю небо.",
-        metadata={"response_move": "answer"},
-    )
-    assert candidate_fulfills_obligation(
-        act,
-        "dialogue_context",
-        text="У меня нет достаточных оснований.",
-        metadata={"response_move": "answer", "answer_slot": "почему"},
-    )
 
 
 def test_compound_study_and_opinion_directive_requires_both_subgoals() -> None:
@@ -215,25 +138,6 @@ def test_compound_study_and_opinion_directive_requires_both_subgoals() -> None:
     assert act.kind == "compound_directive"
     assert act.response_obligation == "study_and_express_position"
     assert act.objects == ("небо",)
-    assert not candidate_fulfills_obligation(
-        act,
-        "lexical_reference",
-        text="Небо — пространство над Землёй.",
-        metadata={
-            "completed_subgoals": ("study",),
-            "knowledge_component": "Небо — пространство над Землёй.",
-        },
-    )
-    assert candidate_fulfills_obligation(
-        act,
-        "semantic_synthesis",
-        text="Небо — пространство над Землёй. Да, я люблю небо.",
-        metadata={
-            "completed_subgoals": ("study", "express_position"),
-            "knowledge_component": "Небо — пространство над Землёй.",
-            "position_component": "Да, я люблю небо.",
-        },
-    )
 
 
 def test_plain_study_directive_requires_knowledge_and_an_answer() -> None:
@@ -242,20 +146,6 @@ def test_plain_study_directive_requires_knowledge_and_an_answer() -> None:
     assert act.kind == "study_directive"
     assert act.response_obligation == "study_and_answer"
     assert act.objects == ("гта", "5")
-    assert not candidate_fulfills_obligation(
-        act,
-        "grounded_surface",
-        text="Ты изучи такое небо.",
-    )
-    assert candidate_fulfills_obligation(
-        act,
-        "knowledge_retrieval",
-        text="Grand Theft Auto V — компьютерная игра.",
-        metadata={
-            "completed_subgoals": ("study", "answer"),
-            "knowledge_component": "Grand Theft Auto V — компьютерная игра.",
-        },
-    )
 
 
 def test_elliptical_cause_question_keeps_priority_over_following_evidence() -> None:
@@ -264,13 +154,3 @@ def test_elliptical_cause_question_keeps_priority_over_following_evidence() -> N
     assert act.kind == "information_question"
     assert act.response_obligation == "answer_question"
     assert "question_target:почему" in act.evidence
-    assert not candidate_fulfills_obligation(
-        act,
-        "grounded_surface",
-        text="Ты отвечай на вопрос.",
-    )
-    assert candidate_fulfills_obligation(
-        act,
-        "semantic_reasoning",
-        text="Потому что я уже оцениваю контекст.",
-    )

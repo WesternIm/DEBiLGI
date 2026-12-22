@@ -234,73 +234,6 @@ def extract_causal_observations(
     return tuple(observations)
 
 
-def analyze_causal_query(
-    text: str,
-    context_messages: tuple[str, ...] = (),
-) -> CausalQuery | None:
-    cleaned = DEFAULT_ADDRESSING.analyze(text).content_text.strip()
-    structure = analyze_structured_utterance(cleaned)
-    question_like = cleaned.rstrip().endswith("?") or any(
-        clause.clause_kind == "question" for clause in structure.clauses
-    )
-    if not question_like:
-        return None
-    lemmas = tuple(content_lemmas(cleaned))
-    lemma_set = set(lemmas)
-    normalized = cleaned.casefold().replace("ё", "е")
-    normalized_syntax = " ".join(re.sub(r"[,;:]+", " ", normalized).split())
-    asks_cause = bool(
-        any(
-            c.question_target_index is not None
-            and structure.tokens[c.question_target_index].lemma == "почему"
-            for c in structure.clauses
-        )
-        or lemma_set & {"почему", "причина"}
-        or normalized.startswith("почему ")
-        or normalized.rstrip(" ?!") == "почему"
-        or "из-за чего" in normalized
-        or "что вызвало" in normalized
-        or "что стало причиной" in normalized
-    )
-    asks_effect = bool(
-        "что будет если" in normalized_syntax
-        or "что произойдет если" in normalized_syntax
-        or "что случится если" in normalized_syntax
-        or normalized.rstrip(" ?!") in {"что будет", "и что будет"}
-        or "что из этого следует" in normalized
-        or "к чему привед" in normalized
-        or "к чему привод" in normalized
-        or lemma_set & {"последствие", "следствие"}
-    )
-    if not asks_cause and not asks_effect:
-        return None
-    focus = tuple(dict.fromkeys(lemma for lemma in lemmas if lemma not in _QUERY_WORDS))
-    if not focus:
-        focus = next(
-            (
-                tuple(
-                    dict.fromkeys(
-                        lemma for lemma in content_lemmas(message) if lemma not in _QUERY_WORDS
-                    )
-                )
-                for message in reversed(context_messages[-8:])
-                if content_lemmas(message)
-            ),
-            (),
-        )
-    if not focus:
-        return None
-    predicate_lemma, object_lemma, source_lemma = _query_roles(structure)
-    return CausalQuery(
-        "cause" if asks_cause else "effect",
-        focus,
-        min(0.96, structure.confidence * 0.72 + 0.24),
-        predicate_lemma,
-        object_lemma,
-        source_lemma,
-    )
-
-
 def infer_compositional_consequence(query: CausalQuery) -> CausalInference | None:
     """Compose a physical consequence from roles instead of copying a sentence.
 
@@ -346,40 +279,6 @@ def infer_compositional_consequence(query: CausalQuery) -> CausalInference | Non
         path=(),
         evidence=("schema:force_displacement_removes_support",),
     )
-
-
-def _query_roles(
-    structure: StructuredUtterance,
-) -> tuple[str | None, str | None, str | None]:
-    predicate = next(
-        (
-            token.lemma
-            for token in structure.tokens
-            if token.part_of_speech == "verb" and token.lemma not in _QUERY_WORDS
-        ),
-        None,
-    )
-    object_lemma = next(
-        (
-            structure.tokens[index].lemma
-            for clause in structure.clauses
-            for index in clause.direct_object_indices
-            if structure.tokens[index].part_of_speech in {"noun", "pronoun"}
-        ),
-        None,
-    )
-    source_lemma = next(
-        (
-            structure.tokens[index].lemma
-            for clause in structure.clauses
-            for complement in clause.complements
-            if complement.role in {"source", "source_or_companion"}
-            for index in complement.object_indices
-            if structure.tokens[index].part_of_speech in {"noun", "pronoun"}
-        ),
-        None,
-    )
-    return predicate, object_lemma, source_lemma
 
 
 class CausalReasoningRepository:

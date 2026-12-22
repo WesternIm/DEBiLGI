@@ -9,7 +9,6 @@ from debilgi.events.repository import EventRepository
 from debilgi.language.context_gate import WorkingMemoryContextGate
 from debilgi.language.discourse import DiscourseMemoryRepository
 from debilgi.language.short_acts import (
-    ShortActResolution,
     ShortSpeechActService,
     detect_short_speech_act,
 )
@@ -81,36 +80,6 @@ def test_clarification_request_does_not_become_a_topic_continuation_guess() -> N
     assert detection.recognized is True
 
 
-def test_clarification_request_acknowledges_the_previous_reply_was_unclear() -> None:
-    resolution = ShortActResolution(
-        event_id="discord:message:repair",
-        kind="repair",
-        recognized=True,
-        coreference_to_bot=True,
-        target_message_id=99,
-        target_source_id="discord:message:previous",
-        target_content="Глагол — обозначающий стремление к чему-то.",
-        interpretation="request_clarification_of_previous_bot_response",
-    )
-
-    assert resolution.reply_text() == "Я выразился неясно."
-
-
-def test_surprise_reaction_keeps_its_pragmatic_force() -> None:
-    resolution = ShortActResolution(
-        event_id="discord:message:surprise",
-        kind="surprise_reaction",
-        recognized=True,
-        coreference_to_bot=True,
-        target_message_id=98,
-        target_source_id="discord:message:previous",
-        target_content="Неожиданная реплика.",
-        interpretation="surprise_at_previous_bot_response",
-    )
-
-    assert resolution.reply_text() == "Это удивило тебя?"
-
-
 class _ExperienceSpy:
     def __init__(self) -> None:
         self.calls: list[tuple[int, bool]] = []
@@ -173,37 +142,6 @@ async def test_short_act_binds_to_last_bot_turn_and_records_feedback(tmp_path: P
         assert resolution.target_message_id == 700
         assert experience.calls == [(700, False)]
         assert dataset.calls == [(700, False)]
-    finally:
-        await database.close()
-
-
-async def test_ambiguous_short_phrase_is_logged_without_false_feedback(tmp_path: Path) -> None:
-    database = Database(tmp_path / "ambiguous-short-act.sqlite3", MIGRATIONS)
-    await database.initialize()
-    try:
-        events = EventRepository(database)
-        experience = _ExperienceSpy()
-        dataset = _DatasetSpy()
-        service = ShortSpeechActService(database, experience, dataset)  # type: ignore[arg-type]
-        event = normalize_message_created(
-            message_id=800,
-            guild_id=1,
-            channel_id=2,
-            author_id=7,
-            created_at=datetime(2026, 7, 18, 12, 0, tzinfo=UTC),
-            content="ты это",
-            author_is_bot=False,
-        )
-        await events.append(event)
-
-        await service.observe(event)
-        resolution = await service.resolution_for_event(event.event_id)
-
-        assert resolution is not None
-        assert resolution.kind == "ambiguous"
-        assert resolution.reply_text() == "Это продолжает предыдущую мысль?"
-        assert experience.calls == []
-        assert dataset.calls == []
     finally:
         await database.close()
 

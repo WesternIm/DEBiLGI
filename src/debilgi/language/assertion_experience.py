@@ -6,13 +6,11 @@ interpretation, not the truth of a proposition about the world.
 
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from debilgi.events.models import Event, EventType
 from debilgi.events.repository import EventRepository
-from debilgi.language.assertion_memory import ContinuationPlan
 from debilgi.language.tokenizer import tokenize
 from debilgi.storage.database import Database
 
@@ -33,55 +31,6 @@ class ExperienceGuidance:
     @property
     def suppressed(self) -> bool:
         return self.rejections >= 2 and self.rejections > self.confirmations
-
-
-def experience_proposal(prompt: str, plan: ContinuationPlan) -> dict[str, object]:
-    # Generalize concrete objects (door/window), retain the action, roles and cue.
-    # Cue tokens are input recognition data, never a pool of reply strings.
-    cue = sorted(
-        {word for word in tokenize(prompt) if word[:1].isalnum()}
-        - {"ну", "всё", "все", "вот", "а", "и"}
-    )
-    key = json.dumps(
-        {
-            "version": 1,
-            "kind": plan.kind,
-            "cue": cue,
-            "predicate": plan.thought.predicate.lemma,
-            "features": [
-                (k, v)
-                for k, v in plan.thought.predicate.features
-                if k in {"tense", "aspect", "mood"}
-            ],
-            "roles": [
-                (
-                    dep.role,
-                    dep.argument.head.part_of_speech,
-                    (
-                        "interlocutor"
-                        if (dep.argument.head.entity_kind or "").startswith("user:")
-                        else dep.argument.head.entity_kind
-                    ),
-                    (
-                        dep.argument.head.lemma
-                        if dep.role in {"predicate_complement", "action_complement"}
-                        or dep.argument.head.part_of_speech == "pronoun"
-                        else None
-                    ),
-                    dict(dep.argument.head.features).get("number"),
-                )
-                for dep in plan.thought.dependencies
-            ],
-            "negated": plan.thought.negated,
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-    return {
-        "learning_key": key,
-        "anchor_event_id": plan.source_event_ids[0],
-        "negated": plan.thought.negated,
-    }
 
 
 def explicit_feedback(text: str, *, negated_question: bool) -> bool | None:
@@ -136,20 +85,6 @@ class AssertionExperienceRepository:
             ),
         )
         return ExperienceGuidance(row["confirmations"], row["rejections"])
-
-    async def adapt(
-        self,
-        current: Event,
-        prompt: str,
-        plan: ContinuationPlan,
-    ) -> tuple[ContinuationPlan | None, ExperienceGuidance]:
-        guidance = await self.guidance(current, experience_proposal(prompt, plan))
-        if guidance.suppressed:
-            return None, guidance
-        confidence = max(0.0, min(0.95, plan.confidence + guidance.confidence_adjustment))
-        return replace(
-            plan, confidence=confidence, thought=replace(plan.thought, confidence=confidence)
-        ), guidance
 
     async def record_sent(
         self,

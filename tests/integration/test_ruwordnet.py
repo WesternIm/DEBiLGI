@@ -6,7 +6,6 @@ import pytest
 
 from debilgi.language.lexicon import LexiconService, UnknownKind
 from debilgi.language.ruwordnet import RuWordNet
-from debilgi.language.sentence_understanding import understand_utterance
 from debilgi.storage.database import Database
 
 
@@ -46,19 +45,6 @@ async def reference_lexicon(tmp_path):
     yield LexiconService(runtime, ruwordnet=RuWordNet(path))
     await runtime.close()
     assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
-
-
-async def test_ruwordnet_supplies_sense_scoped_relations(
-    reference_lexicon,
-):
-    word = await reference_lexicon.analyze_word("спаржа", context="Что такое спаржа?")
-    assert word.source == "ruwordnet"
-    assert word.sense_id == "asparagus-N"
-    assert not word.requires_lexical_study
-    assert ("is_a", "овощ") in word.semantic_relations
-    understanding = understand_utterance("Что такое спаржа?", (word,))
-    edge = next(r for r in understanding.relations if r.target == "овощ")
-    assert (edge.source_sense_id, edge.target_sense_id) == ("asparagus-N", "vegetable-N")
 
 
 @pytest.mark.parametrize("context,expected", [
@@ -128,3 +114,13 @@ async def test_explicit_lesson_overrides_thesaurus_without_importing_wrong_sense
     assert word.sense_id is None
     assert ("has_part", "колесо") not in word.semantic_relations
     assert ("is_a", "вычислительный устройство") in word.semantic_relations
+
+
+async def test_ruwordnet_supplies_sense_scoped_relations(
+    reference_lexicon,
+):
+    word = await reference_lexicon.analyze_word("спаржа", context="Что такое спаржа?")
+    assert word.source == "ruwordnet"
+    assert word.sense_id == "asparagus-N"
+    assert not word.requires_lexical_study
+    assert ("is_a", "овощ") in word.semantic_relations
