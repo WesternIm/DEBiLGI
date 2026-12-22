@@ -5272,6 +5272,11 @@ class DialogueStructureLearning:
             # thought with a hedge and a polarity would be the person's bait echoed back as the
             # agent's opinion
             return ()
+        from debilgi.config import thought_night_enabled
+
+        if not grouped and thought_night_enabled() and not line_asks(context.prompt):
+            # (night) a line that asks nothing is not guessed back at the person who said it
+            return ()
         if not grouped and not goal.question_word:
             # No human answered this meaning. Cross the question's own thought
             # (a predicate and its participants) with the learned epistemic
@@ -5785,6 +5790,60 @@ class DialogueStructureLearning:
             (event.guild_id, event.utc_timestamp.isoformat()),
         )
         return frozenset(normalized_response(r["content"]) for r in rows)
+
+    async def same_shape_lines(
+            self, event: Event, prompt: str, *, limit: int = 4) -> tuple[str, ...]:
+        """Lines people said of the same shape as ``prompt`` (``DEBILGI_THOUGHT_NIGHT``).
+
+        A shape is a thought without its names: the kind of clause, the doing and the roles it
+        fills. Lines that people answered are read with the same reader; those with the same
+        doing come first, then those with the same kind and roles whose doing is among the nearest
+        words of this doing's image learned on the server (none without that image). A line
+        whose sign of feeling differs («Петя заболел» for «Петя женился») does not lend its
+        answers. Only lines said before ``event``. Off: ``()``."""
+        from debilgi.config import thought_night_enabled
+        from debilgi.language.semantic_graph import read_thoughts
+
+        if not thought_night_enabled():
+            return ()
+        own = read_thoughts(prompt)
+        if not own:
+            return ()
+        mine = own[0]
+        roles = frozenset(d.role for d in mine.dependencies)
+        sign = lexical_valence(prompt)
+        sign = None if sign is None else sign > 0
+        rows = await self._database.fetchall(
+            """SELECT DISTINCT p.content AS prompt
+               FROM language_observed_exchanges x
+               JOIN language_discourse_turns p ON p.source_id = x.prompt_event_id
+               WHERE x.guild_id = ? AND x.observed_at < ? AND x.prompt_event_id != ?
+               ORDER BY x.observed_at DESC LIMIT 4096""",
+            (event.guild_id, event.utc_timestamp.isoformat(), event.event_id))
+        # a line with another doing lends only when that doing stands where this one stands in
+        # what people of this server say (the nearest words of its learned image)
+        from debilgi.language import distributional
+
+        embeddings = distributional.for_guild(event.guild_id)
+        kin = ({w for w, _ in embeddings.neighbors(mine.predicate.lemma, 10)}
+               if embeddings else set())
+        same_doing, same_form = [], []
+        said = " ".join(prompt.casefold().split())
+        for row in rows:
+            line = str(row["prompt"] or "")
+            if not line or " ".join(line.casefold().split()) == said or len(line) > 160:
+                continue
+            other = _shape_of(line)
+            if other is None or other[0] != mine.clause_kind or other[2] != roles:
+                continue
+            theirs = lexical_valence(line)
+            if (None if theirs is None else theirs > 0) != sign:
+                continue
+            if other[1] == mine.predicate.lemma:
+                same_doing.append(line)
+            elif other[1] in kin:
+                same_form.append(line)
+        return tuple(dict.fromkeys([*same_doing, *same_form]))[:limit]
 
     async def forms_for(self, event: Event, prompt: str, *, accepting_report: bool = False,
                         hostile: bool = False,
@@ -7464,3 +7523,38 @@ def _guess_way(plan: dict):
     if what_if:
         return ("supposed", what_if.get("effect"))
     return None
+
+
+def _shape_of(line: str):
+    """(clause kind, doing, roles) of the first thought of a line, or ``None``."""
+    import os
+
+    flags = tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("DEBILGI_")))
+    return _shape_read(line, flags)
+
+
+@lru_cache(maxsize=8192)
+def _shape_read(line: str, _flags: tuple):
+    """``_shape_of`` kept per line and per set of reader flags."""
+    from debilgi.language.semantic_graph import read_thoughts
+
+    try:
+        thoughts = read_thoughts(line)
+    except Exception:  # a line the reader trips on lends nothing
+        return None
+    if not thoughts:
+        return None
+    t = thoughts[0]
+    return t.clause_kind, t.predicate.lemma, frozenset(d.role for d in t.dependencies)
+
+
+def line_asks(prompt: str) -> bool:
+    """Whether a line asks something: a question mark, or a question the reader finds in it."""
+    if "?" in prompt:
+        return True
+    from debilgi.language.semantic_graph import read_thoughts
+
+    try:
+        return any(t.clause_kind == "question" for t in read_thoughts(prompt))
+    except Exception:  # an unreadable line is not taken as asking
+        return False

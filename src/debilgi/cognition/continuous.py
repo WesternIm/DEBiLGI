@@ -397,6 +397,10 @@ class ContinuousCognitionService:
             "WHERE t.source_event_id=? ORDER BY s.sequence", (event_id,)
         )
         details = {r["component"]: _json_mapping(r["details_json"]) for r in steps}
+        # the planner steps twice (reasoning, then candidates); what it planned is in the first
+        planning = next((m for m in reversed(
+            [_json_mapping(r["details_json"]) for r in steps
+             if r["component"] == "evidence_planner"]) if m.get("planning")), None)
         decision = details.get("response_mode", {}).get("decision", {})
         text = str(trace["final_text"] or "")
         if await self._is_play_turn(event):
@@ -451,9 +455,12 @@ class ContinuousCognitionService:
         normalized = self._sleep_prompt(event)
         scope, signature = await self.sleep_gap_identity(event)
         stamp = self._aware(now or self._now()).isoformat()
+        unsaid = _unsaid(details, event, planning) if "withhold" in kinds else None
         details = {"kinds": kinds, "actor_id": event.actor_id,
                    "channel_id": event.channel_id, "prompt": normalized,
                    "old_text": text, "meaning_scope": scope}
+        if unsaid:
+            details["unsaid"] = unsaid
         existing = await self._database.fetchone(
             "SELECT gap_id,details_json FROM continuous_cognition_gaps "
             "WHERE guild_id=? AND signature=?", (event.guild_id, signature))
@@ -521,6 +528,42 @@ class ContinuousCognitionService:
         return json.dumps(["meaning", meaning_key(thought, canonical),
                            reader_goal(structure).question_word, question],
                           ensure_ascii=False, separators=(",", ":"))
+
+    async def unsaid_thoughts(self, guild_id: int, *, limit: int = 50) -> tuple[dict, ...]:
+        """The hoard of what was left unsaid (``DEBILGI_THOUGHT_UNSAID``), by its shape.
+
+        Holes that kept what was unsaid are grouped by the shape of what was heard; each group
+        says how often it came, why the agent was silent, which kinds of move it had no form
+        for, and one line it was silent on. Most frequent first. Off: ``()``."""
+        from debilgi.config import thought_unsaid_enabled
+
+        if not thought_unsaid_enabled():
+            return ()
+        rows = await self._database.fetchall(
+            "SELECT occurrence_count,details_json FROM continuous_cognition_gaps "
+            "WHERE guild_id=? AND json_extract(details_json,'$.unsaid') IS NOT NULL",
+            (guild_id,))
+        groups: dict[str, dict] = {}
+        for row in rows:
+            details = _json_mapping(row["details_json"])
+            unsaid = details.get("unsaid") or {}
+            shape = str(unsaid.get("heard_shape") or "")
+            if not shape:
+                continue
+            group = groups.setdefault(shape, {"shape": shape, "count": 0, "why": {},
+                                              "missing": [], "meant": [], "lines": []})
+            whys = unsaid.get("whys") or {
+                str(unsaid.get("why") or ""): int(row["occurrence_count"] or 1)}
+            for why, count in whys.items():
+                group["count"] += int(count)
+                group["why"][why] = group["why"].get(why, 0) + int(count)
+            group["missing"] = list(dict.fromkeys([*group["missing"],
+                                                   *unsaid.get("missing", ())]))
+            if unsaid.get("meant_shape"):
+                group["meant"] = list(dict.fromkeys([*group["meant"], unsaid["meant_shape"]]))
+            if details.get("prompt") and len(group["lines"]) < 3:
+                group["lines"].append(details["prompt"])
+        return tuple(sorted(groups.values(), key=lambda g: (-g["count"], g["shape"])))[:limit]
 
     async def sleep_gap_identity(
         self, event: Event, text: str | None = None
@@ -2108,6 +2151,53 @@ def _signature(
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:24]
 
 
+def _thought_shape(kind, doing, roles) -> str:
+    """A thought without its names: the kind of clause, the doing and the roles it fills."""
+    return f"{kind or '?'}:{doing or '?'}:{'+'.join(sorted(set(roles))) or '-'}"
+
+
+def _unsaid(steps: Mapping[str, Any], event: Event,
+            planning: Mapping[str, Any] | None = None) -> dict | None:
+    """What a silent turn left unsaid (``DEBILGI_THOUGHT_UNSAID``), from its own trace.
+
+    ``planning`` is the planner's reasoning step, kept apart because its later step (the
+    candidates it realized) stands in for it in ``steps``."""
+    from debilgi.config import thought_unsaid_enabled
+
+    if not thought_unsaid_enabled():
+        return None
+    why = (steps.get("productive_only_policy", {}).get("reason")
+           or steps.get("response_mode", {}).get("decision", {}).get("reason"))
+    step = planning or steps.get("evidence_planner", {}) or {}
+    planning = step.get("planning") if isinstance(step.get("planning"), Mapping) else {}
+    objective = planning.get("objective") or {}
+    heard = None
+    try:
+        from debilgi.language.semantic_graph import read_thoughts
+
+        read = read_thoughts(str(event.payload.get("content", "")))
+        if read:
+            t = read[0]
+            heard = _thought_shape(t.clause_kind, t.predicate.lemma,
+                                   (d.role for d in t.dependencies))
+    except Exception:  # what was heard is a note for the night, never a reason to fail
+        heard = None
+    if heard is None and objective.get("predicate"):
+        heard = _thought_shape(event.turn_form.kind, objective.get("predicate"),
+                               (r[0] for r in objective.get("known_roles", ()) if r))
+    meant = next((str(m) for m in step.get("meant", ()) or () if m), None)
+    if not why and heard is None:
+        return None
+    if heard is None:
+        # a line the ear could not read is a hole of the ear: kept apart, by the kind of turn
+        heard = f"unread:{event.turn_form.kind}"
+    unsaid = {"why": why, "heard_shape": heard, "whys": {why or "": 1},
+              "missing": list(steps.get("move_families", {}).get("missing", ()))}
+    if meant:
+        unsaid["meant_shape"] = meant
+    return unsaid
+
+
 def _merge_gap_details(base, update, occurrences=(), *, earlier=None, later=None) -> dict:
     """One hole keeps every occurrence, failure kind and tried plan, in time order."""
     parts = [earlier or {}, base, later or {}]
@@ -2117,6 +2207,14 @@ def _merge_gap_details(base, update, occurrences=(), *, earlier=None, later=None
     result["kinds"] = list(dict.fromkeys(
         [*(k for d in parts for k in d.get("kinds", ())), *update.get("kinds", ())]))
     result["tried"] = list(dict.fromkeys(t for d in parts for t in d.get("tried", ())))[-64:]
+    # why the agent was silent, counted once per silent occurrence of every merged part
+    counted = {id(d): d for d in (*parts, update) if d}
+    whys: dict[str, int] = {}
+    for part in counted.values():
+        for why, n in ((part.get("unsaid") or {}).get("whys") or {}).items():
+            whys[why] = whys.get(why, 0) + int(n)
+    if whys and result.get("unsaid"):
+        result["unsaid"] = {**result["unsaid"], "whys": whys}
     return result
 
 

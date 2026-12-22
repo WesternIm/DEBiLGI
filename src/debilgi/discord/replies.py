@@ -224,6 +224,24 @@ class _InnerFailure:
         self.reason = reason
 
 
+def _meant_shapes(planning) -> dict:
+    """(``DEBILGI_THOUGHT_UNSAID``) the shapes of what the planner meant to say, kept at the
+    top of its trace step: the full plans sit deeper than the trace keeps."""
+    from debilgi.config import thought_unsaid_enabled
+
+    if not thought_unsaid_enabled():
+        return {}
+    from debilgi.cognition.continuous import _thought_shape
+
+    shapes = []
+    for proposal in getattr(planning, "proposals", ()) or ():
+        claim = getattr(getattr(proposal, "plan", None), "claim", None)
+        if claim is not None:
+            shapes.append(_thought_shape(claim.clause_kind, claim.predicate.lemma,
+                                         (d.role for d in claim.dependencies)))
+    return {"meant": shapes} if shapes else {}
+
+
 class SafeMentionReplyService:
     def __init__(
         self,
@@ -2123,6 +2141,7 @@ class SafeMentionReplyService:
             status="derived" if planning.proposals else "unresolved",
             summary="local response meanings retain their actual source propositions",
             details={
+                **_meant_shapes(planning),
                 "planning": planning,
                 "input_parse": {
                     "parser_version": context.structure.parser_version,
@@ -2770,6 +2789,10 @@ class SafeMentionReplyService:
                           and not n.payload.get("author_is_bot")][-2 * breadth:]:
             nearby = await learning.forms_for(event, self._clean_content(neighbour))
             forms += tuple(f for f in nearby if f.clause_kind == "question")
+        # (night shapes, flag only) lines people said of the same shape lend the moves they
+        # were answered with: grammar of the exchange, not facts
+        for line in await learning.same_shape_lines(event, context.prompt, limit=2 * breadth):
+            forms += tuple(f for f in await learning.forms_for(event, line) if f not in forms)
         planning = plan_from_evidence(context, ())
         human_proposals = await learning.sleep_answer_plans(event, context,
                                                             breadth=3 * breadth)
@@ -2788,6 +2811,12 @@ class SafeMentionReplyService:
         if delivered is not None:
             proposals.append(delivered)
         limit = knowledge_limit_plan(context)
+        from debilgi.config import thought_night_enabled
+        from debilgi.language.dialogue_learning import line_asks
+
+        if limit is not None and thought_night_enabled() and not line_asks(context.prompt):
+            # (night) a line that asks nothing has no answer for the agent not to know
+            limit = None
         if limit is not None:
             # Cross the scoped query with the already used compact epistemic
             # operator; the original daytime answer remains a competitor.
@@ -3095,3 +3124,4 @@ def _stable_response_seed(
     normalized_facts = (" ".join(tokenize(item)) for item in facts[:3])
     material = "\n".join((scope, normalized_prompt, *normalized_chain, *normalized_facts))
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
+
