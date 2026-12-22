@@ -2,15 +2,17 @@
 holds (``DEBILGI_THOUGHT_HOLDING``): until people are seen to change a place, it holds until
 the person says otherwise; a place two people changed holds as long as their changes took."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from debilgi.events.normalizer import normalize_message_created
+from debilgi.events.repository import EventRepository
+from debilgi.language.canonical_claims import answer_thought
 from debilgi.language.proposition_memory import ClaimQuery, PropositionMemory
 from debilgi.storage.database import Database
-from debilgi.events.repository import EventRepository
 
 START = datetime(2026, 11, 14, 12, tzinfo=UTC)
 
@@ -85,5 +87,42 @@ async def test_what_is_told_of_others_holds_the_same_way(tmp_path, monkeypatch, 
                    START + timedelta(hours=3))
         assert await _holds(memory, 10, "сидеть", START + timedelta(hours=3, minutes=30))
         assert not await _holds(memory, 10, "сидеть", START + timedelta(days=1))
+    finally:
+        await database.close()
+
+
+async def test_what_was_told_of_one_person_long_ago_is_a_guess(tmp_path, monkeypatch):
+    """«Петя спит», told yesterday: that he still does is said only as a guess; of a kind
+    («химия изучает вещества») it stands as told; a later word replaces an earlier one."""
+    for flag in ("LANGUAGE", "INFERENCE", "HOLDING", "REVISION", "RULES", "WIDE"):
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    from debilgi.language.semantic_graph import moves_on_records, read_thoughts
+
+    database, memory, events = await _memory(tmp_path)
+    try:
+        for n, line in enumerate(("Петя спит", "Химия изучает вещества", "Вася живёт в Омске",
+                                  "Вася живёт в Туле", "Бот заряжен", "Бот не заряжен")):
+            await _say(database, memory, events, n + 1, 10, line, START + timedelta(minutes=n))
+
+        async def told(after):
+            query = ClaimQuery(1, 2, 10, (START + after).isoformat(), "")
+            known = []
+            for verb in ("спать", "изучать", "жить", "быть"):
+                found = (await memory.query_claims(replace(query, predicate=verb))).claims
+                known += [(c.source_time, answer_thought(c, query)) for c in found]
+            return tuple(t for _, t in sorted(known, key=lambda item: item[0]))
+
+        def first(line, facts):
+            question, = read_thoughts(line, perspective="user")
+            return moves_on_records(question, facts, single=frozenset())[0]
+
+        soon, later = await told(timedelta(minutes=30)), await told(timedelta(days=1))
+        assert first("Петя спит?", soon)[0] == "answer"
+        assert first("Петя спит?", later)[0] == "guess"
+        assert first("Что изучает химия?", later)[0] == "answer"
+        kind, thought = first("Где живёт Вася?", later)
+        assert kind == "guess"
+        assert "тула" in {d.argument.head.lemma for d in thought.dependencies}
+        assert [t.negated for t in later if t.predicate.lemma == "быть"] == [True]
     finally:
         await database.close()

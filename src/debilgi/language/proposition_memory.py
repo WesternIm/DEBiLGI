@@ -2585,10 +2585,18 @@ class PropositionMemory:
                         holding = await self.place_holding(query.guild_id, query.snapshot_at)
                     spans = [holding[(row["predicate"], d.role)] for d in thought.dependencies
                              if (row["predicate"], d.role) in holding]
-                    if spans and (datetime.fromisoformat(query.snapshot_at)
-                                  - datetime.fromisoformat(row["valid_from"])
-                                  ).total_seconds() > min(spans):
+                    since = (datetime.fromisoformat(query.snapshot_at)
+                             - datetime.fromisoformat(row["valid_from"])).total_seconds()
+                    if spans and since > min(spans):
                         continue
+                    if (not spans and since > 3600
+                            and (":named:" in row["subject_ref"] or not world_thought(thought))
+                            and row["subject_ref"] != f"discord:user:{query.speaker_id}"
+                            and "guess" not in thought.evidence):
+                        # «Петя спит», told yesterday of one person, not of a kind: nobody
+                        # showed how long it holds, so that it still does is a guess, and is
+                        # said as one
+                        thought = replace(thought, evidence=(*thought.evidence, "guess"))
             evidence = await self._database.fetchall(
                 "SELECT DISTINCT source_event_id FROM meaning_evidence WHERE claim_id = ? "
                 "ORDER BY source_event_id",
