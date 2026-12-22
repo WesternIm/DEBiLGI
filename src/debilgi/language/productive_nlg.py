@@ -545,9 +545,10 @@ def realize_thought(
         # when it was, and the piece no one understood, are said as they were heard
         bare = replace(thought, dependencies=tuple(
             d for d in thought.dependencies if d is not unread))
+        rest = f" {unread.argument.head.surface}".replace(" ,", ",", 1)
         return tuple(
-            replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
-                f" {unread.argument.head.surface}{end[1]}"), s.text, count=1))
+            replace(s, text=re.sub(
+                r"\s*([.!?…]*)\s*$", lambda end: rest + end[1], s.text, count=1))
             for s in realize_thought(bare, patterns, limit=limit))
     called = _called(thought)
     if called is not None:
@@ -747,7 +748,10 @@ def _realize_thought_deterministic(
         *(("negation",) if thought.negated else ()),
     }
     orders: list[tuple[tuple[str, ...], float, str, str | None]] = []
-    for pattern in patterns:
+    # «Матч отменили», «Пете подарили часы»: with no one named, what it is done to comes first
+    first = next((role for role in ("indirect_object", "direct_object") if role in role_values),
+                 None) if ("unnamed", "true") in role_values["subject"].head.features else None
+    for pattern in () if first else patterns:
         if (
             not pattern.valid
             or pattern.clause_kind not in {"any", thought.clause_kind}
@@ -805,6 +809,8 @@ def _realize_thought_deterministic(
         if thought.predicate_class == "modal"
         else _CORE_ROLE_ORDER
     )
+    if first:
+        base_order = (first, *(role for role in base_order if role != first))
     default = tuple(role for role in base_order if role in present_roles)
     if timed:
         default = (*opened, *default)
@@ -968,7 +974,12 @@ def _realize_order(
                 if governor is not None
                 else _case_for_role(thought.predicate.lemma, role, argument)
             )
-            if role == "comparison" and not argument.preposition:
+            standard = role_values.get("predicate_complement")
+            if role == "comparison" and standard is not None and (
+                    ("degree", "comparative") in standard.head.features):
+                # «старше Пети», «старше, чем Петя»: beside «more» it is no likeness
+                case = "genitive" if not argument.preposition else "nominative"
+            elif role == "comparison" and not argument.preposition:
                 # The relation of likeness is a meaning of the plan; its closed-class word
                 # is the one the plan names, «как» when it names none.
                 argument = replace(argument, preposition="как")
@@ -1131,6 +1142,8 @@ def _render_argument(
             and dict(argument.head.features).get("mood") == "infinitive" and _roles()):
         # (roles) an action inside another («бросить курить»): said as it is, unchanged
         return " ".join((argument.preposition or "", argument.head.lemma)).strip()
+    if ("degree", "comparative") in argument.head.features:
+        return argument.head.surface.casefold()  # «старше», «больше»: one form, never «большой»
     head_features = _inferred_head_features(argument.head)
     requested: dict[str, str] = {}
     if case:
@@ -1218,7 +1231,17 @@ def _render_argument(
             for item, surface in zip(argument.postmodifiers, postmodifiers, strict=True))
     phrase = " ".join((*modifiers, head, *postmodifiers)).strip()
     preposition = preposition_allomorph(argument.preposition, phrase)
+    from debilgi.config import thought_parts_enabled
+
+    if preposition and argument.head.part_of_speech == "pronoun" and phrase == head and (
+            thought_parts_enabled()) and preposition not in _DATIVE_BY_ORIGIN and any(
+            "Af-p" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word("н" + head)):
+        phrase = "н" + head  # «с ним», «у неё»
     return f"{preposition} {phrase}" if preposition else phrase
+
+
+# These take the plain form: «благодаря ему», «вопреки ей».
+_DATIVE_BY_ORIGIN = frozenset({"благодаря", "вопреки", "согласно", "навстречу", "подобно"})
 
 
 def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:

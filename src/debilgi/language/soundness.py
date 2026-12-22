@@ -783,6 +783,40 @@ def _by_saying(thought, tokens, structure, start: int, names):
         yield "joined_to_else"  # «где приобретает недвижимость и активы наша элита»
 
 
+def _by_standing(thought, tokens):
+    """What stands right before the one who does, and right after a comparison."""
+    roles = _roles(thought)
+    subject, told = roles.get("subject"), roles.get("predicate_complement")
+    if subject is not None and ("elided", "true") not in subject.head.features:
+        at = next((i for i, t in enumerate(tokens)
+                   if t.surface.casefold() == subject.head.surface.casefold()), 0)
+        before = at - 1
+        while before >= 0 and (tokens[before].lemma in {"то", "же", "тот", "этот"} or tokens[
+                before].part_of_speech in {"adjective", "participle"} and not any(
+                    r.part_of_speech == "noun" for r in _readings(tokens[before])) and _may_agree(
+                    subject.head, tokens[before], {"nominative", "accusative"})):
+            before -= 1
+        if subject.head.lemma == "это" and thought.predicate.lemma == "быть" and all(
+                k and any(t.part_of_speech == "noun" for t in tokens[max(0, k - 2):k]) and not any(
+                    t.surface in {",", ".", ":", ";"} for t in tokens[max(0, k - 2):k])
+                for k, this in enumerate(tokens) if this.surface.casefold() == "это"):
+            yield "what_is_told_of"  # «скорость — это …»: it is speed that is told of
+        if before >= 0 and tokens[before].part_of_speech == "preposition":
+            yield "in_its_place"  # «в то же время движется»: time does nothing here
+        if before > 0 and thought.predicate.lemma != "быть" and tokens[before].surface in {
+                "-", "–", "—"} and tokens[before - 1].part_of_speech == "noun":
+            yield "one_of_two"  # «расстояние Омск — Томск составляет 900 км»
+    if told is not None and ("degree", "comparative") in told.head.features and (
+            "comparison" not in roles):
+        at = next((i for i, t in enumerate(tokens)
+                   if t.surface.casefold() == told.head.surface.casefold()), None)
+        after = tokens[at + 1:at + 3] if at is not None else ()
+        if after and after[0].part_of_speech == "conjunction":
+            after = after[1:] if after[-1].part_of_speech == "adjective" else ()
+        if after and after[0].part_of_speech in {"noun", "pronoun", "adjective", "number"}:
+            yield "than_what"  # «меньше или равен длине пути»: the other side is lost
+
+
 def _by_whole(thought, structure, start: int, beside=()):
     """What the line before and around the clause makes of the one who does."""
     from debilgi.config import thought_beliefs_enabled
@@ -1086,6 +1120,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
                 or any(behind.surface.casefold() in d.argument.head.surface.casefold().split()
                        for d in thought.dependencies if d.role == "unread")):
             yield "whose_it_is"  # «режиссёр этих фильмов», «упоминание этого персонажа»
+    yield from _by_standing(thought, structure.tokens)
     doing_said = thought.predicate.surface.casefold()
     said_whole = structure.text.casefold().replace("ё", "е")
     for role in ("subject", "direct_object", "indirect_object"):
@@ -1258,7 +1293,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             among_others or "unread" in roles or thought.predicate.lemma == "быть"):
         yield "who_did"  # another line may name them
     for d in thought.dependencies:
-        if d.role == "unread" and any(
+        if d.role == "unread" and not d.argument.head.surface.startswith(",") and any(
                 {r.case for r in DEFAULT_MORPHOLOGY.parse_word(w.casefold())} == {"nominative"}
                 for w in _WORDS.findall(d.argument.head.surface)):
             yield "doer_unread"

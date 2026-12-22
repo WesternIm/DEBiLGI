@@ -1520,6 +1520,11 @@ def _requested_utterance(
 ) -> str | None:
     if clause is None or predicate not in _COMMUNICATION_ACTIONS or clause.predicate_index is None:
         return None
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled() and dict(
+            structure.tokens[clause.predicate_index].grammatical_features).get("tense") == "past":
+        return None  # «кто сказал, что Игорь уволился?»: what was said is no request to say it
     if any(
         structure.tokens[index].lemma.endswith(("-нибудь", "-то", "-либо"))
         for index in clause.direct_object_indices

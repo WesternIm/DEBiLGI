@@ -169,10 +169,7 @@ def test_without_the_flag_nothing_of_this_is_done(monkeypatch):
         "Рома купил телефон.")
 
 
-def test_a_guess_is_not_kept_as_a_fact(monkeypatch):
-    from debilgi.language.semantic_graph import extract_meanings
-
-    monkeypatch.setenv("DEBILGI_THOUGHT", "all")
+def test_a_guess_is_not_kept_as_a_fact():
     assert extract_meanings("Мой брат спит", "e1")
     assert not extract_meanings("Мой брат, скорее всего, спит", "e2")
     assert not extract_meanings("Наверное, мой брат спит", "e3")

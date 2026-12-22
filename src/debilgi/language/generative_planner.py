@@ -227,8 +227,8 @@ def read_whole_question(context) -> ClauseThought | None:
     about a person other than the agent: the asker («Откуда я?»), someone they speak of («А
     откуда он?», «Где живёт Петя?»), and which part is asked. None when the flag is off, when the
     turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
-    agent itself or of a thing («Как дела?»): those have their own ways."""
-    from debilgi.config import thought_answer_enabled
+    agent itself or of what a thing is («Как дела?»): those have their own ways."""
+    from debilgi.config import thought_answer_enabled, thought_parts_enabled
     from debilgi.language.semantic_graph import named, read_thoughts
 
     text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
@@ -239,7 +239,10 @@ def read_whole_question(context) -> ClauseThought | None:
         return None
     subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
     if subject is None or subject.lemma == "я" or not (
-            subject.part_of_speech == "pronoun" or named(subject.lemma)):
+            subject.part_of_speech == "pronoun" or named(subject.lemma)
+            # («как происходит передача тепла?»: a thing that does something is asked of whole)
+            or thought_parts_enabled() and asked[0].predicate_class == "lexical"
+            and asked[0].focus_role != "subject"):
         return None
     return asked[0]
 
@@ -409,8 +412,13 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     if question is None and not goal.question_word:
         question = offered = _offered_question(structure)
     whole = read_whole_question(context) if goal.question_word else None
+    asked_word = next((d.argument.head.lemma for d in whole.dependencies
+                       if d.role == whole.focus_role), None) if whole is not None else None
     read_whole = whole is not None and (question is None or not any(
-        d.role == whole.focus_role for d in question.dependencies))
+        d.role == whole.focus_role and (
+            # («Что Глеб подарил Насте?»: «Насте» in the place of «что» is the wrong word)
+            asked_word is None or d.argument.head.lemma == asked_word)
+        for d in question.dependencies))
     if read_whole:
         # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?», «Кем я работаю?»: the proposition reader
         # cannot take it whole, or loses the asked word; the thought reader holds both. What is

@@ -366,6 +366,7 @@ class HeardForms:
     chain: Chain | None = None
     lines: int = 0
     built_at: str = ""
+    degrees: frozenset[str] = frozenset()    # words that say how far a quality goes («очень»)
 
     def put_right(self, text: str) -> str:
         """The line with the forms written for another word written in full. A form that is a word
@@ -495,7 +496,7 @@ class HeardForms:
         data = {"written_for": dict(sorted(self.written_for.items())), "small": sorted(self.small),
                 "seen": dict(sorted(self.seen.items())), "odd": sorted(self.odd),
                 "common": sorted(self.common), "alone": sorted(self.alone),
-                "asides": sorted(self.asides), "chain": chain,
+                "asides": sorted(self.asides), "degrees": sorted(self.degrees), "chain": chain,
                 "lines": self.lines, "built_at": self.built_at}
         temporary = path.with_name(path.name + ".tmp")
         with gzip.open(temporary, "wt", encoding="utf-8") as out:
@@ -518,7 +519,7 @@ class HeardForms:
         return cls(data["written_for"], frozenset(data["small"]), data["seen"],
                    frozenset(data["odd"]), frozenset(data["common"]),
                    frozenset(data.get("alone", ())), frozenset(data.get("asides", ())),
-                   chain, data["lines"], data["built_at"])
+                   chain, data["lines"], data["built_at"], frozenset(data.get("degrees", ())))
 
 
 _OFTEN, _HARDLY = 40, 0.006
@@ -573,6 +574,35 @@ def said_aside(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
     return frozenset(found)
 
 
+_BESIDE_QUALITY = 0.17
+
+
+def said_of_quality(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
+    """The adverbs that stand right before a quality again and again («очень», «слишком»,
+    «менее»): they say how far it goes and nothing of the doing beside them."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    def first(word):
+        return next((r for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.is_known), None)
+
+    adverbs = {w for w in known if any("ADVB" in r.grammemes for r in (
+        DEFAULT_MORPHOLOGY.parse_word(w))) and not any(
+        r.part_of_speech == "pronoun" for r in DEFAULT_MORPHOLOGY.parse_word(w))}
+    met, beside, quality = Counter(), Counter(), {}
+    for line in lines:
+        for word, after in zip(line, line[1:], strict=False):
+            if word not in adverbs:
+                continue
+            if after not in quality:
+                read = first(after)
+                quality[after] = read is not None and bool(
+                    {"ADJF", "ADJS"} & read.grammemes) and not (
+                        {"Apro", "Anum"} & read.grammemes)
+            met[word] += 1
+            beside[word] += quality[after]
+    return frozenset(w for w in met if met[w] >= _OFTEN and beside[w] >= _BESIDE_QUALITY * met[w])
+
+
 def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
           told=None) -> HeardForms:
     """Learn a book from lines of talk. Deterministic."""
@@ -605,7 +635,8 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
                       frozenset(w for w in words if sorts[w][1]),
                       said_alone(lines, {w for w in words if sorts[w][1]}),
                       said_aside(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
-                      datetime.now(UTC).isoformat())
+                      datetime.now(UTC).isoformat(),
+                      said_of_quality(lines, {w for w in words if sorts[w][1]}))
 
 
 # --- where the book lives ---------------------------------------------------------------------

@@ -39,6 +39,7 @@ from debilgi.language.morphology import person_cell
 from debilgi.language.productive_nlg import ConceptLexeme, identity_graph, realize_thought
 from debilgi.language.semantic_graph import (
     _EPISTEMIC,
+    UNNAMED,
     LearnedRule,
     MeaningProof,
     MeaningRecord,
@@ -49,6 +50,7 @@ from debilgi.language.semantic_graph import (
     meaning_from_data,
     proposition_key,
     read_thoughts,
+    unnamed_doer,
 )
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
 from debilgi.language.word_relations import WordRelation, observe_word_relations
@@ -1334,7 +1336,8 @@ class PropositionMemory:
             # said of the speaker or of someone named is kept, a clause about anything else
             # («народу было тьма») waits for a line of its own
             read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
-                    if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t))
+                    if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or any(
+                        d.role == "subject" and unnamed_doer(d.argument) for d in t.dependencies))
                     and "guess" not in t.evidence]  # (a guess is not known to be so)
             if read:
                 thoughts.extend(read)
@@ -2402,6 +2405,10 @@ class PropositionMemory:
                 "AND a.role = ?)"
             )
             params.append(query.requested_role)
+        if query.requested_role == "subject":
+            # «Матч отменили» does not say who did it
+            clauses.append("c.subject_ref != ?")
+            params.append(f"concept:{UNNAMED}")
         if query.valid_from and query.valid_to:
             # An unspecified interval cannot prove a dated query.
             clauses.extend(("c.valid_from < ?", "c.valid_to > ?"))

@@ -177,6 +177,12 @@ def query_from_event(
         (c for c in reversed(structure.clauses) if c.clause_kind == "question"),
         next(iter(structure.clauses), None),
     )
+    if clause and clause.predicate_index is not None and clause.implicit_subject == "addressee":
+        from debilgi.language.semantic_graph import _unnamed_doer
+
+        if _unnamed_doer(structure.tokens[clause.predicate_index], clause, structure.tokens):
+            # «Концерт отменили?» asks what others did, not what the one asked did
+            clause = replace(clause, implicit_subject=None, subject_ref=None)
     arguments = []
     if clause:
         roles = (

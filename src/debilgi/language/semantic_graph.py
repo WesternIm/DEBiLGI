@@ -160,6 +160,10 @@ def _lexeme(
             cell = person_cell(counterpart)
             if cell and cell[2] == "personal":
                 features["person"] = cell[0]
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled() and "COMP" in token.grammemes and lemma != surface:
+        features["degree"] = "comparative"  # «дом больше» is not «дом большой»
     return ConceptLexeme(
         lemma,
         surface,
@@ -744,6 +748,7 @@ def read_thoughts(
         from debilgi.language.unread_parts import nothing_lost, owed
 
         line = text.text if isinstance(text, StructuredUtterance) else text
+        thoughts = tuple(t for t in thoughts if not _named_before(t, line))
         # what an answer or «а ты?» says is on the record of the turn before, not in its words
         recalled = tuple(t for t in thoughts if any(e.startswith("ellipsis") for e in t.evidence))
         view = turned_thought if perspective == "user" else None
@@ -1145,6 +1150,155 @@ def _returns(text: str) -> bool:
     chunks = [c for c in _COMMA_PARTS.split(text) if c.strip(" ,;:-—–?!.")]
     words = set(re.findall(r"[^\W\d_]+", chunks[-1].casefold())) if len(chunks) > 1 else set()
     return bool(words) and words <= _RECIPROCAL_WORDS and bool(_ADDRESSEE_WORDS & words)
+
+
+UNNAMED = "кто-то"
+
+
+def unnamed_doer(argument: ConceptArgument | None) -> bool:
+    return argument is not None and ("unnamed", "true") in argument.head.features
+
+
+def _only_doers(word: str) -> bool:
+    """A noun that can stand only for those who do («дети», «солдаты»), never for what is done
+    to."""
+    nouns = [r for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.part_of_speech == "noun"]
+    cases = {r.features().get("case") for r in nouns if r.number == "plural"}
+    return bool(nouns) and "nominative" in cases and "accusative" not in {
+        r.features().get("case") for r in nouns}
+
+
+def _named_before(thought: ClauseThought, line: str) -> bool:
+    """«Дети пришли и съели торт»: no one is unnamed where many are named or did something before
+    and what it is done to does not open its own clause; who did both is told by the clause
+    before."""
+    if not any(unnamed_doer(d.argument) for d in thought.dependencies if d.role == "subject"):
+        return False
+    words = [w.casefold() for w in re.findall(r"[^\W_]+", line)]
+    done = thought.predicate.surface.casefold()
+    if done not in words:
+        return False
+    at = words.index(done)
+    did = [i for i, w in enumerate(words[:at]) if any(
+        r.tense and r.number == "plural" and "VERB" in r.grammemes
+        for r in DEFAULT_MORPHOLOGY.parse_word(w))]
+    things = {d.argument.head.surface.casefold() for d in thought.dependencies
+              if d.role in {"direct_object", "indirect_object"}}
+    own = words[did[-1] + 1 if did else 0:at]
+    # («соседи хвалят этот двор и не чистят его»: «его» is after the doing, it opens nothing;
+    # «зачем вы, Оля, спросили»: who did it stands before the name they are called by)
+    return any(_only_doers(w) for w in own) or bool(did) and not (
+        things - set(words[at + 1:])) & set(own) or any("NPRO" in r.grammemes and (
+            r.features().get("case") == "nominative" and r.number == "plural")
+            for w in own[-2:] for r in DEFAULT_MORPHOLOGY.parse_word(w))
+
+
+def _unnamed_doer(verb, clause, tokens) -> ConceptArgument | None:
+    """(``DEBILGI_THOUGHT_PARTS``) «Матч отменят», «Пете подарили часы»: a doing of several, with
+    no one named and something it is done to, is done by someone the speaker leaves unnamed."""
+    from debilgi.config import thought_parts_enabled
+
+    features = dict(verb.grammatical_features) if verb is not None else {}
+    if not thought_parts_enabled() or features.get("number") != "plural" or features.get(
+            "person") in {"first", "second"} or "impr" in verb.grammemes or (
+                verb.lemma == "звать"):  # («его зовут Коля»: that is his name)
+        return None
+    asked = tokens[clause.question_target_index] if clause.question_target_index is not None else (
+        None)
+    if not (clause.direct_object_indices or clause.indirect_object_indices or asked is not None
+            and asked.surface.casefold() in (
+                {"что", "кого", "кому"} if any(t.surface == "?" for t in tokens) else {"что"})):
+        # («думаю, что построят»: what is held needs nothing it is done to)
+        return None
+    own = tokens[clause.token_start:clause.token_end]
+    if any(t.surface.casefold() in {"все", "сами", "себе", "себя"}
+           or t.surface.casefold() == "те" and (  # «спешат те, кто опоздал»
+               t.index + 1 == len(tokens) or tokens[t.index + 1].part_of_speech != "noun")
+           or t.part_of_speech in {"pronoun", "adjective"} and any(
+               r.features().get("case") == "nominative" and r.number == "plural"
+               and "NPRO" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(t.surface))
+           for t in own):
+        return None  # «все сменили резину», «они …»: someone is named
+    if verb.lemma == "быть" and not any("INFN" in t.grammemes for t in own):
+        return None
+    done_to = {"accusative", "genitive", "instrumental"}
+    for places, cases in ((clause.direct_object_indices, done_to),
+                          (clause.indirect_object_indices, {"dative"})):
+        if any(not cases & {r.features().get("case") for r in DEFAULT_MORPHOLOGY.parse_word(
+                tokens[i].surface)} for i in places):
+            return None  # «дом строили соседи»: that is who did it
+    return ConceptArgument(ConceptLexeme(UNNAMED, "", "pronoun", (
+        ("case", "nominative"), ("elided", "true"), ("number", "plural"), ("person", "third"),
+        ("unnamed", "true"))), grammatical_case="nominative")
+
+
+def _so_around(verb, tokens) -> bool:
+    """«Будет весело», «стало холодно»: how it is around is said of no one."""
+    from debilgi.config import thought_parts_enabled
+
+    return thought_parts_enabled() and verb is not None and verb.lemma in {
+        "быть", "стать", "становиться"} and any(
+        "ADJS" in reading.grammemes and reading.gender == "neuter"
+        for t in tokens if t.part_of_speech == "adverb"
+        for reading in DEFAULT_MORPHOLOGY.parse_word(t.surface))
+
+
+def _none_there(doer: ConceptArgument, verb, tokens) -> bool:
+    """«На неё не действует никаких сил», «у него не будет денег»: with «не», a doing in the form
+    of no one, a thing in the genitive and a «she» or «he» it is so for, who would be «себя» if
+    they did it. What is not there does nothing, and neither does the one spoken of before."""
+    from debilgi.config import thought_parts_enabled
+
+    if not thought_parts_enabled() or verb is None or not verb.index:
+        return False
+    said = dict(verb.grammatical_features)
+    if tokens[verb.index - 1].lemma != "не" or said.get("number") != "singular" or not (
+            said.get("person") == "third" or said.get("gender") == "neuter"):
+        return False
+
+    def reads(token, **wanted):
+        return any(all(r.features().get(k) == v for k, v in wanted.items())
+                   and r.part_of_speech == "noun"
+                   for r in DEFAULT_MORPHOLOGY.parse_word(token.surface))
+
+    head = dict(doer.head.features)
+    of_whom = any(before.part_of_speech == "preposition" and any(
+        "Af-p" in r.grammemes and all(
+            not head.get(k) or not r.features().get(k) or head[k] == r.features()[k]
+            for k in ("number", "gender")) for r in DEFAULT_MORPHOLOGY.parse_word(t.surface))
+        for before, t in zip(tokens, tokens[1:], strict=False))
+    return of_whom and any(reads(t, case="genitive") for t in tokens[verb.index + 1:])
+
+
+def may_do(doer: ConceptArgument, verb) -> bool:
+    """Whether who did the doing before can do this one too: the form of a verb says how many do
+    it, and in the past of which gender («Егор заболеет, матч отменят» is not done by Egor)."""
+    from debilgi.config import thought_parts_enabled
+
+    if verb is None or verb.part_of_speech != "verb" or not thought_parts_enabled():
+        return True
+    said, head = dict(verb.grammatical_features), dict(doer.head.features)
+    talker = doer.head.lemma in {"я", "ты", "мы", "вы"}
+    if "Impe" in verb.grammemes:
+        return False
+    if said.get("person") in {"first", "second"}:
+        return talker or doer.head.entity_kind == "semantic_variable"
+    if said.get("person") == "third" and talker:
+        return False
+    number = head.get("number") or ("plural" if doer.head.lemma in {"мы", "вы"} else
+                                    "singular" if talker else None)
+    if "count" in head or any(m.part_of_speech == "number" or m.surface[:1].isdigit()
+                              for m in doer.modifiers):
+        number = None  # «три друга пришли»
+    if number and said.get("number") and number != said["number"] and doer.head.lemma != "вы":
+        return False
+    if said.get("tense") != "past" or said.get("number") != "singular" or not said.get("gender"):
+        return True
+    gender = {head.get("gender")} if head.get("gender") else {"masculine", "feminine"} if (
+        talker) else set()
+    if any("ms-f" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(doer.head.surface)):
+        gender = {"masculine", "feminine"}
+    return not gender or said["gender"] in gender
 
 
 def _past_own(verb) -> bool:
@@ -1673,10 +1827,18 @@ def named(lemma: str) -> bool:
         r.grammemes) for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
 
 
+_COMPARED = ("degree", "comparative")
+
+
 def _same_thing(a: ConceptArgument, b: ConceptArgument) -> bool:
-    return (a.head.lemma, a.preposition, tuple(m.lemma for m in a.modifiers),
+    # («только Витя» is Vitya; «умный?» asks of «очень умный» too, not the other way round)
+    far = any(m.part_of_speech == "adverb" for m in a.modifiers)
+    if (_COMPARED in a.head.features) != (_COMPARED in b.head.features):
+        return False  # who is older than someone is not yet old
+    return (a.head.lemma, a.preposition, tuple(m.lemma for m in a.modifiers if m.lemma != "только"),
             tuple(m.lemma for m in a.postmodifiers)) == (
-        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers),
+        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers if m.lemma != "только" and (
+            far or m.part_of_speech != "adverb")),
         tuple(m.lemma for m in b.postmodifiers))
 
 
@@ -1736,7 +1898,7 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             or dict(fact.predicate.features).get("tense", "present")
             != dict(question.predicate.features).get("tense", "present")):
         return None
-    held = {d.role: d.argument for d in fact.dependencies}
+    held = _held(question, fact)
     question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
     for dep in question.dependencies:
         if dep.role == question.focus_role:
@@ -1749,6 +1911,8 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
     if question.focus_role is not None and (question.focus_role not in held or (
             fact.negated != question.negated if thought_parts_enabled() else fact.negated)):
         return None  # («кто не купил» is not answered by who did)
+    if question.focus_role == "subject" and unnamed_doer(held["subject"]):
+        return None  # «Матч отменили» does not say who
     if question.focus_role is not None and not _same_case(
             next(d.argument for d in question.dependencies if d.role == question.focus_role),
             held[question.focus_role]):
@@ -1812,17 +1976,27 @@ def _cases_of(argument: ConceptArgument) -> frozenset:
         r.case for r in DEFAULT_MORPHOLOGY.parse_word(form) if r.case})
 
 
+def _held(question: ClauseThought, fact: ClauseThought) -> dict[str, ConceptArgument]:
+    """What a record holds in each place; where it holds two («от стола к окну»), the one that
+    stands with the preposition the question asks with («от чего?»)."""
+    held = {d.role: d.argument for d in fact.dependencies}
+    asked = {(d.role, d.argument.preposition) for d in question.dependencies}
+    return held | {d.role: d.argument for d in fact.dependencies
+                   if (d.role, d.argument.preposition) in asked}
+
+
 def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     """The question as a statement, its asked place taken from the record (yes or no: the
     record's polarity)."""
-    # (parts) what the record says word for word is said with it: the mark a thing carries, and
-    # the piece no one understood
-    held = {d.role: d.argument for d in fact.dependencies}
+    # (parts) what the record says word for word is said with it: the mark a thing carries, how
+    # far it goes («менее горячее» is not «горячее»), and the piece no one understood
+    held = _held(question, fact)
     question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
     told = tuple(
         replace(d, argument=held[d.role]) if d.role != question.focus_role and d.role in held and (
             "count" in dict(held[d.role].head.features) or any(
-                m.part_of_speech == MARK for m in held[d.role].postmodifiers))
+                m.part_of_speech == MARK for m in held[d.role].postmodifiers) or any(
+                m.part_of_speech == "adverb" for m in held[d.role].modifiers))
         else d for d in question.dependencies) + tuple(
         d for d in fact.dependencies if d.role == "unread" != question.focus_role or (
             d.role == TIME) and not any(
@@ -1915,6 +2089,8 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
     if len(other) != 1 or other[0] == "subject":
         return None
     role = other[0]
+    if _COMPARED in held[role].head.features and role == "predicate_complement":
+        return None  # that he is older than someone says nothing of «старый?»
     return replace(asked, clause_kind="statement", negated=False, dependencies=tuple(
         replace(d, argument=replace(held[role], preposition=d.argument.preposition
                                     or held[role].preposition))
@@ -3588,6 +3764,16 @@ def parse_proposition(
     if any(_told_of_doing(t, tokens, after) for t, after in zip(tokens, tokens[1:], strict=False)
            if t.lemma == "только" and after.part_of_speech == "verb"):
         unsupported = unsupported - {"только"}
+    # «остался только Витя»: the one who does it, and no one else
+    sole = next((t.index for t, after in zip(tokens, tokens[1:], strict=False)
+                 if t.lemma == "только" and c.subject_indices == (after.index,)
+                 and c.predicate_index is not None and (
+                     # («был красный, только он сломался», «только я опоздал»: it says «but»)
+                     c.predicate_index < t.index or t.index == 0
+                     and after.part_of_speech != "pronoun")), None) if (
+                     thought_parts_enabled() and "?" not in text) else None
+    if sole is not None and sum(t.lemma == "только" for t in tokens) == 1:
+        unsupported = unsupported - {"только"}
     # («Когда Оля купила билеты?»: the word that asks opens no other clause)
     asks_when = c.question_target_index if (
         allow_question and "?" in text and thought_parts_enabled()) else None
@@ -3632,6 +3818,9 @@ def parse_proposition(
             and tokens[c.question_target_index].lemma in {"кто", "что"}
             and dict(tokens[c.question_target_index].grammatical_features).get("case") in {
                 None, "nominative"}
+            # («что отменят?»: who or what does it is asked of one)
+            and not (thought_parts_enabled() and person_source is not None and dict(
+                person_source.grammatical_features).get("number") == "plural")
             and (person_source is None or dict(person_source.grammatical_features).get(
                 "person") in {None, "third"})):
         # (roles) «кто пьёт кофе?», «кто живёт в Москве?»: the analyzer saw no subject, and the
@@ -3742,13 +3931,26 @@ def parse_proposition(
                                   postmodifiers=_possessor_lexemes(tokens, owned,
                                                                    subject_token.index))
         used.update((subject_token.index, *owned.get(subject_token.index, ())))
+        if sole is not None and subject_token.index == sole + 1:
+            subject = replace(subject, modifiers=(
+                ConceptLexeme("только", "только", "particle"), *subject.modifiers))
+            used.add(sole)
         if (
             person_source
             and dict(person_source.grammatical_features).get("person") in {"first", "second"}
             and subject_token.part_of_speech != "pronoun"
         ):
             return None
-    elif fallback_subject:
+    elif (unnamed := _unnamed_doer(person_source, c, tokens)) is not None and (
+            fallback_subject is None or not may_do(fallback_subject, person_source)
+            or fallback_subject.head.entity_kind == "semantic_variable"
+            # («дети заболеют, матч отменят»: what is done to stands first, so another tells)
+            or any(i < person_source.index for i in (
+                *c.direct_object_indices, *c.indirect_object_indices))):
+        subject = unnamed
+    elif fallback_subject and may_do(fallback_subject, person_source) and not (
+            _so_around(person_source, tokens) or _none_there(
+                fallback_subject, person_source, tokens)):
         subject = fallback_subject
     elif person_source and (dict(person_source.grammatical_features).get("person") in {
         "first", "second"
@@ -4021,7 +4223,9 @@ def parse_proposition(
             continue
         if allow_question and token.semantic_role == "question_target":
             continue
-        if token.part_of_speech == "adverb" and token.semantic_role == "unassigned_content":
+        if (with_degree := _how_far(token, tokens, dependencies)) is not None:
+            dependencies = with_degree
+        elif token.part_of_speech == "adverb" and token.semantic_role == "unassigned_content":
             from debilgi.language.whole_line import adverb_role
 
             dependencies.append(SemanticDependency(
@@ -4060,6 +4264,37 @@ def parse_proposition(
         parser_version=structure.parser_version,
         source_event_id=structure.source_event_id,
     )
+
+
+def _how_far(token, tokens, dependencies):
+    """(``DEBILGI_THOUGHT_PARTS``) «к менее горячему телу», «очень старый дом»: a word that says
+    how far a quality goes stays with that quality; it tells nothing of the doing."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.heard_forms import heard
+
+    word = token.surface.casefold()
+    after = next((t for t in tokens if t.index == token.index + 1), None)
+    if not thought_parts_enabled() or after is None or not any(
+            {"ADJF", "ADJS", "PRTF", "PRTS"} & r.grammemes
+            for r in DEFAULT_MORPHOLOGY.parse_word(after.surface)):
+        return None
+    book = heard()
+    if word not in {"более", "менее"} and (book is None or word not in book.degrees):
+        return None
+    degree, quality = ConceptLexeme(word, word, "adverb"), after.surface.casefold()
+    for i, dep in enumerate(dependencies):
+        held = dep.argument
+        if held.head.surface.casefold() == quality:
+            more = (degree, *held.modifiers)
+        else:
+            at = next((k for k, m in enumerate(held.modifiers)
+                       if m.surface.casefold() == quality), None)
+            if at is None:
+                continue
+            more = (*held.modifiers[:at], degree, *held.modifiers[at:])
+        return [*dependencies[:i], replace(dep, argument=replace(held, modifiers=more)),
+                *dependencies[i + 1:]]
+    return None
 
 
 def _genitive_reading(token):
@@ -4480,11 +4715,20 @@ def extract_meanings(
                     sentence == text) else sentence, perspective=perspective)
                 if not kept:
                     continue  # what the line speaks against is no fact read another way either
+                from debilgi.language.soundness import sound
+
+                told = {proposition_key(t) for t in kept}
+                thoughts = tuple(t for t in thoughts if proposition_key(t) in told or sound(
+                    (t,), sentence, turned_thought if perspective == "user" else None))
                 # («…, а Рома купил»: what the first clause says for the second is told too)
                 full = tuple(t for t in kept if SAID_THROUGH in t.evidence)
                 thoughts = (*(t for t in thoughts if not any(
                     t.predicate.lemma == f.predicate.lemma
                     and subject_of(t).head.lemma == subject_of(f).head.lemma for f in full)), *full)
+                thoughts = thoughts or tuple(
+                    t for t in kept if t.clause_kind == "statement" and not conditional(t))
+                if not thoughts:
+                    continue
             results.append(_record(source_event_id, sentence, "fact", (), thoughts))
         elif not thoughts and not held_in_parts(sentence):
             from debilgi.config import thought_content_enabled
