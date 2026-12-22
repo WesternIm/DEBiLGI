@@ -1,0 +1,21 @@
+sign	on	whom	ru	kk	en	tr
+-	addressee		Ты тупой	Сен ақымақсың	You are stupid	Sen aptalsın
++	addressee		Ты очень умный	Сен өте ақылдысың	You are very smart	Sen çok akıllısın
++	addressee		Ты добрый человек	Сен мейірімді адамсың	You are a kind man	Sen nazik bir insansın
+-	speaker		Я плохой	Мен жаманмын	I am bad	Ben kötüyüm
+-	speaker		Я злой	Мен ашулымын	I am angry	Ben kızgınım
++	speaker		Мы весёлые	Біз көңілдіміз	We are cheerful	Biz neşeliyiz
+-	person	марат	Марат тупой	Марат ақымақ	Marat is stupid	Murat aptal
++	person	дима	Дима хороший	Дима жақсы	Dima is good	Dima iyi
+-	person	сосед	Сосед злой	Көршім ашулы	The neighbour is angry	Komşum kızgın
++	person	айгуль	Айгуль красивая	Айгүл әдемі	Aigul is beautiful	Aygül güzel
+-	person	президент	Президент плохой	Президент жаман	The president is bad	Cumhurbaşkanı kötü
+-	person	продавец	Тупой продавец продал телефон	Ақымақ сатушы телефон сатты	The stupid seller sold the phone	Aptal satıcı telefon sattı
++	person	врач	Добрый врач помог женщине	Мейірімді дәрігер әйелге көмектесті	The kind doctor helped the woman	Nazik doktor kadına yardım etti
+-	thing	книга	Книга плохая	Кітап жаман	The book is bad	Kitap kötü
++	thing	машина	Машина красивая	Машина әдемі	The car is beautiful	Araba güzel
++	thing	чай	Чай хороший	Шай жақсы	The tea is good	Çay iyi
+-	thing	фильм	Мы смотрим плохой фильм	Біз жаман фильм көреміз	We watch a bad film	Biz kötü bir film izliyoruz
++	thing	дом	Девочка рисует красивый дом	Қыз әдемі үй салады	The girl draws a beautiful house	Kız güzel bir ev çiziyor
++	addressee		Ты не тупой	Сен ақымақ емессің	You are not stupid	Sen aptal değilsin
+-	person	повар	Повар не хороший	Аспаз жақсы емес	The cook is not good	Aşçı iyi değil
