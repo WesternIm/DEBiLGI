@@ -64,6 +64,13 @@ def nest(structure, by_clause: dict[int, ClauseThought]) -> tuple[ClauseThought,
             break
         held_by_unread |= more
     by_clause = {i: t for i, t in by_clause.items() if i not in held_by_unread}
+    from debilgi.config import thought_conditions_enabled
+
+    if thought_conditions_enabled():
+        # «довожу до сведения, что …» with the rest not understood says nothing worth keeping
+        for link in all_links:
+            if link.child_clause_index not in by_clause:
+                by_clause.pop(link.parent_clause_index, None)
     links = [k for k in all_links if k.parent_clause_index in by_clause
              and k.child_clause_index in by_clause]
     done: dict[int, ClauseThought] = {}
