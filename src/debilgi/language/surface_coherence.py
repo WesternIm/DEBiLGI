@@ -343,12 +343,15 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
                      and i not in clause.subject_indices]
             if not expected or not heads:
                 continue
-            alternatives = DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface)
             if (structure.tokens[complement.preposition_index].surface.casefold(),
                     heads[-1].surface.casefold()) in own_phrases:
                 continue
-            if (any(r.case for r in alternatives)
-                    and not any(r.case in expected for r in alternatives)):
+            # one word after the preposition in its case is enough: «с кем я живу»
+            readings = [DEFAULT_MORPHOLOGY.parse_word(token.surface) for token in structure.tokens[
+                complement.preposition_index + 1:max(heads[-1].index + 1,
+                                                     complement.preposition_index + 2)]]
+            if (any(r.case for r in DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface))
+                    and not any(r.case in expected for word in readings for r in word)):
                 issues.append("preposition_case_mismatch")
         if clause.predicate_index is None:
             continue
