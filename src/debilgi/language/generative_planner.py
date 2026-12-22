@@ -1468,7 +1468,10 @@ def statement_thought(
             and token.part_of_speech == "adverb"
             and token.lemma not in {"возможно", "наверное", "якобы", "вероятно"}
         ):
-            dependencies.append(SemanticDependency("manner", ConceptArgument(_lexeme(token))))
+            from debilgi.language.whole_line import adverb_role
+
+            dependencies.append(SemanticDependency(
+                adverb_role(token.surface, dependencies), ConceptArgument(_lexeme(token))))
             used.add(token.index)
     remaining = [
         t

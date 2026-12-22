@@ -483,7 +483,6 @@ class _Nodes:
         return False
 
 
-# the roles of what takes part in a doing: what a word before it can describe
 # who talks, in the language the first lesson starts from; the nodes then carry it to the others
 _TALKERS = {"ты": "addressee", "вы": "addressee", "я": "speaker", "мы": "speaker"}
 

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -35,6 +36,7 @@ from debilgi.language.productive_nlg import (
     SemanticDependency,
 )
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
+from debilgi.language.whole_line import place_in
 
 # what a word can be in a thought; «small»: it only helps other words (a preposition, «не», «the»)
 ROLES = ("doing", "who", "what", "to", "at", "from", "with", "about", "whose", "kind", "how",
@@ -170,7 +172,9 @@ def told_words(line: str) -> tuple[Telling, tuple]:
                 role = _RUSSIAN_SHOWS.get((preposition, case))
         if role == "doing" and features.get("tense"):
             tense = features["tense"]
-        said.append((token.lemma, role))
+        place = place_in(DEFAULT_MORPHOLOGY.parse_word(token.surface)) if (
+            token.part_of_speech == "adverb") else None
+        said.append((place, "at") if place else (token.lemma, role))
         nominative.append(case == "nominative")
     state = not any(role == "doing" for _, role in said) and _find_state(said, nominative)
     return (Telling(tuple(said), any(c.negated for c in structure.clauses), tense, asked, state),
@@ -655,6 +659,13 @@ class LanguageMarks:
         agreed = self._agreed(shares)
         if _BEING in self.roles_known:
             being, doing = (self.roles_known.index(r) for r in (_BEING, "doing"))
+            top = max(agreed, key=lambda share: share[doing] + share[being], default=None)
+            if top is not None and top[being] > top[doing] and {"who", "what"} <= set(
+                    self.roles_known):
+                # to be something is done to nothing: «кітап жаман» is said of the book
+                who, what = self.roles_known.index("who"), self.roles_known.index("what")
+                for share in agreed:
+                    share[who], share[what] = share[who] + share[what], 0.0
             for share in agreed:
                 share[doing], share[being] = share[doing] + share[being], 0.0
         return [(token, self.roles_known[int(share.argmax())], float(share.max()))

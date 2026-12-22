@@ -272,7 +272,10 @@ def question_obligation(text: str) -> QuestionObligation | None:
         if token.index in used or not token.surface[:1].isalnum():
             continue
         if token.part_of_speech == "adverb" and token.semantic_role == "unassigned_content":
-            dependencies.append(SemanticDependency("manner", ConceptArgument(_lexeme(token))))
+            from debilgi.language.whole_line import adverb_role
+
+            dependencies.append(SemanticDependency(
+                adverb_role(token.surface, dependencies), ConceptArgument(_lexeme(token))))
         elif token.semantic_role not in {"function_word", "pragmatic_marker"}:
             return None
     return QuestionObligation(role, ClauseThought(_lexeme(predicate), tuple(dependencies)), text)

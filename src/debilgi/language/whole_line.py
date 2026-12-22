@@ -64,6 +64,27 @@ def read_together(tokens: Sequence[str], alternatives, chosen,
     return tuple(chosen)
 
 
+def place_in(alternatives) -> str | None:
+    """The thing an adverb names as a place: «дома» is where one's «дом» is. Such an adverb still
+    has the form that says whose or where from; one of time has another («утром»)."""
+    adverb = next((r for r in alternatives if r.part_of_speech == "adverb"), None)
+    thing = next((r for r in alternatives if r.part_of_speech == "noun" and r.is_known
+                  and r.case == "genitive" and r.number == "singular"), None)
+    return thing.lemma if adverb and thing and thing.score > adverb.score else None
+
+
+def adverb_role(surface: str, dependencies=()) -> str:
+    """(``DEBILGI_THOUGHT_WHOLE_LINE``) What an adverb tells of a doing: where, for a place not
+    told otherwise («сидит дома»), or else how and when."""
+    from debilgi.config import thought_whole_line_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    placed = thought_whole_line_enabled() and not any(
+        d.role == "location" for d in dependencies) and place_in(
+        DEFAULT_MORPHOLOGY.parse_word(surface))
+    return "location" if placed else "manner"
+
+
 def _finite(reading) -> bool:
     return (reading is not None and reading.part_of_speech == "verb"
             and "INFN" not in reading.grammemes and bool(reading.number))
