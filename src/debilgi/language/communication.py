@@ -379,6 +379,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
             and not plan.claim.dependencies
             else ("invalid_dialogue_act_plan",)
         )
+    from debilgi.language.being import no_ones
+
     issues = list(
         dict.fromkeys(
             issue
@@ -397,6 +399,7 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
                 *(
                     ("missing_subject",)
                     if not any(d.role == "subject" for d in thought.dependencies)
+                    and not no_ones(thought)  # «На улице холодно»: no one does it
                     else ()
                 ),
             )
@@ -481,6 +484,10 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     Reparse only verifies explicit contradictions; an ambiguous morphological
     reading does not justify changing the intended proposition.
     """
+    from debilgi.language.being import says_it
+
+    if says_it(thought, text):
+        return ()
     structure = analyze_structured_utterance(text)
     observed = {t.lemma.casefold() for t in structure.tokens}
     observed.update(t.surface.casefold() for t in structure.tokens)

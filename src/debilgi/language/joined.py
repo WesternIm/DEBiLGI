@@ -42,7 +42,9 @@ def together(thoughts, role: str | None) -> ClauseThought | None:
     from debilgi.language.semantic_graph import proposition_key
 
     first, *more = thoughts
-    if role is None or first.predicate_class != "lexical" or len(thoughts) > _MOST:
+    if role is None or len(thoughts) > _MOST or first.predicate_class != "lexical" and not (
+            first.predicate.lemma == "быть" and any(d.role == "location" or d.role == "topic"
+                                                    for d in first.dependencies)):
         return None
 
     def rest(thought):

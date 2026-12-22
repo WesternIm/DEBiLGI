@@ -247,11 +247,13 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
         return 0.0
 
     best, best_score = None, None
-    # a word that is as often no thing at all («раз», «как») is not made to do something
+    # a word that is as often no thing at all («раз», «как») is not made to do something; one
+    # that seldom is («соли»), right before the doing, may be
+    other = {i: sum(o.score for o in alternatives[i]
+                    if o.part_of_speech not in _NOMINAL | {"adjective"})
+             / (sum(o.score for o in alternatives[i]) or 1.0) for i in free}
     doers = [(i, r) for i in free for r in options[i] if _agrees(r, doing) and (
-        chosen[i].case == "nominative" or sum(
-            o.score for o in alternatives[i] if o.part_of_speech not in _NOMINAL | {"adjective"})
-        < _RARELY * sum(o.score for o in alternatives[i]))]
+        chosen[i].case == "nominative" or other[i] < (_RARELY if i + 1 == at else 1e-9))]
     # «кто», «я», «он» have a form for a doer alone: where one agrees, it is the doer
     sure = [(i, r) for i, r in doers if r.part_of_speech == "pronoun" and len(
         {o.case for o in options[i]}) == 1]

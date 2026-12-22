@@ -2354,7 +2354,11 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                  for t in asked]
     elif len(asked) != 1:
         return ()
-    if any(_about(t, _ME) or _about(t, _YOU) for t in asked):
+    from debilgi.config import thought_being_enabled
+    from debilgi.language.being import of_being
+
+    if any(_about(t, _ME) or _about(t, _YOU) and not (
+            thought_being_enabled() and of_being(t)) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
     if not held:

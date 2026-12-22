@@ -553,6 +553,13 @@ def realize_thought(
     called = _called(thought)
     if called is not None:
         return called
+    from debilgi.language.being import said as said_being
+
+    if (words := said_being(thought)) is not None:
+        return (ProductiveSurface(
+            text=_close_sentence(thought, words), confidence=thought.confidence,
+            role_order=tuple(d.role for d in thought.dependencies), source="being",
+            construction_id=None),)
     limits = next((d for d in thought.dependencies if d.role == "manner"
                    and d.argument.head.lemma == "только"), None)
     if limits is not None:
