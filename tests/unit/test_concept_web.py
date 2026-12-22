@@ -1,0 +1,129 @@
+"""One web for all languages: what was told in one answers a question put in another."""
+
+import importlib.util
+import os
+import sys
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from debilgi.language.concept_web import ConceptWeb, Sounds
+
+_OFFLINE = Path(__file__).parents[2] / "scripts" / "offline"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, _OFFLINE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def bench():
+    kept = dict(os.environ)
+    _load("marks_bench")
+    module = _load("web_bench")
+    yield module
+    for name in set(os.environ) - set(kept):
+        del os.environ[name]
+
+
+@pytest.fixture(scope="module")
+def taught(bench):
+    return bench.taught()
+
+
+@pytest.fixture
+def web(taught):
+    return deepcopy(taught)
+
+
+def _ask(web, line, language):
+    answer = web.ask(line, language)
+    return answer and web.say(answer, language)
+
+
+def test_words_of_four_languages_are_names_of_one_node(web):
+    node = web.node("ru", "кошка")
+    assert {language: web.word(node, language) for language in ("kk", "en", "tr")} == {
+        "kk": "мысық", "en": "cat", "tr": "kedi"}
+
+
+def test_told_in_one_language_asked_in_the_others(web):
+    web.tell("Мысық балықты жейді", "kk")
+    assert _ask(web, "Kedi ne yiyor?", "tr") == "balık"
+    assert _ask(web, "What does the cat eat?", "en") == "fish"
+    assert _ask(web, "Что ест кошка?", "ru") == "Кошка ест рыбу."
+
+
+def test_a_concept_needs_no_russian_word(web):
+    web.forget_language("ru")
+    web.tell("Дәрігер хатты оқиды", "kk")
+    assert _ask(web, "Doktor ne okuyor?", "tr") == "mektup"
+    assert web.names[web.node("kk", "дәрігер")].keys() == {"kk", "en", "tr"}
+
+
+def test_a_name_nobody_explained_is_known_by_its_sound(web):
+    web.tell("Айдос кітапты оқиды", "kk")
+    assert _ask(web, "Kitabı kim okuyor?", "tr") == "айдос"
+    web.tell("Aydos Omsk'ta yaşıyor", "tr")
+    assert web.node("tr", "aydos") == web.node("kk", "айдос")
+    assert _ask(web, "Айдос қайда тұрады?", "kk") is not None
+
+
+def test_a_word_that_is_no_name_is_only_likely_the_same_by_sound(web):
+    web.tell("Марат видит трактор", "ru")
+    assert not web.ask("Кто видит трактор?", "ru").guess
+    answer = web.ask("Who sees the tractor?", "en")
+    assert (web.say(answer, "en"), answer.guess) == ("марат", True)
+    # a first word has a big letter anyway, so there it does not make a name
+    web.tell("Марат купил банан", "ru")
+    assert web.ask("Бананды кім сатып алды?", "kk").guess
+
+
+def test_a_stranger_stays_a_stranger(web):
+    web.tell("Данияр кітапты оқиды", "kk")
+    assert _ask(web, "Murat ne okuyor?", "tr") is None
+    assert web.node("tr", "murat") != web.node("kk", "данияр")
+
+
+def test_a_word_of_two_senses_answers_only_as_likely(web):
+    # «көреді» is both «видят» and «смотрят»
+    web.tell("Балалар фильмді көреді", "kk")
+    answer = web.ask("Что смотрят дети?", "ru")
+    assert answer.guess
+    assert answer.node == web.node("ru", "фильм")
+    assert not web.ask("Что видят дети?", "ru").guess
+
+
+@pytest.mark.parametrize("name, least", [("seen", 210), ("fresh", 105)])
+def test_all_languages_with_all_and_nothing_wrong(bench, taught, name, least):
+    world, right = bench.facts(name), 0
+    for told in bench.LANGUAGES:
+        for asked in bench.LANGUAGES:
+            hits, wrong, _ = bench.ask_all(deepcopy(taught), world, told, asked)
+            right += hits
+            assert not wrong, (told, asked)
+    assert right >= least
+
+
+def test_what_was_never_told_is_not_answered(bench, web):
+    assert bench.made_up(web, bench.facts("later")) == 0
+
+
+def test_letters_are_learned_from_names_not_given():
+    sounds = Sounds([("лена", "lena"), ("маша", "masha"), ("дима", "dima"), ("аскар", "askar"),
+                     ("марина", "marina"), ("собака", "dog"), ("вода", "water")])
+    assert sounds.alike("карина", "karina") > sounds.alike("карина", "water")
+    assert Sounds([]).alike("лена", "lena") == float("-inf")
+
+
+def test_an_empty_web_does_not_break():
+    web = ConceptWeb()
+    assert web.tell("Мысық балықты жейді", "kk") is None
+    assert web.ask("Кто живёт в Омске?", "ru") is None
+    web.learn_language("kk", [])
+    assert web.read("сәлем", "kk") is None
