@@ -238,6 +238,17 @@ def read_whole_question(context) -> ClauseThought | None:
     if len(asked) != 1 or asked[0].focus_role is None:
         return None
     subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
+    if subject is not None and subject.lemma == "я" and thought_parts_enabled():
+        # (parts) of the agent itself too: «Ты откуда?», «На каком факультете ты учишься?»
+        return asked[0]
+    if (thought_parts_enabled() and subject is not None and subject.part_of_speech == "noun"
+            and asked[0].predicate_class == "copular"
+            and asked[0].focus_role == "predicate_complement"
+            and any(d.role == "predicate_complement"
+                    and d.argument.head.part_of_speech == "adjective"
+                    for d in asked[0].dependencies)):
+        # (parts) which one of its kind: «Какое у тебя хобби?», «Какие планы на вечер?»
+        return asked[0]
     if subject is None or subject.lemma == "я" or not (
             subject.part_of_speech == "pronoun" or called(subject)
             # («как происходит передача тепла?»: a thing that does something is asked of whole)
@@ -252,10 +263,13 @@ def _tells(structure, goal) -> bool:
     slot, holds no question («скажи, где…») and does not end as a question. It tells («Я живу
     в Омске») or sets a thought to hold («Представь, что я живу в Москве»); not «я ведь в
     Омске живу?»."""
+    from debilgi.config import thought_parts_enabled
+
     return (not goal.question_word
             and not structure.text.rstrip().endswith("?")
             and bool(structure.clauses)
-            and all(c.clause_kind in {"statement", "command"} for c in structure.clauses)
+            and all(c.clause_kind in {"statement", "command"} or thought_parts_enabled()
+                    and c.clause_kind == "fragment" for c in structure.clauses)
             and not any(link.relation == "ccomp:interrogative"
                         for link in structure.clause_links))
 
@@ -419,6 +433,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             # («Что Глеб подарил Насте?»: «Насте» in the place of «что» is the wrong word)
             asked_word is None or d.argument.head.lemma == asked_word)
         for d in question.dependencies))
+    if whole is not None and (whole.predicate_class == "copular" or any(
+            d.role == "subject" and d.argument.head.lemma == "я" for d in whole.dependencies)):
+        read_whole = True  # (parts) understood once, not read a second time from the words
     if read_whole:
         # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?», «Кем я работаю?»: the proposition reader
         # cannot take it whole, or loses the asked word; the thought reader holds both. What is

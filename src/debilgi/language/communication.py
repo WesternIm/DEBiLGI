@@ -1193,9 +1193,11 @@ class ResponseComposer:
             seed=request.variation_key,
             recent=request.recent_texts,
         )
-        blocked = request.source_answers | frozenset(
-            normalized_response(t) for t in request.recent_texts
-        )
+        said_lately = frozenset(normalized_response(t) for t in request.recent_texts)
+        blocked = request.source_answers | said_lately
+        from debilgi.language.wondering import heard_asking
+
+        one_word = heard_asking() is not None
         accepted, seen, guesses = [], set(), []
         for parts, pick in _with_topics(combinations, self.structure.text):
             core = next(f for f in parts if f.component == "core")
@@ -1277,6 +1279,11 @@ class ResponseComposer:
             # An echo differs from its other takes only in tone; each take is kept, so the gate
             # can choose among them (``DEBILGI_THOUGHT_SAME_LINE``).
             key = surface.text if core.meaning == "mirror_line" else normalized
+            if one_word and len(core.slots) == 1 and normalized not in said_lately:
+                # (wonder) one word said by many («здорово!», «ого») is a word of the language and
+                # nobody's line: no stranger's word has to be put before it to make it new
+                # (its takes differ in tone only, and the gate chooses among them)
+                atomic_act, key = True, surface.text
             if (normalized in blocked and not atomic_act) or key in seen:
                 continue
             seen.add(key)

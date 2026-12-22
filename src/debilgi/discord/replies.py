@@ -1917,7 +1917,7 @@ class SafeMentionReplyService:
             # (habits) a day that goes against a habit: the surprise stands beside the learned
             # reactions, and which is said is the policy's choice, as any curiosity is
             proposals = (*proposals, *(p for p in curious
-                                       if any(e.startswith("surprise:habit")
+                                       if any(e.startswith(("surprise:habit", "wonder:"))
                                               for e in p.plan.claim.evidence)))
             for recall in (p for p in planning.proposals if p.operation == "recall_own_word"):
                 # (dispute) what the person said before stands beside the learned reactions to

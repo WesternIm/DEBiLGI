@@ -3268,6 +3268,11 @@ class DialogueStructureLearning:
                                                    boredom=boredom)
             if surprised:
                 return surprised
+        if getattr(form, "kind", None) in _STATEMENT_FORMS:
+            wondered = await self._wonder_plans(event, context, irritation=irritation,
+                                                boredom=boredom)
+            if wondered:
+                return wondered
         if thought_language_enabled() and getattr(form, "kind", None) in _STATEMENT_FORMS:
             return await self._unplaced_word_plans(
                 event, context, planning, irritation=irritation, boredom=boredom)
@@ -3416,6 +3421,63 @@ class DialogueStructureLearning:
                          for source in found.sources)
         plan = MessagePlan(reader_goal(context.structure), thought, speech_act="question")
         return (DerivedPlan(plan, "curiosity", premises),)
+
+    async def _wonder_plans(self, event, context, *, irritation=None, boredom=None) -> tuple:
+        """(``DEBILGI_THOUGHT_WONDER``) What people ask about a doing like the one just told, and
+        this person left unsaid («Я учусь» → «Где ты учишься?»): see ``language/wondering.py``.
+        Never two questions of its own in a row, never of an attack, never what the person has
+        told already or was asked before."""
+        from debilgi.language.wondering import heard_asking, wonders
+
+        book, form = heard_asking(), context.turn_form
+        if (book is None or event.actor_id is None or form is None or not form.addressed
+                or (irritation is not None and irritation.hostile)):
+            return ()
+        last = next((row for row in boredom.rows if row.person), None) if boredom else None
+        if last is not None and last.operation == "curiosity":
+            return ()
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
+        from debilgi.language.semantic_graph import read_thoughts
+        from debilgi.language.unread_parts import sentences_of
+
+        told = [t for sentence in sentences_of(context.prompt)
+                for t in read_thoughts(sentence, perspective="user") if any(
+                    d.role == "subject" and d.argument.head.lemma == "ты"
+                    for d in t.dependencies)]
+        found = sorted(((question, share, thought) for thought in told
+                        for question, share in wonders(thought, book)), key=lambda f: -f[1])
+        asked = set()
+        for row in await self._database.fetchall(
+                "SELECT plan_json FROM language_meaning_intentions WHERE guild_id=? AND user_id=? "
+                "AND operation='curiosity' AND response_message_id IS NOT NULL "
+                "AND plan_json LIKE '%wonder:%'", (event.guild_id, event.actor_id)):
+            with suppress(KeyError, TypeError, ValueError):
+                before = thought_from_data(json.loads(row["plan_json"])["claim"])
+                asked.add((before.predicate.lemma, before.focus_role))
+        for question, share, thought in found:
+            doing, place = question.predicate.lemma, question.focus_role
+            known = (doing, place) in asked or any(
+                t.predicate.lemma == doing and any(book.fills(doing, d.role, place)
+                                                   for d in t.dependencies)
+                for t in told if t is not thought)
+            for row in await self._database.fetchall(
+                    "SELECT thought_json FROM meaning_claims WHERE guild_id=? AND speaker_id=? "
+                    "AND predicate=? AND source_kind='self_report' AND source_event_id!=? LIMIT 64",
+                    (event.guild_id, event.actor_id, question.predicate.lemma, event.event_id)):
+                with suppress(KeyError, TypeError, ValueError):
+                    known = known or any(
+                        d.role == question.focus_role
+                        for d in thought_from_data(json.loads(row["thought_json"])).dependencies)
+            if known:
+                continue
+            plan = MessagePlan(reader_goal(context.structure), replace(
+                question, confidence=share, evidence=(event.event_id, *question.evidence)),
+                speech_act="question")
+            return (DerivedPlan(plan, "curiosity", (SemanticEvidence(
+                event.event_id, "learned_fact", "wonder", thought),)),)
+        return ()
 
     async def _unplaced_word_plans(self, event, context, planning, *, irritation=None,
                                    boredom=None) -> tuple:
@@ -4501,6 +4563,13 @@ class DialogueStructureLearning:
 
     async def variable_plan(self, event, context):
         """Bind ellipsis against the receipt-scoped proposition or ask its topic."""
+        from debilgi.config import thought_parts_enabled
+        from debilgi.language.generative_planner import read_whole_question
+
+        if thought_parts_enabled() and context.turn_form is not None and (
+                context.turn_form.kind != "repair") and read_whole_question(context) is not None:
+            # (parts) «Какое у тебя хобби?» names what it asks of: nothing in it is left open
+            return None
         from debilgi.language.canonical_claims import ClaimQuery
         from debilgi.language.communication import KnowledgeLimit, MessagePlan, reader_goal
         from debilgi.language.dialogue_obligations import thought_from_data
@@ -5934,9 +6003,8 @@ class DialogueStructureLearning:
             specialized += evaluation_tone_forms(prompt, rows, reaction=reaction, recovery=True)
         if reaction == "evaluation":
             specialized += heard_question_forms(event, prompt, rows)
-        from debilgi.config import thought_same_line_enabled
-
         from debilgi.config import thought_roles_enabled as _roles_on
+        from debilgi.config import thought_same_line_enabled
 
         if _roles_on() and reaction == "self_report":
             specialized += cause_question_forms(prompt, rows, await self.asked_words(event),
@@ -6354,6 +6422,10 @@ class DialogueStructureLearning:
             result.append(replace(form, component="reserve") if form.recovery_only else form)
         if accepting_report or reaction == "acknowledgment":
             result = [f for f in result if f.component != "core" or f.meaning == "acknowledge"]
+        from debilgi.language.wondering import heard_asking
+
+        if heard_asking() is not None:
+            result = own_reactions(result, asked=analyze_turn_form(prompt).kind == "question")
         return tuple(result)
 
     async def _computed_rules(self, event, forms):
@@ -6682,6 +6754,20 @@ def own_turn_plan(context, decision):
     return DerivedPlan(plan, "retrieve_delivered_act", (
         SemanticEvidence(evidence[0], "sent_turn", prior["response_text"], plan.claim),
     ), "почему" if goal.question_word == "почему" else None)
+
+
+def own_reactions(forms, *, asked: bool) -> list:
+    """(``DEBILGI_THOUGHT_WONDER``) The reactions left when questions come from the thought
+    (``_wonder_plans``) and not from pieces of other people's questions («Я Оля» → «и почему?»).
+    A word that joins or changes what is said («и», «даже») is not put before a reaction either.
+    With no reaction left that fits the turn, the plain one kept in reserve is said; to a
+    question (``asked``) it would be no answer."""
+    kept = [f for f in forms if f.component != "prefix"
+            and f.meaning not in {"slot_question", "ask_cause"}]
+    if asked or any(f.component == "core" for f in kept):
+        return kept
+    return [replace(f, component="core", recovery_only=False)
+            if f.component == "reserve" else f for f in kept]
 
 
 def verb_slots(text: str, words: bool | str = False) -> tuple[tuple, ...]:
