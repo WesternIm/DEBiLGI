@@ -38,7 +38,7 @@ _NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
 # «А.С.» and the «3.» that opens a point of a list end none.
 _SENTENCE = re.compile(
     r"(?:(?<=[!?…])|(?<=[^\W\d_]{2}[.])|(?<=[^\W_]\s\d[.])|(?<=[^\W_]\s\d\d[.])"
-    r"|(?<=[^\W_]\s\d{4}[.]))\s+"
+    r"|(?<=[^\W_]\s\d{4}[.]))\s+(?!(?<=\d[.]\s)\d)"  # «5. 45» is one number
     r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])")  # «… 2026 г. Оплата …»
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
@@ -384,7 +384,10 @@ def _amount(thought, mark):
         return replace(thought, dependencies=(*thought.dependencies, SemanticDependency(
             TIME, ConceptArgument(ConceptLexeme(mark.text, mark.text, "clause"))))), []
     takes = any("tran" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(mark.word)[:1])
-    if not takes or thought.negated or any(d.role == "direct_object" for d in thought.dependencies):
+    # (a short number may as well be a day or a note: «прабабушка узнала 21»)
+    short = len(re.sub(r"\D", "", mark.text)) < 3
+    if not takes or thought.negated or short or any(
+            d.role == "direct_object" for d in thought.dependencies):
         return thought, [mark.text]
     return replace(thought, dependencies=(*thought.dependencies, SemanticDependency(
         "direct_object", ConceptArgument(ConceptLexeme(

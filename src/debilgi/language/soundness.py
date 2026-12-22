@@ -109,7 +109,8 @@ def _by_form(thought):
             r.part_of_speech in {"adjective", "participle"} and not r.case
             for r in _readings(head))  # «рад», «прав»: a short form has no case
         if (needed and not argument.preposition and not short and head.part_of_speech in kinds
-                and head.surface.isalpha() and head.lemma not in _TALKERS):
+                and head.surface.isalpha() and (
+                    head.lemma not in _TALKERS or head.lemma == "свой")):
             # («работает врачом»: the reader keeps what one is or does with in the same place)
             with_it = d.role == "direct_object" and "instrumental" in cases and (
                 _takes(thought.predicate) is not True or thought.predicate.lemma == "быть")
@@ -205,11 +206,25 @@ def _by_words(thought):
         if argument.preposition and _readings(head)[:1] and "Anum" in _readings(
                 head)[0].grammemes:
             yield "bare_describer"  # «на первое (время)»
+    if thought.clause_kind == "statement" and any(
+            d.argument.head.lemma in {"сколько", "какой", "зачем", "почему"}
+            for d in thought.dependencies if d.role not in _HEARD):
+        yield "asks"  # «в них белка знаешь сколько!»
+    subject, told = (_roles(thought).get(x) for x in ("subject", "predicate_complement"))
+    if subject is not None and told is not None and thought.predicate.lemma == "быть" and (
+            subject.head.part_of_speech == "noun") and told.head.part_of_speech in {
+                "adjective", "participle"} and not told.preposition and not _may_agree(
+                    subject.head, told.head):
+        yield "disagree"  # «и правда благодатные»
     if sum(d.role == "unread" for d in thought.dependencies) > 1:
         yield "more_unread"
     if sum(d.role == "predicate_complement" for d in thought.dependencies) > 1:
         yield "said_twice"
     for d in thought.dependencies:
+        if d.role == "condition" and any(
+                r.part_of_speech == "conjunction" for r in DEFAULT_MORPHOLOGY.parse_word(
+                    d.argument.head.surface.casefold().split()[-1])[:1]):
+            yield "torn"  # «если камень ваш или»
         if d.role == "condition" and re.search(
                 r"[,:;(]|\s[-–—]\s", d.argument.head.surface.removeprefix("но ")) and not (
                     d.argument.head.surface.startswith("но ")):
@@ -219,6 +234,17 @@ def _by_words(thought):
                     for m in d.argument.postmodifiers)
                 and d.argument.head.part_of_speech != "noun"):
             yield "a_bare_number"  # «серьёзно 1»
+
+
+def _may_agree(thing, quality) -> bool:
+    """Some reading of the two is of one number and, in the singular, of one gender."""
+    things = [r for r in _readings(thing) if r.part_of_speech == "noun"]
+    if not things:
+        return True
+    return any((q.number or t.number) == t.number and (
+        t.number == "plural" or not q.gender or not t.gender or q.gender == t.gender
+        or "ms-f" in t.grammemes) or q.case == "instrumental"
+        for q in _readings(quality) for t in things)
 
 
 def _takes(word) -> bool | None:
@@ -349,7 +375,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
     own_piece = next(((i, piece) for i, piece in enumerate(pieces_of) if piece and (
         thought.predicate.surface.casefold() or None) in {
             t.surface.casefold() for t in piece}), None)
-    if own_piece is not None and "content" not in roles and "condition" not in roles:
+    if own_piece is not None and "content" not in roles:
         i, piece = own_piece
         first = next((t for t in piece if t.part_of_speech != "particle"), piece[0])
         if first.surface.casefold() == "чтобы" or i and first.surface.casefold() == "что" and any(
@@ -377,6 +403,15 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
                        for d in thought.dependencies if d.role == "unread")):
             yield "whose_it_is"  # «режиссёр этих фильмов», «упоминание этого персонажа»
     doing_said = thought.predicate.surface.casefold()
+    said_whole = structure.text.casefold().replace("ё", "е")
+    for role in ("subject", "direct_object", "indirect_object"):
+        a = roles.get(role)
+        if a is not None and a.head.part_of_speech == "noun" and a.head.surface.isalpha() and (
+                ("elided", "true") not in a.head.features and a.head.surface.casefold().replace(
+                    "ё", "е") not in said_whole and a.head.surface.casefold() not in {
+                        w for t in every for d in t.dependencies if d.role == "unread"
+                        for w in d.argument.head.surface.casefold().split()}):
+            yield "not_said"  # «поняшку» is no «понюшку»
     if thought.predicate.lemma != "быть" and doing_said and not {
             w.casefold() for w in _WORDS.findall(doing_said)} <= {
                 w for t in tokens for w in (t.surface.casefold(), *(
@@ -397,6 +432,15 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
                     and left.surface.casefold() not in {
                         w.surface.casefold() for w in (*a.modifiers, *a.postmodifiers)}):
                 yield "joined_to_else"  # «про Флэша и Стрелу», «пенсию МВД и армии подняли»
+    denied = [after for t, after in zip(tokens, tokens[1:], strict=False)
+              if t.surface.casefold() in {"не", "ни"}]
+    done = {thought.predicate.surface.casefold(), *(
+        a.head.surface.casefold() for name, a in roles.items()
+        if name in {"action_complement", "predicate_complement"})}
+    if thought.negated and denied and not any(
+            t.surface.casefold() in done or t.lemma in {"быть", "очень", "совсем", "так"}
+            for t in denied):
+        yield "another_denied"  # «тем не менее поставили», «не там хожу»
     if thought.negated and any(t.surface.casefold() == "не" and after.lemma in {
             "весь", "каждый", "всякий", "всегда"} for t, after in zip(
                 tokens, tokens[1:], strict=False)):
@@ -422,6 +466,17 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
             "gender", "neuter") != "neuter":
         yield "joins_only"  # «ну умерла и что?»
     for before, after in zip(tokens, tokens[1:], strict=False):
+        for role in ("subject", "direct_object", "indirect_object"):
+            a = roles.get(role)
+            if a is None or a.preposition:
+                continue
+            if before.surface.casefold() == a.head.surface.casefold() and (
+                    before.part_of_speech == a.head.part_of_speech == "adjective"
+                    and after.part_of_speech == "noun"):
+                yield "torn"  # «любой рукой»
+            if after.surface.casefold() == a.head.surface.casefold() and _strange(a.head) and (
+                    before.part_of_speech == "noun"):
+                yield "whose_it_is"  # «банда распиздяев»
         if thing is not None and before.surface.casefold() == thing.head.surface.casefold() in {
                 "их", "его", "её", "ее"} and (after.part_of_speech in {"noun", "adjective"}):
             yield "whose_it_is"  # «их полномочия отдали»
@@ -451,7 +506,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
         yield "nothing_told"  # what they are is the part not read
     past = dict(thought.predicate.features).get("tense") == "past"
     unnamed = ("elided", "true") in subject.head.features or subject.head.lemma in {
-        "я", "ты"} and not any(t.lemma in {"я", "ты"} for t in tokens)
+        "я", "ты"} and not any(t.surface.casefold() in {"я", "ты"} for t in tokens)
     if unnamed and past and (
             among_others or "unread" in roles or thought.predicate.lemma == "быть"):
         yield "who_did"  # another line may name them
