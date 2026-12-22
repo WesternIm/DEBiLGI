@@ -380,7 +380,7 @@ def _amount(thought, mark):
         return replace(thought, dependencies=(*thought.dependencies, SemanticDependency(
             TIME, ConceptArgument(ConceptLexeme(mark.text, mark.text, "clause"))))), []
     takes = any("tran" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(mark.word)[:1])
-    if not takes or any(d.role == "direct_object" for d in thought.dependencies):
+    if not takes or thought.negated or any(d.role == "direct_object" for d in thought.dependencies):
         return thought, [mark.text]
     return replace(thought, dependencies=(*thought.dependencies, SemanticDependency(
         "direct_object", ConceptArgument(ConceptLexeme(

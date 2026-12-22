@@ -6,6 +6,7 @@ silent than wrong: what is not understood is not remembered."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
@@ -17,6 +18,7 @@ _TALKERS = frozenset({"я", "ты", "мы", "вы", "мой", "твой", "на�
 _FORMS = {"subject": {"nominative"}, "direct_object": {"accusative", "genitive"},
           "indirect_object": {"dative"},
           "predicate_complement": {"nominative", "instrumental"}}
+_BEING = frozenset({"быть"})
 _ASKED = frozenset({"кто", "что"})
 _OPENING = frozenset({"что", "чтобы", "если", "когда", "пока", "хотя"})
 _BREAKS = frozenset({",", ";", ":", "-", "–", "—", "(", ")"})
@@ -25,7 +27,19 @@ _WORDS = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 
 def sound(thoughts, text: str) -> tuple:
     """Those thoughts of a line that nothing in it speaks against."""
+    thoughts = tuple(settled(t) for t in thoughts)
     return tuple(t for t in thoughts if not doubts(t, text, thoughts))
+
+
+def settled(thought):
+    """«Это была змейка»: with nothing done, what stands in the form of who does is what the one
+    named is said to be, never what was done to."""
+    if thought.predicate.lemma != "быть" or "predicate_complement" in _roles(thought):
+        return thought
+    return replace(thought, dependencies=tuple(
+        replace(d, role="predicate_complement") if d.role == "direct_object" and (
+            not d.argument.preposition and "nominative" in _cases(d.argument.head))
+        and d.argument.head.lemma not in _ASKED else d for d in thought.dependencies))
 
 
 def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
@@ -84,7 +98,8 @@ def _by_form(thought):
         needed = _FORMS.get(d.role)
         guessed = _readings(head)
         if needed and guessed and not any(r.is_known for r in guessed) and any(
-                r.part_of_speech == "verb" for r in guessed) and head.surface.islower():
+                r.part_of_speech == "verb" and r.tense for r in guessed) and (
+                head.surface.islower()):
             yield "may_be_a_doing"  # «протестили»: a new word that looks as much like a verb
         counted = "count" in dict(head.features) or any(
             m.part_of_speech == "number" for m in argument.modifiers)
@@ -105,8 +120,11 @@ def _by_form(thought):
                     thought.negated and "genitive" in cases):
                 yield f"form:{d.role}"
             if _fixed(head) and not _named(head) and d.role in {
-                    "indirect_object", "predicate_complement"}:
+                    "indirect_object", "predicate_complement"} and (
+                        thought.predicate.lemma not in _BEING):  # «это шоссе»
                 yield f"fixed:{d.role}"
+        if argument.preposition and cases == {"nominative"} and head.lemma not in _TALKERS:
+            yield "names_no_place"  # «ниже, а цена»: a word before a doer is no preposition
         if argument.preposition and head.part_of_speech in {"number", "adjective"} and not (
                 re.fullmatch(r"\d{4}", head.surface)):
             yield "bare_describer"
@@ -155,6 +173,23 @@ def _by_doing(thought):
     if thing is not None and not thing.preposition and "instrumental" not in _cases(
             thing.head) and thought.predicate.lemma == "быть" and acted is None:
         yield "nothing_done_to"
+    guessed = _readings(thought.predicate)
+    if thought.predicate.surface and guessed and not any(r.is_known for r in guessed) and (
+            thought.predicate.lemma != "быть"):
+        yield "unknown_doing"
+    if acted is not None and not any(r.is_known for r in _readings(acted.head)):
+        yield "unknown_doing"
+    if thought.clause_kind == "statement" and guessed and thought.predicate.lemma != "быть" and all(
+            "impr" in r.grammemes for r in guessed):
+        yield "asked_to_do"  # «погодите» tells of nothing done
+    said_so = roles.get("predicate_complement")
+    if said_so is not None and thought.predicate.lemma == "быть" and not said_so.preposition and (
+            _cases(said_so.head) == {"instrumental"}) and dict(
+            thought.predicate.features).get("tense", "present") == "present":
+        yield "said_to_be_with"  # «с блэк джеком»: with nothing said to be, no one is so
+    if doer is not None and doer.head.surface.casefold() == "что" and thought.clause_kind != (
+            "question"):
+        yield "joins_only"  # «…, что изменяют»: the word joins two things said
     if doer is None or not takes:
         return
     if thing is not None and _fixed(thing.head) and _twin(doer):
@@ -190,13 +225,17 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
             piece = []
         else:
             piece.append(t)
+    pieces_of = [*pieces, piece]
+    said_here = {t.surface.casefold() for t in tokens}
     own = {w.casefold() for w in _WORDS.findall(" ".join((thought.predicate.surface, *(
-        d.argument.head.surface for d in thought.dependencies))))}
+        d.argument.head.surface for d in thought.dependencies if d.argument.head.lemma not in (
+            _TALKERS) or thought.predicate.surface.casefold() not in said_here))))}
     near = [t for piece in (*pieces, piece) if any(t.surface.casefold() in own for t in piece)
             for t in piece]
     for t in near:
         parts = {w.casefold() for w in _WORDS.findall(t.surface)}
-        if (t.surface.casefold() in held or t.lemma in held or parts and parts <= held or t.lemma in _TALKERS
+        if (t.surface.casefold() in held or t.lemma in held or parts and parts <= held
+                or t.lemma in _TALKERS
                 or t.lemma in {"быть", "это", "этот", "сам", "весь"}):
             continue
         if t.part_of_speech in {"noun", "pronoun", "number", "adjective", "participle", "verb",
@@ -204,7 +243,9 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
                                     "vocative", "pragmatic_marker", "function_word"}:
             yield f"left:{t.surface}"
     roles = _roles(thought)
-    if any(t.lemma in _OPENING for t in near[1:]) and not {"content", "condition"} & set(
+    opening = [t for before, t in zip(near, near[1:], strict=False) if t.lemma in _OPENING
+               and (before.surface.casefold(), t.lemma) != ("так", "что")]  # «так что» goes on
+    if opening and not {"content", "condition"} & set(
             roles) and thought.clause_kind == "statement" and not any(
             t.surface.casefold() == "что" for t in (roles[r].head for r in roles)):
         yield "opens_another"
@@ -221,9 +262,67 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
             yield "behind_preposition"
         elif t.part_of_speech not in {"adjective", "participle", "number"}:
             before = None
+    own_piece = next(((i, piece) for i, piece in enumerate(pieces_of) if piece and (
+        thought.predicate.surface.casefold() or None) in {
+            t.surface.casefold() for t in piece}), None)
+    if own_piece is not None and "content" not in roles and "condition" not in roles:
+        i, piece = own_piece
+        first = next((t for t in piece if t.part_of_speech != "particle"), piece[0])
+        if first.surface.casefold() == "чтобы" or i and first.surface.casefold() == "что" and (
+                thought.clause_kind == "statement" or any(
+                t.part_of_speech in {"verb", "adjective", "participle", "predicate"}
+                or t.lemma == "то" for t in pieces_of[i - 1])):
+            yield "opens_another"  # «не уверена, что …», «недовольны тем, что …»
+    if thought.predicate.lemma == "быть" and thought.clause_kind == "statement" and any(
+            t.surface.casefold() == "как" for t in near) and not any(
+            t.lemma == "быть" for t in tokens):
+        yield "likened"  # «как и Грузия с Азербайджаном» tells of something else
+    thing = roles.get("direct_object")
+    if thing is not None and "genitive" in _cases(thing.head) and not thing.preposition and (
+            "count" not in dict(thing.head.features)) and not any(
+            m.part_of_speech == "number" for m in thing.modifiers):
+        behind = None
+        for t in tokens:
+            if t.surface.casefold() == thing.head.surface.casefold():
+                break
+            if t.part_of_speech not in {"adjective", "participle"} and t.lemma not in {
+                    "этот", "это"}:
+                behind = t
+        if behind is not None and behind.part_of_speech == "noun" and (
+                "accusative" not in _cases(thing.head) or _borne(thought.predicate, thing)
+                or any(behind.surface.casefold() in d.argument.head.surface.casefold().split()
+                       for d in thought.dependencies if d.role == "unread")):
+            yield "whose_it_is"  # «режиссёр этих фильмов», «упоминание этого персонажа»
+    doing_said = thought.predicate.surface.casefold()
+    if thought.predicate.lemma != "быть" and doing_said and not {
+            w.casefold() for w in _WORDS.findall(doing_said)} <= {
+                w for t in tokens for w in (t.surface.casefold(), *(
+                    x.casefold() for x in _WORDS.findall(t.surface)))}:
+        yield "doing_not_said"  # «помоему» is no «помоем»
+    apart = {w.casefold() for d in thought.dependencies if d.role == "unread"
+             for w in _WORDS.findall(d.argument.head.surface)}
+    for left, joins, right in zip(tokens, tokens[1:], tokens[2:], strict=False):
+        if joins.lemma in {"и", "или"} and left.surface.casefold() in apart and any(
+                right.surface.casefold() == a.head.surface.casefold() for a in roles.values()):
+            yield "joined_to_unread"  # «про Флэша и Стрелу»
     subject = roles.get("subject")
     if subject is None:
         return
+    from debilgi.language.tokenizer import normalize_chat_token
+
+    if not subject.head.surface.isupper() and any(
+            t.surface.casefold() == subject.head.surface.casefold() and normalize_chat_token(
+            t.surface).kind == "elongation" for t in tokens) or any(
+            subject.head.lemma == n.canonical and n.kind == "elongation"
+            for n in map(normalize_chat_token, (t.surface for t in tokens))) and not (
+                subject.head.surface.isupper()):
+        yield "a_drawn_out_sound"  # «эммм»
+    if "action_complement" in roles and _twin(subject):
+        acted_on = roles["action_complement"].head.surface.casefold()
+        after = [t.surface.casefold() for t in tokens]
+        if acted_on in after and subject.head.surface.casefold() in after[
+                after.index(acted_on) + 1:]:
+            yield "doer_may_be_the_thing"  # «успел глянуть второй сезон»
     if thought.predicate.lemma == "быть" and "unread" in roles and not {
             "predicate_complement", "location", "time"} & set(roles):
         yield "nothing_told"  # what they are is the part not read
@@ -243,8 +342,10 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
                 d.argument.head.surface)) > 1:
             yield "more_unread"
     where = {t.surface.casefold(): i for i, t in reversed(list(enumerate(tokens)))}
-    at, doing = where.get(subject.head.surface.casefold()), where.get(
-        thought.predicate.surface.casefold())
+    doing = where.get(thought.predicate.surface.casefold())
+    at = min((i for i, t in enumerate(tokens) if (
+        t.surface.casefold() == subject.head.surface.casefold())),
+        key=lambda i: abs(i - (doing or 0)), default=None)  # «я мужик - я стесняюсь»
     other = doing
     if thought.predicate_class == "copular" and "predicate_complement" in roles:
         other = where.get(roles["predicate_complement"].head.surface.casefold())
@@ -276,7 +377,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
     if complement is not None and complement.head.surface.casefold() not in where and (
             complement.head.part_of_speech != "thought" and not among_others):
         yield "cut_off"
-    if (thing is None and thought.clause_kind != "question" and _twin(subject) and _takes(
+    if (thing is None and thought.clause_kind != "question" and (
+            thought.predicate.lemma != "быть") and _twin(subject) and _takes(
             acted.head if acted is not None else thought.predicate) and at is not None and (
             doing is not None and doing < at or features.get("number") == "plural")):
         yield "doer_may_be_the_thing"  # «книги читали», «не понял смысл», «использовать порох»

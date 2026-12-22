@@ -138,6 +138,8 @@ def _phrase(words, i, cases, among=_CALENDAR) -> tuple[int, bool] | None:
     elif named[0].lemma == "день" and end < len(words) and any(
             r.part_of_speech == "noun" and r.case == "genitive" for r in words[end].readings[:1]):
         end += 1
+    if named[0].lemma == "час" and end < len(words) and words[end].low == "пик":
+        end += 1
     return _year(words, end), at > i
 
 
