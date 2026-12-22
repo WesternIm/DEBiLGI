@@ -25,7 +25,6 @@ _DIAGNOSTIC_LOGGERS = {
     "debilgi.sense_resolution": "sense-resolution.log",
     "debilgi.meaning_plan": "meaning-plan.log",
     "debilgi.dialogue_state": "dialogue-state.log",
-    "debilgi.contextual_question_reasoning": "contextual-question-reasoning.log",
     "debilgi.semantic_reply_plan": "semantic-reply-plan.log",
     "debilgi.response_trace": "response-trace.log",
     "debilgi.learning_quality": "learning-quality.log",
