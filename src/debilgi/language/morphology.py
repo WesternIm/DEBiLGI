@@ -6,8 +6,9 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
+from os.path import commonprefix
 from typing import Any
 
 from debilgi.events.models import Event, EventType
@@ -408,10 +409,17 @@ class RussianMorphology:
         return self.best(normalized)
 
     @lru_cache(maxsize=512)  # noqa: B019 - immutable readings, bounded shared parse cache
-    def analyze_sentence(self, text: str) -> SentenceAnalysis:
+    def analyze_sentence(self, text: str, whole: bool | None = None) -> SentenceAnalysis:
+        """``whole``: the readings of a clause are weighed together; ``None``: as the flag says."""
+        if whole is None:
+            from debilgi.config import thought_whole_line_enabled
+
+            whole = thought_whole_line_enabled()
         tokens = tokenize(text)
         alternatives = tuple(self.parse_word(token) for token in tokens)
-        readings = self._contextual_readings(text, tokens, alternatives)
+        if whole:
+            alternatives = self._names_as_written(text, tokens, alternatives)
+        readings = self._contextual_readings(text, tokens, alternatives, whole)
         issues = (
             *self._preposition_issues(tokens, readings),
             *self._agreement_issues(tokens, readings),
@@ -431,11 +439,34 @@ class RussianMorphology:
             confidence=min(1.0, morphology_confidence * 0.65 + agreement * 0.35),
         )
 
+    def _by_her_own_name(self, reading):
+        """A woman's surname is a word of its own: «Петрова» is not «Петров» in another form."""
+        if (reading is None or "Surn" not in reading.grammemes or reading.gender != "feminine"
+                or reading.number != "singular"):
+            return reading
+        for item in self._analyzer.parse(reading.corrected_form or reading.surface_form):
+            if "Surn" in item.tag and "femn" in item.tag and item.normal_form == reading.lemma:
+                named = item.inflect({"nomn", "sing", "femn"})
+                return replace(reading, lemma=str(named.word)) if named else reading
+        return reading
+
+    def _names_as_written(self, text, tokens, alternatives):
+        """A word with a capital may be a name no dictionary holds: beside the known word it was
+        corrected to it keeps the readings of its own form («Бумын» is not a slip for «бумы»)."""
+        result = list(alternatives)
+        for i in _capitals(text, tokens):
+            options, word = alternatives[i], normalize_word(tokens[i])
+            if options and self._analyzer is not None and all(r.corrected_form for r in options):
+                own = [_reading(word, item) for item in self._analyzer.parse(word)]
+                result[i] = (*_keep_unknown_word_lemma(word, own), *options)
+        return tuple(result)
+
     def _contextual_readings(
         self,
         text: str,
         tokens: tuple[str, ...],
         alternatives: tuple[tuple[MorphologicalReading, ...], ...],
+        whole: bool,
     ) -> tuple[MorphologicalReading | None, ...]:
         selected: list[MorphologicalReading | None] = []
         for index, options in enumerate(alternatives):
@@ -460,6 +491,26 @@ class RussianMorphology:
                     _selection_reason(index, chosen, tokens, alternatives, score),
                     " ".join(text.split())[:400],
                 )
+        if whole:
+            from debilgi.language.whole_line import NAMES, read_together
+
+            capitals = _capitals(text, tokens)
+
+            def likely(index, reading) -> float:
+                # a name written with no capital is less likely than a word («видел котов?»)
+                score = reading.score
+                if index not in capitals and NAMES & reading.grammemes:
+                    score -= 0.8
+                if not reading.is_known:
+                    # a word met for the first time is taken as it is written («фепы»: «феп», not
+                    # «фёпа»), so it is one word in every line
+                    score += 0.02 * len(commonprefix((reading.lemma, reading.surface_form)))
+                return score
+
+            together = read_together(
+                tokens, alternatives, selected, likely,
+                lambda index: _governing_preposition_cases(self, index, tokens, alternatives))
+            return tuple(self._by_her_own_name(r) for r in together)
         return tuple(selected)
 
     def _contextual_score(
@@ -770,6 +821,12 @@ class RussianMorphology:
         )
         if lemma_readings:
             readings = lemma_readings
+        else:
+            from debilgi.config import thought_whole_line_enabled
+
+            if thought_whole_line_enabled():
+                # «Петрова» is given as she is named, not as the genitive of «Петров»
+                readings = tuple(r for r in readings if "nomn" in r.tag) or readings
         if normalized_word.endswith("ка"):
             productive_feminine = tuple(
                 reading
@@ -902,6 +959,19 @@ class RussianMorphology:
                     )
                 )
         return tuple(issues)
+
+
+def _capitals(text: str, tokens) -> frozenset[int]:
+    """The words of a line written with a capital."""
+    found, cursor, low = set(), 0, text.casefold()
+    for i, token in enumerate(tokens):
+        at = low.find(token.casefold(), cursor)
+        if at < 0:
+            continue
+        cursor = at + len(token)
+        if text[at:at + 1].isupper():
+            found.add(i)
+    return frozenset(found)
 
 
 def _nearest_verb(

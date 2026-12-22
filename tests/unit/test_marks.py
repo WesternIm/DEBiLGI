@@ -135,3 +135,19 @@ def test_a_tiny_lesson_does_not_break():
         "Петя живёт в Москве"))])
     assert len(marks.roles("Маша Омбыда тұрады")) == 3
     assert LanguageMarks.learn([]).roles("сәлем") == []
+
+
+@pytest.mark.parametrize("line, roles", [
+    ("Кого видит Петя?", {"кто": "what", "петя": "who"}),
+    ("Кого убил Ильтериш?", {"кто": "what", "ильтериш": "who"}),
+    ("Что отправил Тоньюкук?", {"что": "what", "тоньюкук": "who"}),
+    ("Что пьёт лошадь?", {"что": "what", "лошадь": "who"}),
+    ("Кто варит суп?", {"кто": "who", "суп": "what"}),
+    ("Каган пришёл в Отюкен", {"каган": "who", "отюкен": "to"}),
+    ("Где сидит Бумын?", {"где": "at", "бумын": "who"}),
+    ("Учитель дал Динаре книгу", {"учитель": "who", "динара": "to", "книга": "what"}),
+    ("У кого живёт Маша?", {"кто": "at"}),
+])
+def test_the_russian_teacher_reads_the_whole_line(line, roles):
+    told = dict(telling_in_russian(line).words)
+    assert {word: told.get(word) for word in roles} == roles

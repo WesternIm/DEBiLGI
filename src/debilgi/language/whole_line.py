@@ -1,0 +1,253 @@
+"""The whole line decides how each of its words is read (``DEBILGI_THOUGHT_WHOLE_LINE``).
+
+A form often has several readings: «Петрова» is «of Петров» and a woman's name, «Омеги» is «of
+Омега» and a plural. Choosing word by word takes the reading the dictionary holds likelier. Here
+the readings of one clause are weighed together, by what holds for a doing in any language: it has
+one doer, which agrees with it, and at most one thing done to; a thing after a thing says whose;
+two names side by side name one. No word is named, only forms and places.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+NAMES = frozenset({"Name", "Surn", "Patr"})
+_NOMINAL = frozenset({"noun", "pronoun"})
+_THING = frozenset({"noun"})
+_PLACES = frozenset({"nominative", "accusative"})
+_ADDING = frozenset({"и", "или", "либо", "да"})
+_CUTS = frozenset(",;:—–-()«»\"!?.…")
+
+
+@dataclass(frozen=True)
+class Weights:
+    """What a piece of the whole is worth beside the dictionary's own likelihood (0 to 1)."""
+
+    doer: float = 0.6        # a doer that agrees with the doing
+    missed: float = 0.5      # no doer or no thing done to, though a word of a one-doing line
+    #                          could be it
+    alone: float = 0       # a thing named in a stretch with no doing
+    spare: float = 0.6       # a second doer, or one that does not agree
+    done_to: float = 0.2     # a thing done to, of a doing that takes one
+    extra: float = 0.7       # a thing done to where the doing takes none, or a second one
+    whose: float = 0.7       # a thing right after a thing says whose
+    lone: float = 0.4        # «whose» with nothing before it
+    place: float = 0.3       # the doer comes first and the thing done to after
+    living: float = 0.6      # the doer is someone rather than something
+    after: float = 0.8       # a thing right after a second doing («хочет купить дом»)
+    kept: float = 0.2        # the reading the word had by itself
+    joined: float = 0.4      # two things joined by «and» are read alike
+    together: float = 0.8    # two names side by side are one name
+
+
+WEIGHTS = Weights()
+
+
+def read_together(tokens: Sequence[str], alternatives, chosen,
+                  prior: Callable[[int, object], float], governed: Callable[[int], frozenset[str]],
+                  weights: Weights = WEIGHTS):
+    """``chosen`` (a reading a word) put right clause by clause; ``prior`` says how likely one
+    reading of one word is, ``governed`` which cases a preposition before a word asks for."""
+    chosen = list(chosen)
+    asks = bool(tokens) and tokens[-1] == "?"
+    doings = sum(_finite(r) or _undergone(r) for r in chosen)
+    for start, end in _clauses(tokens, chosen):
+        doing = [i for i in range(start, end) if _finite(chosen[i])]
+        if not doing or len(doing) == 1 and chosen[doing[0]].lemma == "быть":
+            # «был назначен»: the two are one doing
+            doing = [i for i in range(start, end) if _undergone(chosen[i])][:1] or doing
+        if len(doing) < 2:
+            _read_clause(tokens, alternatives, chosen, prior, governed, weights,
+                         start, end, doing[0] if doing else None, asks, doings)
+    return tuple(chosen)
+
+
+def _finite(reading) -> bool:
+    return (reading is not None and reading.part_of_speech == "verb"
+            and "INFN" not in reading.grammemes and bool(reading.number))
+
+
+def _undergone(reading) -> bool:
+    """«назначен», «закрыта»: agrees with its doer as a doing in the past does."""
+    return reading is not None and "PRTS" in reading.grammemes and bool(reading.number)
+
+
+def _clauses(tokens, chosen):
+    """Stretches between marks and joining words that hold one doing each; a stretch without a
+    doing of its own belongs to no clause."""
+    cuts = [0]
+    for i, token in enumerate(tokens):
+        if token in _CUTS:
+            cuts += [i, i + 1]
+        elif chosen[i] is not None and chosen[i].part_of_speech == "conjunction" and i:
+            left = any(_finite(r) for r in chosen[cuts[-1]:i])
+            right = next((j for j in range(i + 1, len(tokens))
+                          if tokens[j] in _CUTS or _finite(chosen[j])), None)
+            if left and right is not None and _finite(chosen[right]):
+                cuts += [i, i + 1]
+    cuts.append(len(tokens))
+    return [(a, b) for a, b in zip(cuts, cuts[1:], strict=False) if b > a]
+
+
+def _agrees(reading, doing) -> bool:
+    if reading.case != "nominative":
+        return False
+    if doing is None:
+        return True
+    if doing.tense == "past" or _undergone(doing):
+        return reading.number == doing.number and (
+            doing.number == "plural" or not reading.gender or not doing.gender
+            or reading.gender == doing.gender or "ms-f" in reading.grammemes)
+    if "impr" in doing.grammemes:
+        return False
+    person = reading.person or "third"
+    return reading.number == doing.number and (not doing.person or person == doing.person)
+
+
+def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, at, asks, doings):
+    doing = chosen[at] if at is not None else None
+    silent = not doings  # nothing said to be done: what the thing is to it stays open
+    takes = doing is not None and "tran" in doing.grammemes and not _undergone(doing)
+    being = doing is None or doing.lemma == "быть"
+    at = end if at is None else at
+    # a question word stands first whatever it asks for, so places say nothing beside it
+    asked = next((i for i in range(start, at) if tokens[i].casefold() in {"что", "кого", "кто"}
+                  ), None) if asks else None
+    opens = asked is not None and tokens[asked].casefold() != "кто"
+    words, options, held = [], {}, {}
+    for i in range(start, end):
+        if i == at or chosen[i] is None:
+            continue
+        nominal = [r for r in alternatives[i] if r.part_of_speech in _NOMINAL and r.case]
+        asking = asks and tokens[i].casefold() == "что" and nominal
+        if not nominal or chosen[i].part_of_speech not in _NOMINAL and not asking:
+            continue
+        words.append(i)
+        options[i] = nominal
+        held[i] = governed(i)
+    if not words:
+        return
+    free = [i for i in words if not held[i]]
+    before = {i: _before(i, start, chosen) for i in words}
+    second = {i for i in free if _second_doing(i, start, chosen, at)}
+
+    def prior(i, r) -> float:
+        return likely(i, r) + (w.kept if r is chosen[i] else 0.0)
+
+    def own(i, r) -> float:
+        """What a reading is worth that is neither the doer nor the thing done to."""
+        score = prior(i, r)
+        if held[i]:
+            return score + (w.spare if r.case in held[i] else 0.0)
+        b = before[i]
+        if i in second and r.case == "accusative":
+            return score + w.after
+        if r.case == "genitive":
+            if b is not None and r.part_of_speech in _THING:
+                score += w.whose
+            elif not silent:
+                score -= w.lone
+        elif r.case == "nominative" and not being:
+            score -= w.spare
+        elif r.case == "accusative" and not silent:
+            score -= w.extra
+        elif r.case == "prepositional":
+            score -= w.spare  # nothing before it asks for this form
+        return score
+
+    def linked(i, r, read) -> float:
+        b = before[i]
+        if i - 2 in read and tokens[i - 1].casefold() in _ADDING and not held[i]:
+            if read[i - 2].case != r.case:
+                return 0.0
+            # what is joined to a doer or to a thing done to shares its place
+            return w.joined + (prior(i, r) - own(i, r) if r.case in _PLACES else 0.0)
+        if b is None or b not in read:
+            return 0.0
+        other = read[b]
+        if NAMES & r.grammemes and NAMES & other.grammemes and b == i - 1:
+            if other.case != r.case:
+                return -w.together
+            # one name of two words is one doer, one thing done to
+            return w.together - own(i, r) + prior(i, r)
+        return 0.0
+
+    best, best_score = None, None
+    doers = [(i, r) for i in free for r in options[i] if _agrees(r, doing)]
+    # «кто», «я», «он» have a form for a doer alone: where one agrees, it is the doer
+    sure = [(i, r) for i, r in doers if r.part_of_speech == "pronoun" and len(
+        {o.case for o in options[i]}) == 1]
+    doers = sure or [None, *doers]
+    things = [(i, r) for i in free for r in options[i] if r.case == "accusative"]
+    for doer in doers:
+        for thing in (None, *things):
+            if doer and thing and doer[0] == thing[0]:
+                continue
+            read, total = {}, 0.0
+            if doings == 1:
+                total -= w.missed * ((doer is None and doers[-1] is not None)
+                                     + (thing is None and takes and bool(things)))
+            for i in words:
+                if doer and doer[0] == i:
+                    r = doer[1]
+                    total += prior(i, r) + (w.doer if doing else w.alone) + (
+                        w.place if i < at and i != asked and not opens else 0.0) + (
+                        w.living if "anim" in r.grammemes and r.is_known else 0.0)
+                elif thing and thing[0] == i:
+                    r = thing[1]
+                    total += prior(i, r) + (w.done_to if takes else -w.extra) + (
+                        w.place if i == asked or i > at and not opens else 0.0)
+                else:
+                    r = max(options[i], key=lambda r: own(i, r) + linked(i, r, read))
+                    total += own(i, r)
+                total += linked(i, r, read)
+                read[i] = r
+            if best_score is None or total > best_score + 1e-9:
+                best, best_score = read, total
+    for i, r in best.items():
+        if tokens[i].casefold() != "что" or chosen[i].part_of_speech in _NOMINAL:
+            chosen[i] = r
+    _dress(alternatives, chosen, start, end)
+
+
+def _before(i, start, chosen):
+    """The thing the word stands right after, past what describes it."""
+    for j in range(i - 1, start - 1, -1):
+        r = chosen[j]
+        if r is None:
+            return None
+        if r.part_of_speech in _THING or r.part_of_speech == "number":
+            return j
+        if r.part_of_speech not in {"adjective", "participle"}:
+            return None
+    return None
+
+
+def _second_doing(i, start, chosen, at) -> bool:
+    """The word stands after a doing that is not the clause's own and takes a thing."""
+    for j in range(i - 1, start - 1, -1):
+        r = chosen[j]
+        if r is None or j == at:
+            return False
+        if r.part_of_speech in {"verb", "gerund", "participle"}:
+            return "tran" in r.grammemes and "pssv" not in r.grammemes
+        if r.part_of_speech not in {"adjective", "adverb"}:
+            return False
+    return False
+
+
+def _dress(alternatives, chosen, start, end):
+    """What describes a thing goes in the form of the thing."""
+    for i in range(end - 2, start - 1, -1):
+        r, thing = chosen[i], chosen[i + 1]
+        if (r is None or thing is None or r.part_of_speech not in {"adjective", "participle"}
+                or thing.part_of_speech not in {"noun", "adjective", "participle"}
+                or not r.case or r.case == thing.case):
+            continue
+        fit = [a for a in alternatives[i] if a.part_of_speech == r.part_of_speech
+               and a.case == thing.case and a.number == thing.number
+               and (thing.number == "plural" or not a.gender or not thing.gender
+                    or a.gender == thing.gender)]
+        if fit:
+            chosen[i] = max(fit, key=lambda a: a.score)

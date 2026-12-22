@@ -3341,7 +3341,10 @@ def parse_proposition(
                 and t.semantic_role == "unassigned_content"]
         if len(left) == 1:
             objects = tuple(left)
-    if (possessors and len(subjects) == 1 and len(objects) == 1
+    from debilgi.config import thought_whole_line_enabled
+
+    if (possessors and not thought_whole_line_enabled()  # there form is never silent alone
+            and len(subjects) == 1 and len(objects) == 1
             and tokens[objects[0]].part_of_speech == "noun"
             and objects[0] < subjects[0].index
             and subjects[0].part_of_speech == "noun" and all(

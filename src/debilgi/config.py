@@ -361,6 +361,14 @@ def thought_reading_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_whole_line_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WHOLE_LINE=1``: the readings of a clause are weighed together: one doer
+    that agrees with the doing, one thing done to, whose is whose («Петрова проверила акт»,
+    «директор Омеги», «Кто варит суп?»). Off: each word is read by itself, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_WHOLE_LINE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_revision_enabled() -> bool:
     """``DEBILGI_THOUGHT_REVISION=1``: what was said later stands. Where people of this server
     keep one thing (``places_held_one``: where one lives), a new thing told there takes the old

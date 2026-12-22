@@ -206,8 +206,9 @@ class ConceptWeb:
             node = self._heard_as(language, {root, word.casefold()})
             if node is None:
                 node = self._new()
-            elif word == word.casefold() or node in self._plain:
-                # «магазин» is no «magazine»: only names keep both the sound and the meaning
+            elif word[:1].islower() or node in self._plain:
+                # «магазин» is no «magazine»: only names keep both the sound and the meaning. A
+                # script with no capitals does not say which it is, so nothing speaks against
                 self._by_sound.add((language, root))
             self.name(node, language, root)
         return node
@@ -234,6 +235,7 @@ class ConceptWeb:
         for names in self.names.values():
             names.pop(language, None)
         self._nodes = {key: node for key, node in self._nodes.items() if key[0] != language}
+        self._by_sound = {known for known in self._by_sound if known[0] != language}
         self.readers.pop(language, None)
         self._sounds.clear()
 

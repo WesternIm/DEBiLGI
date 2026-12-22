@@ -260,20 +260,25 @@ def analyze_structured_utterance(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
     entity_analysis: EntityAnalysis | None = None,
+    *,
+    whole: bool | None = None,
 ) -> StructuredUtterance:
-    """Build token cards and clause roles without affecting response selection."""
+    """Build token cards and clause roles without affecting response selection. ``whole``: the
+    readings of a clause are weighed together; ``None``: as the flag says."""
 
-    from debilgi.config import thought_inference_enabled
+    from debilgi.config import thought_inference_enabled, thought_whole_line_enabled
 
     names = thought_inference_enabled()
+    if whole is None:
+        whole = thought_whole_line_enabled()
     if not lexical_analyses and entity_analysis is None:
-        return _cached_structure(text, names)
-    return _analyze_structure(text, lexical_analyses, entity_analysis, names=names)
+        return _cached_structure(text, names, whole)
+    return _analyze_structure(text, lexical_analyses, entity_analysis, names=names, whole=whole)
 
 
 @lru_cache(maxsize=2048)
-def _cached_structure(text: str, names: bool = False) -> StructuredUtterance:
-    return _analyze_structure(text, names=names)
+def _cached_structure(text: str, names: bool = False, whole: bool = False) -> StructuredUtterance:
+    return _analyze_structure(text, names=names, whole=whole)
 
 
 _NAME_GRAMMEMES = frozenset({"Name", "Surn", "Patr", "Geox"})
@@ -336,8 +341,9 @@ def _analyze_structure(
     entity_analysis: EntityAnalysis | None = None,
     *,
     names: bool = False,
+    whole: bool = False,
 ) -> StructuredUtterance:
-    sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text)
+    sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text, whole)
     written, opening = (_written_names(text, sentence.tokens) if names
                         else (frozenset(), frozenset()))
     addressing = DEFAULT_ADDRESSING.analyze(text)

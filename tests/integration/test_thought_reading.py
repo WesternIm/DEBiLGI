@@ -32,7 +32,8 @@ def fresh_reading():
 def base(monkeypatch):
     for flag in _FLAGS:
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
-    monkeypatch.delenv("DEBILGI_THOUGHT_READING", raising=False)
+    for flag in ("READING", "WHOLE_LINE"):
+        monkeypatch.delenv(f"DEBILGI_THOUGHT_{flag}", raising=False)
     return monkeypatch
 
 

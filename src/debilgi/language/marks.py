@@ -122,7 +122,7 @@ _SMALL_PARTS = {"preposition", "conjunction", "particle", "interjection"}
 
 def telling_in_russian(line: str) -> Telling:
     """A Russian line through the agent's usual reader, its cases put into roles."""
-    structure = analyze_structured_utterance(line)
+    structure = analyze_structured_utterance(line, whole=True)
     tokens = structure.tokens
     before = {}
     for clause in structure.clauses:
@@ -136,13 +136,24 @@ def telling_in_russian(line: str) -> Telling:
         features = dict(token.grammatical_features)
         case = features.get("case")
         preposition = before.get(token.index)
+        if preposition is None and token.index and token.part_of_speech == "pronoun" and tokens[
+                token.index - 1].part_of_speech == "preposition":
+            preposition = tokens[token.index - 1].lemma  # «у кого»: the reader leaves it bare
         preposition = _RUSSIAN_SPELLINGS.get(preposition, preposition)
+        if preposition is not None and case == "nominative":
+            # a preposition asks for no nominative: the word is another case of the same form
+            # («пришёл в Отюкен»), or stands by itself («у кого живёт Маша»)
+            if token.index and tokens[token.index - 1].part_of_speech == "preposition":
+                case = "accusative"
+            else:
+                preposition = None
         role = _READER_ROLE.get(token.semantic_role)
         if token.lemma in _RUSSIAN_ASKS:
             role = asked = _RUSSIAN_ASKS[token.lemma]
         elif token.lemma in {"кто", "что"} and "?" in line:
-            role = _RUSSIAN_SHOWS.get((preposition, case)) or (
-                "who" if token.lemma == "кто" else "what")
+            role = "what" if (preposition, case) == (None, "accusative") else (
+                _RUSSIAN_SHOWS.get((preposition, case)) or (
+                    "who" if token.lemma == "кто" else "what"))
             asked = role
         elif role is None or preposition is not None:
             if token.part_of_speech in _SMALL_PARTS:
