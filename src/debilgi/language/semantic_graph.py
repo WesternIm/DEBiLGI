@@ -668,6 +668,10 @@ def read_thoughts(
 
         thoughts = read_in_parts(text, conditioned, analyze_structured_utterance,
                                  _said_to_speaker, perspective)
+    if thoughts and thought_parts_enabled():
+        from debilgi.language.soundness import sound
+
+        thoughts = sound(thoughts, text.text if isinstance(text, StructuredUtterance) else text)
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts

@@ -231,8 +231,8 @@ def _pieces(text: str, structure):
             case = dict(token.grammatical_features).get("case")
             # who does and what is done to are the heart of a thought and never set aside
             # (a thing in the genitive with no owner or count may well be what is done to)
-            if after or case in {"instrumental", "dative"}:
-                found.append((first, i + 1, after))
+            if after and case == "genitive" or case in {"instrumental", "dative"}:
+                found.append((first, i + 1, after and case == "genitive"))
     for first, last, owned in sorted(found, key=lambda span: span[0] - span[1]):
         if first and tokens[first - 1].part_of_speech in {"particle", "conjunction"}:
             continue  # «не в этом», «лишь на словах», «и в школе»: the word before it bears on it

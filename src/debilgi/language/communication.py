@@ -665,10 +665,9 @@ def _particle_li_order(question, words: list[str], nominal: bool) -> list[str] |
     """Place "ли" after the focus of a nominal-predicate question ("рад ли я").
 
     The subject (leading or trailing in the realized text) follows the particle; a negation
-    belongs to its focus word ("не рад ли я"). Verbal questions keep the old placement.
+    belongs to its focus word ("не рад ли я"). A verbal question said from its subject on
+    ("я бегаю по утрам") turns to its verb; one that begins with it keeps the old placement.
     """
-    if not nominal:
-        return None
     dependency = next((d for d in question.dependencies if d.role == "subject"), None)
     if dependency is None:
         return None
@@ -681,6 +680,12 @@ def _particle_li_order(question, words: list[str], nominal: bool) -> list[str] |
     folded = [w.casefold() for w in subject]
     if [w.casefold() for w in words[:n]] == folded:
         rest = words[n:]
+        doing = rest[1 if len(rest) > 1 and rest[0].casefold() == "не" else 0]
+        if not nominal and question.predicate.lemma not in {
+                r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(doing.casefold())}:
+            return None
+    elif not nominal:
+        return None
     elif [w.casefold() for w in words[-n:]] == folded:
         rest = words[:-n]
     else:
