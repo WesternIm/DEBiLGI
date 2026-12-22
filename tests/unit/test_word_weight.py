@@ -133,8 +133,25 @@ def test_how_a_jab_went_down(answer, reading):
     assert banter.taken("ты дебил", answer, W) == reading
 
 
-def test_a_laughing_jab_is_play_and_friends_may_return_it_with_a_straight_face():
-    assert banter.taken("ты дебил ахах", "сам ты дебил", W) == banter.PLAY
+@pytest.mark.parametrize(("answer", "reading"), [
+    ("мне обидно", banter.HURT), ("сам ты дебил", banter.HURT), ("сам дебил ахах", banter.PLAY),
+    ("пошли в доту", banter.PLAY), (None, banter.PLAY)])
+def test_the_laugh_of_whoever_throws_a_jab_does_not_answer_for_the_other(answer, reading):
+    assert banter.taken("ты тупой ахаха", answer, W) == reading
+
+
+def test_laughing_at_someone_who_is_hurt_makes_no_friends():
+    pair = banter.Pair()
+    for _ in range(3):
+        assert pair.read("ты тупой ахаха", "мне обидно", W) == banter.HURT
+    assert (pair.laughed, pair.hurt, pair.plays) == (0, 3, False)
+    alone = banter.Pair()
+    for _ in range(3):
+        alone.read("ты тупой ахаха", "пошли в доту", W)
+    assert alone.laughed == 0 and not alone.plays
+
+
+def test_friends_may_return_a_jab_with_a_straight_face():
     assert banter.taken("ты дебил", "сам ты дебил", W, playing=True) == banter.PLAY
 
 
@@ -176,3 +193,22 @@ def test_off_there_are_no_weights_and_on_the_server_speaks_before_the_book(monke
     assert set(word_weight.for_guild(6).signs) == {"тупой", "жёсткий"}
     monkeypatch.delenv("DEBILGI_THOUGHT_WEIGHT")
     assert word_weight.for_guild(5) is None
+
+
+# --- whom a word lands on, through the roles --------------------------------------------------
+
+@pytest.mark.parametrize(("line", "lands"), [
+    ("тупой", [("тупой", -1, "addressee", None)]),
+    ("не тупой", [("тупой", 1, "addressee", None)]),
+    ("тупой, но добрый", [("тупой", -1, "addressee", None), ("добрый", 1, "addressee", None)]),
+    ("ты не дебил, а добрый", [("дебил", 1, "addressee", None), ("добрый", 1, "addressee", None)]),
+    ("Петя не дебил, а добрый", [("дебил", 1, "person", "петя"), ("добрый", 1, "person", "петя")]),
+    ("ты дебил, а Петя добрый", [("дебил", -1, "addressee", None), ("добрый", 1, "person", "петя")]),
+    ("я тупой, но добрый", [("тупой", -1, "speaker", None), ("добрый", 1, "speaker", None)]),
+    ("тупой нож", [("тупой", -1, "thing", "нож")]),
+    ("Петя пришёл, а дебил ушёл", [("дебил", -1, "person", "дебил")]),
+])
+def test_a_quality_alone_is_the_hearers_and_one_after_but_goes_on_about_the_same(
+        monkeypatch, line, lands):
+    monkeypatch.setenv("DEBILGI_THOUGHT_WHOLE_LINE", "1")
+    assert [(x.lemma, 1 if x.sign > 0 else -1, x.on, x.whom) for x in landings(line, W)] == lands

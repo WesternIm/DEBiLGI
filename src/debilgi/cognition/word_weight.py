@@ -400,30 +400,53 @@ def _by_roles(text: str, weights: WordWeights) -> tuple[Landing, ...]:
             structure.tokens, structure.tokens[1:], strict=False)
             if word.part_of_speech == "conjunction"}
         pieces = [p for clause in clauses for p in _PIECES.split(clause) if p.strip()]
+        so_far = None  # whom the piece before was about, for one that only goes on («…, а молодец»)
         for piece in pieces:
             told, tokens = told_words(piece)
             parts = [(t, _RUSSIAN_AS.get((role, _case(t)), role)) for t, (_, role) in zip(
                 tokens, told.words, strict=True) if role != "small"]
-            for word, on, turn in falls(
-                    [(role, dict(t.grammatical_features).get("animacy") == "animate")
-                     for t, role in parts], told.state, told.negated):
+            # («тупой и злой», «…, но добрый человек»): only said to be so, of nobody in the piece
+            bare = bool(parts) and all(_bare(t) for t, _ in parts) and not any(
+                t.part_of_speech == "noun" for t, _ in parts[:-1])
+            goes = bare and so_far is not None and parts[0][0].surface in goes_on
+            alone = bare and so_far is None and parts[-1][0].part_of_speech != "noun"
+            turned = told.negated or bare and tokens[0].lemma == "не"
+            named = next((_target(t) for t, role in parts if role == "who"), None)
+            for word, on, turn in ([(i, None, turned) for i in range(len(parts))] if goes or alone
+                                   else falls([(role, _LIVING.get(dict(
+                                       t.grammatical_features).get("animacy")))
+                                       for t, role in parts], told.state, turned)):
                 token = parts[word][0]
                 if token.part_of_speech not in _JUDGING_PARTS - {"adverb"} or (
                         # «тот», «такой» only point, «лучше» weighs one thing by another
                         {"Apro", "COMP"} & set(token.grammemes)):
                     continue
                 sign = felt_valence(token.surface, weights)
-                about = _target(parts[on][0]) if on is not None else (
+                about = so_far if goes else _target(parts[on][0]) if on is not None else (
                     ("addressee", None) if len(pieces) == 1 or (
                         token.surface not in goes_on) else _target(token))
+                if on is None and not goes and about is not None:
+                    named = about
                 if sign and about is not None:
                     found.append(Landing(token.lemma, -sign if turn else sign, *about))
+            so_far = so_far if goes else named
     return tuple(found)
 
 
 _SENTENCES = re.compile(r"(?<=[.!?…])\s+|(?<=\))\s+")
 _PIECES = re.compile(r"[,;:]|\s[-–—]+\s(?=\S+\s+\S+\s)")
+_LIVING = {"animate": True, "inanimate": False}  # else not known: «тупой» may be anyone
 _RUSSIAN_AS = {("with", "instrumental"): "as"}
+
+
+def _bare(token) -> bool:
+    """A judging word in the form of what someone is said to be."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if token.part_of_speech not in _JUDGING_PARTS - {"adverb"} or "Apro" in token.grammemes:
+        return False
+    return any(r.case in {None, "nominative"} and r.part_of_speech == token.part_of_speech
+               for r in DEFAULT_MORPHOLOGY.parse_word(token.surface.casefold()))
 
 
 def _case(token) -> str | None:

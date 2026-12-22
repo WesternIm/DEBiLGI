@@ -566,7 +566,7 @@ async def irritation_reading(
                           if text_), None)
             reading = pair.read(
                 prompt, later[0] if later and later[1] <= banter.IN_THE_AIR else None,
-                weights, pending=later is None)
+                weights, pending=later is None, one_voice=True)
             if reading == banter.PLAY:
                 cues, direct = (), []
             elif reading is None:

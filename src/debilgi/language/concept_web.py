@@ -318,7 +318,7 @@ class ConceptWeb:
         found = []
         for at, on, turn in falls(
                 [(role, None if len(parts) == 1 else word not in self.persons
-                  and bool(self.someone(word))) for word, role in parts],
+                  and self.someone(word)) for word, role in parts],
                 state, state and said.thought.negated):
             word, whom = parts[at][0], None if on is None else parts[on][0]
             sign = self.signs.get(word)

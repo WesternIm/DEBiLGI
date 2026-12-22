@@ -1,12 +1,14 @@
 """Play or attack (``DEBILGI_THOUGHT_WEIGHT``): what a bad word to someone's face was.
 
 The word does not say it: «ты дебил» is an insult from a stranger and a greeting between friends.
-What does say it is around the word: laughter in the line itself or in the next one, a jab back,
-and what has passed between these very two people before. A reading is therefore of a *jab* — a
+What does say it is around the word: how the one it was said to took it (laughter, a jab back, a
+complaint), and what has passed between these very two people before. Whoever throws the word and
+laughs at it says how they meant it, not how it was taken: it never turns a complaint into play,
+nor makes two people friends. A reading is therefore of a *jab* — a
 line whose bad word lands on whoever it is said to — in its place among the lines of a pair:
 
-* ``PLAY``: someone laughed;
-* ``HURT``: the answer was an attack or a complaint, with nobody laughing;
+* ``PLAY``: the answer laughs, or nothing in it speaks against the laugh of the jab itself;
+* ``HURT``: the answer is an attack or a complaint, without a laugh of its own;
 * ``None``: nothing shows it yet. Both readings stand until the next line.
 
 A pair that has laughed its jabs off plays (``Pair.plays``): its next jab, and a jab returned
@@ -63,16 +65,20 @@ def complains(text: str, weights) -> bool:
     return mine or not any(t.part_of_speech in {"noun", "pronoun"} for t in words)
 
 
-def taken(jab: str, answer: str | None, weights, *, playing: bool = False) -> str | None:
-    """How a jab went down, from the jab and the answer to it. ``playing``: these two have been
-    laughing their jabs off (``Pair.plays``)."""
-    if laughs(jab) or laughs(answer or ""):
+def taken(jab: str, answer: str | None, weights, *, playing: bool = False,
+          one_voice: bool = False) -> str | None:
+    """How a jab went down, from the answer to it and, where that is silent, from the jab.
+    ``playing``: these two have been laughing their jabs off (``Pair.plays``). ``one_voice``: the
+    next line is of the same person (they talk to the agent), so another jab in it is no answer."""
+    if answer and laughs(answer):
         return PLAY
-    if not answer:
-        return None
-    if is_jab(answer, weights):
+    if answer and complains(answer, weights):
+        return HURT
+    if one_voice and laughs(jab):
+        return PLAY
+    if answer and is_jab(answer, weights):
         return PLAY if playing else HURT
-    return HURT if complains(answer, weights) else None
+    return PLAY if laughs(jab) else None
 
 
 @dataclass
@@ -91,13 +97,15 @@ class Pair:
         return (self.laughed >= 2 and self.laughed > self.hurt and self.last != HURT
                 and self.straight < STRAIGHT_FACES)
 
-    def read(self, jab: str, answer: str | None, weights, *, pending: bool = False) -> str | None:
+    def read(self, jab: str, answer: str | None, weights, *, pending: bool = False,
+             one_voice: bool = False) -> str | None:
         """How this jab was taken, given all before it; remembered for the next. ``pending``: no
-        answer could have come yet."""
-        reading = taken(jab, answer, weights, playing=self.plays)
+        answer could have come yet. Only a laugh of the one it was said to counts for the two of
+        them, unless one person is all there is to hear (``one_voice``)."""
+        reading = taken(jab, answer, weights, playing=self.plays, one_voice=one_voice)
         if reading is None and pending and self.plays:
             reading = PLAY
-        if laughs(jab) or laughs(answer or ""):
+        if reading == PLAY and (laughs(answer or "") or one_voice and laughs(jab)):
             self.laughed, self.straight, self.last = self.laughed + 1, 0, PLAY
         else:
             self.straight += 1
@@ -141,5 +149,5 @@ async def with_agent(database, event, weights, before: datetime) -> Pair:
     for (line, at), (after, later) in zip(lines, [*lines[1:], ("", None)], strict=False):
         if is_jab(line, weights):
             near = later is not None and (later - at).total_seconds() <= IN_THE_AIR
-            pair.read(line, after if near else None, weights)
+            pair.read(line, after if near else None, weights, one_voice=True)
     return pair
