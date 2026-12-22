@@ -35,7 +35,7 @@ class Weights:
     whose: float = 0.7       # a thing right after a thing says whose
     lone: float = 0.4        # «whose» with nothing before it
     place: float = 0.3       # the doer comes first and the thing done to after
-    living: float = 0.6      # the doer is someone rather than something
+    living: float = 0.7      # the doer is someone rather than something
     after: float = 0.8       # a thing right after a second doing («хочет купить дом»)
     kept: float = 0.2        # the reading the word had by itself
     joined: float = 0.4      # two things joined by «and» are read alike
@@ -136,7 +136,13 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     second = {i for i in free if _second_doing(i, start, chosen, at)}
 
     def prior(i, r) -> float:
-        return likely(i, r) + (w.kept if r is chosen[i] else 0.0)
+        own = likely(i, r)
+        if r.case in _PLACES:
+            # one form for who does and what is done to says neither, however often it is which
+            twins = [likely(i, o) for o in options[i] if o.case in _PLACES
+                     and (o.lemma, o.number) == (r.lemma, r.number)]
+            own = sum(twins) / len(twins)
+        return own + (w.kept if r is chosen[i] else 0.0)
 
     def own(i, r) -> float:
         """What a reading is worth that is neither the doer nor the thing done to."""

@@ -32,6 +32,17 @@ _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjectio
                     "participle", "adverb"})
 
 
+def sentences_of(text: str) -> tuple[str, ...]:
+    """The sentences of a text, each without its number in a list; «А.С.» ends none."""
+    return tuple(_ORDER.sub("", s) for s in _SENTENCE.split(text.strip()))
+
+
+def kept_whole(thought) -> bool:
+    """The thought holds a piece or a mark kept word for word."""
+    return any(d.role == UNREAD or any(m.part_of_speech == "mark" for m in d.argument.postmodifiers)
+               for d in thought.dependencies)
+
+
 @dataclass(frozen=True)
 class Mark:
     word: str   # the word it stood right after
@@ -68,7 +79,7 @@ def _mark(before: str, word: str, text: str) -> Mark:
 def read_in_parts(text: str, read, analyze, say_back, perspective: str) -> tuple:
     """The thoughts of a line the reader gave nothing for, sentence by sentence. ``read`` reads a
     line, ``analyze`` gives its structure, ``say_back`` turns a piece to the one it is said to."""
-    sentences = _SENTENCE.split(text)
+    sentences = sentences_of(text)
     return tuple(dict.fromkeys(
         thought for sentence in sentences if sentence.strip()
         for thought in (len(sentences) > 1 and read(sentence)) or _read_sentence(

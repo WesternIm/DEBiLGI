@@ -89,3 +89,11 @@ def test_a_question_that_reads_both_ways_is_asked_the_way_that_has_an_answer():
 def test_off_the_line_is_not_read(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_PARTS", "0")
     assert _read("Договор № 42-П подписала Смирнова.") == ()
+
+
+def test_the_letter_of_a_number_is_not_a_preposition():
+    from debilgi.language.surface_coherence import evaluate_surface
+
+    line = "Приказ № 14-К отменяет договор № 42-П."
+    assert "preposition_case_mismatch" not in evaluate_surface(line).hard_issues
+    assert "preposition_case_mismatch" in evaluate_surface("Он пришёл к договор.").hard_issues

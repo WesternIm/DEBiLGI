@@ -58,3 +58,40 @@ def test_a_womans_surname_is_said_in_its_own_forms():
 def test_off_each_word_is_read_by_itself(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_WHOLE_LINE", "0")
     assert read_thoughts("Петрова проверила акт", perspective="other") == ()
+
+
+def test_who_is_whose_is_asked_and_answered():
+    from debilgi.language.productive_nlg import realize_thought
+    from debilgi.language.semantic_graph import moves_on_records
+
+    facts = (*read_thoughts("Петя — брат Оли.", perspective="other"),
+             *read_thoughts("Орлов — директор Омеги.", perspective="other"))
+
+    def answers(line):
+        (question,) = read_thoughts(line, perspective="other")
+        return [(kind, realize_thought(t)[0].text)
+                for kind, t in moves_on_records(question, facts) if kind != "step"]
+
+    assert answers("Кто брат Оли?") == [("answer", "Петя брат Оли.")]
+    assert answers("Кто директор Омеги?") == [("answer", "Орлов директор омеги.")]
+    assert answers("Кто брат Иры?")[0][0] == "unknown"
+    # «брата Оли» is whose brother, not a brother called Оля
+    assert read_thoughts("Как зовут брата Оли?", perspective="other") == ()
+
+
+def test_who_someone_is_may_be_said_as_the_answer():
+    from dataclasses import replace
+
+    from debilgi.language.communication import MessagePlan, plan_issues, reader_goal
+    from debilgi.language.semantic_graph import moves_on_records
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    facts = read_thoughts("Петя — брат Оли.", perspective="other")
+    line = "Кто брат Оли?"
+    (question,) = read_thoughts(line, perspective="other")
+    goal = reader_goal(analyze_structured_utterance(line))
+    answer = replace(moves_on_records(question, facts)[0][1], clause_kind="statement")
+    assert plan_issues(MessagePlan(goal, answer)) == ()
+    # the same words with nothing they were compared with are still held back
+    unproved = replace(answer, evidence=())
+    assert plan_issues(MessagePlan(goal, unproved)) != ()

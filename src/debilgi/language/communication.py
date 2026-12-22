@@ -449,7 +449,12 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
     compact_limit = plan.knowledge_limit is not None and plan.knowledge_limit.question is None
     if claim.clause_kind == "statement" and goal.kind == "answer_slot" and not compact_limit:
         roles = {(d.role, d.argument.head.lemma) for d in claim.dependencies}
-        if goal.predicate == claim.predicate.lemma:
+        # An answer that says who or what someone is and fills the question's own hole from a
+        # record has compared the two already: in «Кто брат Оли?» the brother is what is told of
+        # the one asked for, whatever the question's own parse called him.
+        filled = claim.predicate.lemma == "быть" and any(
+            e.startswith("answer_on:") for e in claim.evidence)
+        if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:
                 if (role, lemma) not in roles and any(
                     other != role and value == lemma for other, value in roles
@@ -462,7 +467,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
             subjects = {lemma for role, lemma in goal.known_roles if role == "subject"}
             targets = {lemma for role, lemma in roles if role in {"subject", "direct_object"}}
             qualities = {lemma for role, lemma in roles if role == "predicate_complement"}
-            if subjects.intersection(qualities) and not subjects.intersection(targets):
+            if (subjects.intersection(qualities) and not subjects.intersection(targets)
+                    and not filled):
                 issues.append("question_subject_became_property")
     return tuple(dict.fromkeys(issues))
 

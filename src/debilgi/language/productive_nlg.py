@@ -7,8 +7,8 @@ and assembles a sentence.  No complete response wording is stored here.
 
 from __future__ import annotations
 
-import re
 import hashlib
+import re
 from dataclasses import asdict, dataclass, replace
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY

@@ -81,9 +81,16 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
     # Read the generated sentence back into semantic roles.  Morphological
     # agreement alone cannot notice that an intransitive predicate received a
     # direct object (``поперхнулся мозг``), while reverse valency can.
+    from debilgi.config import thought_parts_enabled
     from debilgi.language.structured_utterance import analyze_structured_utterance
 
-    structure = analyze_structured_utterance(stripped)
+    worded = stripped
+    if thought_parts_enabled():
+        # the «К» of «№ 14-К» is a mark, not the preposition «к»
+        from debilgi.language.unread_parts import without_marks
+
+        worded = without_marks(stripped)[0]
+    structure = analyze_structured_utterance(worded)
     issues.extend(_morphological_issues(structure, own_phrases))
     for clause in structure.clauses:
         if clause.predicate_index is None:
