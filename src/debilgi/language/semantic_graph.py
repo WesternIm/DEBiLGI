@@ -703,7 +703,7 @@ def read_thoughts(
     if thought_scales_enabled() and thought_parts_enabled():
         from debilgi.language.scales import read_ordered
 
-        if ordered := read_ordered(text if isinstance(text, str) else text.text, perspective):
+        if ordered := read_ordered(text, perspective):
             return ordered
     if thought_parts_enabled():
         from debilgi.language.line_core import named_again, unknown_names, with_names
@@ -2065,6 +2065,12 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
                        dependencies=told)
+    from debilgi.config import thought_scales_enabled
+
+    if thought_scales_enabled() and _COMPARED in held[question.focus_role].head.features and all(
+            d.role != "comparison" for d in told):
+        # («Кто такой Дима?» — «Дима старше Коли», not «Дима старше»)
+        told += tuple(d for d in fact.dependencies if d.role == "comparison")
     return replace(question, clause_kind="statement", focus_role=None, dependencies=tuple(
         replace(d, argument=held[d.role]) if d.role == question.focus_role else d
         for d in told))
@@ -2669,8 +2675,12 @@ def _moves_on_records(
     from debilgi.config import thought_scales_enabled
 
     if thought_scales_enabled():
-        from debilgi.language.scales import against_one, follows
+        from debilgi.language.scales import against_one, follows, standing
 
+        if against_one(question) is not None and single is not None and (
+                stood := standing(facts)) != facts:
+            facts = stood
+            answers, corrections, asks = search(facts)
         ordered = follows(question, facts)
         if against_one(question) is False:
             # «Кто выше всех?» is not answered by who is higher than one of them
@@ -4721,7 +4731,9 @@ def extract_meanings(
         if parts and thought_scales_enabled():
             from debilgi.language.scales import read_ordered
 
-            if told := tuple(t for t in read_ordered(sentence, perspective)
+            if told := tuple(t for t in read_ordered(
+                    structure if structure is not None and sentence == text else sentence,
+                    perspective)
                              if t.clause_kind == "statement"):
                 results.append(_record(source_event_id, sentence, "fact", (), told))
                 continue

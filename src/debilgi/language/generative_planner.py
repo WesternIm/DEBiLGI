@@ -2340,8 +2340,13 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return ()
     asked = [t for t in read_thoughts(context.written_prompt or context.prompt,
                                       perspective="user") if t.clause_kind == "question"]
-    from debilgi.config import thought_either_enabled
+    from debilgi.config import thought_either_enabled, thought_scales_enabled
 
+    if thought_scales_enabled():
+        from debilgi.language.canonical_claims import _said_to_asker
+
+        # the records are kept as they are said back («твой брат»), so is the question
+        asked = [_said_to_asker(t, None) for t in asked]
     offered = (thought_either_enabled() and len(asked) == 2
                and all("alternative" in t.evidence for t in asked))
     if offered:

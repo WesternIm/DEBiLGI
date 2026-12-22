@@ -98,8 +98,11 @@ class _Line:
 
     def thing_at(self, i: int, case: str):
         """The word at ``i`` as a thing in ``case``: one the dictionary knows and first of all
-        takes for a thing («в» and «ровно» are none), or a name."""
+        takes for a thing («в» and «ровно» are none), or a name («выше Коли»)."""
         large = i < len(self.tokens) and self.tokens[i].index in self.large
+        if large and (name := self.reading(i, lambda r: "Name" in r.grammemes and (
+                r.part_of_speech == "noun" and r.features().get("case") == case))) is not None:
+            return name
         return self.reading(i, lambda r: r.part_of_speech in {"noun", "pronoun"}
                             and r.features().get("case") == case and (
                                 large or r.is_known and r.score >= 0.1)
@@ -221,10 +224,12 @@ def _parts(tokens) -> list[tuple[list, bool]]:
     return parts + [(clause, False) for clause in clauses]
 
 
-def read_ordered(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
-    """The comparisons and numbers of a line that holds nothing else, or ``()``."""
+def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
+    """The comparisons and numbers of a line (its words, or as the parser read it) that holds
+    nothing else, or ``()``."""
     from debilgi.language.structured_utterance import analyze_structured_utterance
 
+    text = line if isinstance(line, str) else line.text
     if not any(ch.isdigit() for ch in text) and not re.match(
             r"\W*(сколько|как(ой|ая|ое|ие|ов|ова|ово|овы))\b", text.casefold()) and (
             not _may_compare(text)):
@@ -233,7 +238,7 @@ def read_ordered(text: str, perspective: str = "user") -> tuple[ClauseThought, .
 
     if _guess_read(text):
         return ()  # «скорее всего» compares nothing
-    structure = analyze_structured_utterance(text)
+    structure = analyze_structured_utterance(text) if isinstance(line, str) else line
     large, at = set(), 0
     for t in structure.tokens:  # (a token keeps its word in small letters)
         found_at = text.casefold().find(t.surface.casefold(), at)
@@ -562,6 +567,23 @@ def against_one(question: ClauseThought) -> bool | None:
     return standard is not None and standard.head.lemma != _ALL
 
 
+def standing(facts) -> tuple:
+    """Without what a later word turned round: «Петя старше Васи», later «Вася старше Пети».
+    ``facts`` come in the order they were told."""
+    last: dict = {}
+    for i, fact in enumerate(facts):
+        held, scale = _places(fact), _scale(fact)
+        if scale is None or fact.clause_kind != "statement" or fact.negated or not {
+                "subject", "comparison"} <= set(held):
+            continue
+        scale, way = _same_way(scale)
+        pair = (_who(held["subject"]), _who(held["comparison"]))[::way]
+        last[(scale, pair)] = i
+    turned = {i for (scale, pair), i in last.items() if last.get((scale, pair[::-1]), -1) > i}
+    gone = {repr(facts[i]) for i in turned}
+    return tuple(f for f in facts if repr(f) not in gone)
+
+
 def follows(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
     """What the order of the told things says to a question that compares."""
     held, scale = _places(question), _scale(question)
@@ -658,7 +680,9 @@ def told_to(text: str, claims) -> tuple | None:
     asked = read_ordered(text)
     if not asked or any(t.clause_kind != "question" for t in asked):
         return None
-    if any(against_one(t) is False for t in asked):
-        return ()
+    people = {"я", "ты", "мы", "вы"}  # what is asked of the two in talk is not searched further
+    if any(against_one(t) is not None and not any(
+            d.argument.head.lemma in people for d in t.dependencies) for t in asked):
+        return ()  # what was told on one scale is weighed together
     return tuple(c for c in claims if any(
         _answered_by(t, c.thought) is not None for t in asked))

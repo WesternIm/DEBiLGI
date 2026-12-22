@@ -106,8 +106,8 @@ def addressee_does(text: str) -> bool:
 
 def _asks_on_its_own(text: str) -> bool:
     """(``DEBILGI_THOUGHT_SCALES``) «Какой рост у Оли?» right after the agent's «Рост Ани 170 см»:
-    read as a question, it names a thing and whose it is, so it asks of that, not of the words
-    just said («какой рост?» does)."""
+    read as a question, it names a thing and whose or which it is, so it asks of that, not of
+    the words just said («какой рост?» does)."""
     from debilgi.config import thought_scales_enabled
 
     if not thought_scales_enabled() or "?" not in text:
@@ -116,8 +116,10 @@ def _asks_on_its_own(text: str) -> bool:
 
     return any(
         t.clause_kind == "question" and sum(
-            w.part_of_speech == "noun" for d in t.dependencies
-            for w in (d.argument.head, *d.argument.postmodifiers)) >= 2
+            w.part_of_speech == "noun" or w.part_of_speech == "adjective" and w is not (
+                d.argument.head) and w.lemma not in {"какой", "каков", "такой"}
+            for d in t.dependencies for w in (
+                d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)) >= 2
         for t in read_thoughts(text))
 
 

@@ -171,3 +171,34 @@ def test_an_answer_the_thought_found_is_not_weighed_by_its_words():
     found = {"derivation": "infer_on_records", "premises": (object(),)}
     assert evaluate_task_progress(task, "Рост Ани 170 см.", found).score >= 0.45
     assert evaluate_task_progress(task, "Рост Ани 170 см.", found).score >= 0.45
+
+
+def test_the_later_word_about_two_things_holds():
+    told = "Петя старше Васи. Вася старше Пети."
+    assert answers(told, "Кто старше?") == ["Вася старше."]
+    assert answers(told, "Петя старше Васи?") == ["Петя не старше Васи."]
+
+
+def test_a_name_that_is_first_of_all_another_word_is_a_name():
+    assert answers("Дима выше Коли. Коля выше Вити.", "Витя выше Димы?") == ["Витя не выше Димы."]
+
+
+def test_whom_one_is_compared_with_is_said_too():
+    assert answers("Дима старше Коли.", "Кто такой Дима?") == ["Дима старше Коли."]
+
+
+def test_what_is_asked_of_the_two_in_talk_is_left_to_the_claims():
+    from types import SimpleNamespace
+
+    from debilgi.language.scales import read_ordered, told_to
+
+    # a claim is kept as it is said back: «старше тебя»
+    claims = [SimpleNamespace(thought=t) for t in read_ordered("Мой брат старше меня.", "user")]
+    assert told_to("Кто старше меня?", claims) == tuple(claims)
+
+
+def test_a_question_with_whose_it_is_is_no_complaint():
+    from debilgi.language.dialogue_acts import analyze_turn_form
+
+    assert analyze_turn_form("Какая моя кошка?", addressed=True, follows_bot=True,
+                             previous_bot_text="Дима старше Коли.").kind == "question"
