@@ -67,7 +67,6 @@ from debilgi.language.semantic_consultant import (
     CloudflareWorkersAIConsultant,
     SemanticConsultationService,
 )
-from debilgi.language.semantics import SemanticMemoryRepository
 from debilgi.language.sentence_understanding import UtteranceUnderstandingRepository
 from debilgi.language.short_acts import ShortSpeechActService
 from debilgi.language.usage_learning import LexicalUsageLearningService
@@ -148,7 +147,6 @@ class DebilgiBot(commands.Bot):
             context_turn_limit=settings.discourse_context_turns,
             content_character_limit=settings.language_context_chars,
         )
-        self.semantic_memory = SemanticMemoryRepository(database)
         self.proposition_memory = PropositionMemory(database)
         self.causal_reasoning = CausalReasoningRepository(database)
         self.lexicon = LexiconService(
@@ -391,7 +389,6 @@ class DebilgiBot(commands.Bot):
             ],
             post_handlers=[
                 self.long_term_memory.observe,
-                self.semantic_memory.observe,
                 self.causal_reasoning.observe,
                 self.open_language_questions.observe,
                 self.russian_reference.observe,
