@@ -385,6 +385,48 @@ def named_again(thought, names: dict[str, str]):
         postmodifiers=tuple(map(own, d.argument.postmodifiers)))) for d in thought.dependencies))
 
 
+WRITTEN_SMALL = ("written", "small")
+
+
+def things_not_names(thought, line: str):
+    """«открыла радий», «написал роман»: a word that is a thing as well as a name, written small
+    by one who uses capitals, is the thing. In a line with no capital at all it is what it is more
+    often, and who does something may still be someone."""
+    capitals = any(c.isupper() for c in line)
+
+    def told(word, role: str):
+        if word.part_of_speech != "noun" or word.participant_ref or word.entity_kind or (
+                WRITTEN_SMALL in word.features):
+            return word
+        said = word.surface.casefold()
+        written = re.findall(rf"(?<!\w){re.escape(said)}(?!\w)", line, re.IGNORECASE)
+        reads = [r for r in _readings(word) if r.part_of_speech == "noun" and r.is_known
+                 and not r.corrected_form]
+        things = [r for r in reads if not r.grammemes & _NAMES]
+        names = [r for r in reads if r.grammemes & _NAMES]
+        other = not names and any(r.is_known and r.lemma == word.lemma and r.grammemes & _NAMES
+                                  for r in _readings(replace(word, surface=word.lemma)))
+        if not written or not things or not (names or other) or any(
+                w[:1].isupper() for w in written):
+            return word
+        if not capitals and (role == "subject" or max(r.score for r in things) < max(
+                (r.score for r in names), default=0.0)):
+            return word
+        case = dict(word.features).get("case")
+        thing = next((r for r in things if r.lemma == word.lemma and r.case == case), None) or (
+            next((r for r in things if r.case == case), None))
+        if thing is None:
+            return word
+        own = {**dict(word.features), "number": thing.number, "gender": thing.gender,
+               "animacy": "animate" if "anim" in thing.grammemes else "inanimate"}
+        return replace(word, lemma=thing.lemma, features=(
+            *((k, v) for k, v in own.items() if v), WRITTEN_SMALL))
+
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        d.argument, head=told(d.argument.head, d.role), postmodifiers=tuple(
+            told(m, "") for m in d.argument.postmodifiers))) for d in thought.dependencies))
+
+
 def _many(text: str, analyze) -> bool:
     return any(("genitive", "plural") in _forms(t, "noun") for t in analyze(text).tokens)
 

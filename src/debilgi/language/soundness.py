@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+from debilgi.language.joined import TOLD_TOGETHER
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.time_spans import _CALENDAR
 
@@ -416,6 +417,8 @@ def _out_of_step(doer, doing) -> bool:
     """The doing is in a number, or in the past a gender, that no form of the doer has."""
     said = dict(doing.features)
     forms = [r for r in _readings(doer.head) if r.case == "nominative"]
+    if ("written", "small") in doer.head.features:  # a thing, not one named so
+        forms = [r for r in forms if not r.grammemes & {"Name", "Surn", "Patr"}]
     if doing.lemma == "быть" and not said.get("gender"):
         return False  # «есть» is said of one and of many
     if doer.head.part_of_speech != "noun" or not forms or doer.preposition or any(
@@ -582,10 +585,13 @@ def _by_spelling(thought, said, text: str, book):
              if w.lemma not in _TALKERS]
     if thought.predicate.lemma not in {"быть", "называться"}:  # «меня зовут …»
         words.append(thought.predicate)
+    told_of_each = [thought.predicate, *(
+        d.argument.head for d in thought.dependencies if d.role == "predicate_complement"
+        and any(e.startswith(TOLD_TOGETHER) for e in thought.evidence))]
     for word in words:
         if word.surface.isalpha() and word.lemma not in _ASKED and (
                 word.surface.casefold().replace("ё", "е") not in said) and not (
-                word is thought.predicate and _another_form(word, text)) and not (
+                any(word is w for w in told_of_each) and _another_form(word, text)) and not (
                 book is not None and _slipped(word, text, book)):
             yield "not_said"  # «либераха» is no «либерал»
 
@@ -864,6 +870,9 @@ def _by_order(thought, tokens):
                 yield "whose_it_is"  # «из камня и старого кирпича»: no stone of brick
         for m in d.argument.modifiers:
             k = at(m)
+            own = [i for i, w in enumerate(words) if w == d.argument.head.surface.casefold()]
+            if k is not None and own:  # said twice, a thing is the one its quality stands by
+                head = next((i for i in own if i > k), own[0])
             if None not in (head, k) and head < k and {",", "и"} & {*words[head:k]}:
                 yield "past_a_comma:describer"  # «цифра, стоящая справа»
             if m.part_of_speech == "adjective" and not _cases(m) and not any(
@@ -1378,7 +1387,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
                     thought.predicate.features).get("person"):
                 continue  # «я педагог, работаю в школе»: the form of the doing tells who
             if a is not None and a.head.surface.casefold() in said_here and (
-                    a.head.surface.casefold() not in spoken):
+                    a.head.surface.casefold() not in spoken) and not any(
+                        e.startswith(TOLD_TOGETHER) for e in thought.evidence):
                 yield f"past_a_comma:{role}"  # «не соблюдались нормы, непорядок»
     told = roles.get("predicate_complement")
     if told is not None and _named(told.head) and _named(subject.head) and any(
@@ -1475,7 +1485,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             tokens[min(at, other):max(at, other)], tokens[min(at, other) + 1:], strict=False)
             if t.surface in {",", "-", "–", "—"} and after.part_of_speech != "conjunction"]
         if len(between) % 2 and not (
-                thought.predicate_class == "copular" and "," not in between):
+                thought.predicate_class == "copular" and "," not in between) and not any(
+                e.startswith(TOLD_TOGETHER) for e in thought.evidence):
             yield "cut_off"
     thing = roles.get("direct_object")
     if thing is not None and at is not None and doing is not None and doing < at and _twin(

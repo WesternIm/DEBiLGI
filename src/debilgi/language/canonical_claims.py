@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
@@ -123,6 +124,8 @@ class ClaimQuery:
     predicate_parent: str | None = None
     intent_evidence_ids: tuple[str, ...] = ()
     requested_attribute: bool = False
+    # (thing, word) for each word that says which thing is asked about («красный» of «фосфор»)
+    qualities: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +161,44 @@ class Unknown:
     claims: tuple[CanonicalClaim, ...] = ()
     status: str = "Unknown"
     reports: tuple[CanonicalClaim, ...] = ()
+
+
+def asked_qualities(text: str) -> tuple[tuple[str, str], ...]:
+    """(``DEBILGI_THOUGHT_PARTS``) What a question says of the things it names: which one, whose."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.semantic_graph import read_thoughts
+
+    if not thought_parts_enabled():
+        return ()
+    asked = [t for t in read_thoughts(text, perspective="user") if t.clause_kind == "question"]
+    return tuple((d.argument.head.lemma, w.lemma) for t in asked if len(asked) == 1
+                 for d in t.dependencies if d.role in {
+                     "subject", "direct_object", "indirect_object"} and d.role != t.focus_role
+                 for w in (*(m for m in d.argument.modifiers if m.part_of_speech == "adjective"
+                             and m.lemma not in _POINTING),
+                           *(m for m in d.argument.postmodifiers if m.part_of_speech == "noun")))
+
+
+# these point at a thing or say whose it is, which turns with the speaker; none tells its kind
+_POINTING = frozenset({"этот", "тот", "такой", "какой", "который", "весь", "каждый", "любой",
+                       "мой", "твой", "наш", "ваш", "свой", "сам", "самый"})
+
+
+def holds_qualities(thought: ClauseThought, qualities) -> bool:
+    """Whether the things of a thought are the ones asked about, where the question says which."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    def words(argument) -> set[str]:
+        return {r.lemma for w in (*argument.modifiers, *argument.postmodifiers)
+                for part in re.findall(r"[^\W_]+(?:-[^\W_]+)*", f"{w.lemma} {w.surface}")
+                for r in DEFAULT_MORPHOLOGY.parse_word(part.casefold())}
+
+    for thing in {thing for thing, _ in qualities}:
+        named = [words(d.argument) for d in thought.dependencies if d.argument.head.lemma == thing]
+        asked = {word for of, word in qualities if of == thing}
+        if named and not any(asked <= told for told in named):
+            return False
+    return True
 
 
 def query_from_event(
@@ -311,6 +352,7 @@ def query_from_event(
         predicate_parent=parent,
         intent_evidence_ids=tuple(dict.fromkeys(i for h in aligned for i in h.evidence_ids))[:8],
         requested_attribute=attribute,
+        qualities=asked_qualities(text or structure.text),
     )
 
 
@@ -364,10 +406,14 @@ def answer_thought(claim: CanonicalClaim, query: ClaimQuery) -> ClauseThought:
 
     if thought_parts_enabled():
         thought = _said_to_asker(thought, f"discord:user:{query.speaker_id}")
+    from debilgi.language.joined import TOLD_AS, TOLD_TOGETHER
+
+    together = tuple(e for e in thought.evidence if e.startswith((TOLD_TOGETHER, TOLD_AS)))
     return replace(
         thought,
         confidence=claim.confidence,
-        evidence=tuple(dict.fromkeys((claim.claim_id, *claim.proof.source_event_ids))),
+        evidence=tuple(dict.fromkeys((
+            claim.claim_id, *claim.proof.source_event_ids, *together))),
     )
 
 

@@ -14,7 +14,7 @@ import hashlib
 import re
 from dataclasses import dataclass, replace
 
-from debilgi.language.joined import TOLD_TOGETHER, together
+from debilgi.language.joined import TOLD_AS, TOLD_TOGETHER, together
 from debilgi.language.left_out import in_degree
 from debilgi.language.time_spans import TIME
 
@@ -123,7 +123,7 @@ def read_in_parts(text: str, read, analyze, say_back, perspective: str) -> tuple
 
     return tuple(dict.fromkeys(
         thought for sentence in sentences if sentence.strip()
-        for thought in told(sentence) or _each_of_two(sentence, fully, analyze) or owed(
+        for thought in told(sentence) or _each_of_several(sentence, fully, analyze) or owed(
             sentence, fully, analyze) or in_degree(sentence, fully)))
 
 
@@ -164,10 +164,10 @@ def _span(tokens, at: int, step: int):
     return None if thing is None else (i + 1, at + 1, thing)
 
 
-def _each_of_two(text: str, read, analyze) -> tuple:
-    """«Мама и папа купили торт», «съел 3 яблока и 2 груши»: what is told of two things joined by
-    «and» is told of each. The line is read with one of them and with the other, and is believed
-    only when both hold the same place in the same thought."""
+def _each_of_several(text: str, read, analyze) -> tuple:
+    """«Мама и папа купили торт», «разводит кур, собак и свиней»: what is told of things joined by
+    «and» is told of each. The line is read with one of them at a time, and is believed only when
+    all hold the same place in the same thought."""
     from debilgi.language.semantic_graph import _token_starts
 
     structure = analyze(text)
@@ -179,30 +179,66 @@ def _each_of_two(text: str, read, analyze) -> tuple:
     left, right = _span(tokens, at - 1, -1), _span(tokens, at + 1, 1)
     if left is None or right is None:
         return ()
+    spans = [left, right]
+    while spans[0][0] > 1 and tokens[spans[0][0] - 1].surface == "," and (
+            before := _span(tokens, spans[0][0] - 2, -1)) is not None and _alike(
+                tokens[before[2]], tokens[right[2]]):
+        spans.insert(0, before)
 
     def end(i: int) -> int:
         return starts[i] + len(tokens[i].surface)
 
-    past = right[1]  # what stands after the second of them is its own: «остатка A—»
+    past = right[1]  # what stands after the last of them is its own: «остатка A—»
     while past < len(tokens) and re.fullmatch(r"[a-z\d]+|[+—–-]", tokens[past].surface) and (
             past > right[1] or tokens[past].surface.isalnum()):
         past += 1
-    lines = (text[:starts[at]] + text[end(past - 1):].lstrip(),
-             text[:starts[left[0]]] + text[starts[right[0]]:])
-    doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    opens, rest = text[:starts[spans[0][0]]], text[end(past - 1):]
+    stops = [*(s[0] - 1 for s in spans[1:]), past]  # the mark or the word after each
+    lines = [opens + text[starts[span[0]]:end(stop - 1)] + rest
+             for span, stop in zip(spans, stops, strict=True)]
+    doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes] or [
+        t for t in tokens if {"ADJS", "PRTS"} & set(t.grammemes)]  # «Петя и Оля правы»
     many = len(doing) == 1 and dict(doing[0].grammatical_features).get("number") == "plural"
-    if many and doing[0].lemma.endswith(("ся", "сь")):
-        return ()  # «Петя и Оля поженились» is told of the two together
-    # before the doing the two are those who do it; after it they may be, or what it is done to
-    ways = (True,) if many and doing[0].index > at else (False, True) if many else (False,)
+    # before the doing they are those who do it; after it they may be, or what it is done to
+    ways = (True,) if many and doing[0].index > at else (False, True) if many and (
+        # («нашли 100 ящиков и 5 плиток»: things found no one)
+        "tran" not in doing[0].grammemes or dict(tokens[right[2]].grammatical_features).get(
+            "animacy") == "animate") else (False,)
     return next(filter(None, (_told_of_each(
-        text, read, lines, (tokens[left[2]], tokens[right[2]]), doing[0] if one else None)
+        text, read, lines, [tokens[s[2]] for s in spans], doing[0] if one else None)
         for one in ways)), ())
 
 
+def _alike(one, other) -> bool:
+    """Two things may stand in one place: some form of each is of one case."""
+    from debilgi.language.line_core import _forms
+
+    return bool({c for c, _ in _forms(one, "noun")} & {c for c, _ in _forms(other, "noun")})
+
+
+def _may_follow(preposition: str, thing) -> bool:
+    from debilgi.language.line_core import _forms
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    asked = DEFAULT_MORPHOLOGY.expected_cases(preposition)
+    known = {case for case, _ in _forms(thing, "noun")}
+    return not asked or not known or bool(asked & known)
+
+
+def of_several(text: str, thoughts, read, analyze) -> tuple:
+    """The thoughts of a line with one of a list in them told of each on the list."""
+    joined = all(any(e.startswith(TOLD_TOGETHER) for e in t.evidence) for t in thoughts)
+    if not thoughts or len(thoughts) > 1 and not joined or not re.search(
+            r",[^,.;:!?]+\sи\s", text):
+        return ()
+    each = _each_of_several(text, read, analyze)
+    more = len(each) > max(2, len(thoughts)) or each and each[0].clause_kind == "question"
+    return each if more and thoughts[0].predicate.lemma == each[0].predicate.lemma else ()
+
+
 def _told_of_each(text: str, read, lines, things, doing) -> tuple:
-    """The thoughts of the line with one thing and with the other, ``doing`` put in the form it
-    has when one does it."""
+    """The thoughts of the line with one thing at a time, ``doing`` put in the form it has when
+    one does it."""
     found = []
     for line, thing in zip(lines, things, strict=True):
         if doing is not None:
@@ -213,21 +249,33 @@ def _told_of_each(text: str, read, lines, things, doing) -> tuple:
         found.append((thoughts[0], [
             d.role for d in thoughts[0].dependencies
             if d.argument.head.surface.casefold() == thing.surface.casefold()]))
-    (one, here), (other, there) = found
+    (one, here), *others = found
 
     def rest(thought, role):
         return thought.predicate.lemma, thought.negated, {
             (d.role, d.argument.head.lemma) for d in thought.dependencies if d.role != role}
 
-    if len(here) != 1 or here != there or rest(one, here[0]) != rest(other, there[0]) or (
+    if len(here) != 1 or any(there != here or rest(other, there[0]) != rest(one, here[0])
+                             for other, there in others) or (
             doing is not None and here != ["subject"]):
         return ()
+    each = tuple(t for t, _ in found)
+    if any(d.argument.preposition and not _may_follow(d.argument.preposition, thing)
+           for t, thing in zip(each, things, strict=True) for d in t.dependencies
+           if d.role == here[0]):
+        return ()  # «поездка на дачу и новая лодка»: no one goes «на новая лодка»
+    if doing is not None and doing.lemma.endswith(("ся", "сь")) and not any(
+            dict(d.argument.head.features).get("case") == "instrumental"
+            and not d.argument.preposition for d in one.dependencies):
+        return ()  # «Петя и Оля поженились» is told of the two together, «являются газами» of each
     if one.clause_kind == "question":
-        asked = together((one, other), here[0]) if other.clause_kind == "question" and (
-            one.focus_role == other.focus_role != here[0]) else None
+        asked = together(each, here[0]) if all(
+            t.clause_kind == "question" and t.focus_role == one.focus_role != here[0]
+            for t in each) else None
         return () if asked is None else (asked,)
     mark = TOLD_TOGETHER + hashlib.sha1(text.casefold().encode()).hexdigest()[:10]
-    return tuple(replace(t, evidence=(*t.evidence, mark)) for t in (one, other))
+    return tuple(replace(t, evidence=(*t.evidence, mark, f"{TOLD_AS}{i}"))
+                 for i, t in enumerate(each))
 
 
 def _said_of_one(line: str, doing, who) -> str:
@@ -238,7 +286,8 @@ def _said_of_one(line: str, doing, who) -> str:
     if own.get("number") == "plural":
         return line
     asked = {"number": "singular"}
-    if features.get("tense") == "past" and own.get("gender"):
+    if own.get("gender") and (features.get("tense") == "past" or (
+            {"ADJS", "PRTS"} & set(doing.grammemes))):  # «Оля права»
         asked["gender"] = own["gender"]
     told = {"tense": "past"} if features.get("tense") == "past" else {}
     one = told and DEFAULT_MORPHOLOGY.inflect(doing.lemma, **told, **asked) or (

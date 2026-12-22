@@ -1169,6 +1169,10 @@ def _render_argument(
         proper_name = proper_name or named(inflection_base) or any(
             m.part_of_speech == "as_said" and m.surface[:1].isupper()
             for m in argument.modifiers)  # «Генри Кавендиш»
+    if ("written", "small") in argument.head.features:  # «открыла радий»: a thing, no Радий
+        proper_name = False
+        if case == "accusative" and head_features.get("animacy"):
+            requested["animacy"] = head_features["animacy"]
     if proper_name:
         inflection_base = inflection_base[:1].upper() + inflection_base[1:]
     if argument.head.part_of_speech == "participle":
@@ -1209,6 +1213,12 @@ def _render_argument(
             or head_features.get("indeclinable") == "true")
         else DEFAULT_MORPHOLOGY.inflect(inflection_base, **requested) or argument.head.surface
     )
+    if case == "prepositional" and head_features.get("case") == case and (
+            argument.preposition in {"в", "на"}) and any(
+            r.case == case and r.lemma == argument.head.lemma and r.number == head_features.get(
+                "number") for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)) and not (
+                    proper_name):
+        head = argument.head.surface  # «в лесу» beside «о лесе»: the form it was heard in
     modifier_features = dict(requested)
     for name in ("number", "gender"):
         if head_features.get(name):
@@ -1230,10 +1240,10 @@ def _render_argument(
     )
     postmodifiers = tuple(item.surface for item in argument.postmodifiers)
     if thought_inference_enabled():  # «брат Оли»: a possessor's name keeps its capital
-        from debilgi.language.semantic_graph import named
+        from debilgi.language.semantic_graph import called
 
         postmodifiers = tuple(
-            surface[:1].upper() + surface[1:] if named(item.lemma) else surface
+            surface[:1].upper() + surface[1:] if called(item) else surface
             for item, surface in zip(argument.postmodifiers, postmodifiers, strict=True))
     phrase = " ".join((*modifiers, head, *postmodifiers)).strip().replace(" ,", ",")
     if postmodifiers and postmodifiers[-1].startswith(",") or any(

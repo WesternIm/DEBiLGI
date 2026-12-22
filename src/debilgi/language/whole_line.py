@@ -63,6 +63,13 @@ def read_together(tokens: Sequence[str], alternatives, chosen,
                for o in alternatives[k]):
             chosen[i] = next((o for o in alternatives[i] if o.tense == "past"
                               and o.number == "plural"), r)
+    for i in range(1, len(chosen)):
+        r, before = chosen[i], chosen[i - 1]
+        if r is not None and "impr" in r.grammemes and _finite(before) and (
+                "impr" not in before.grammemes and "tran" in before.grammemes):
+            # «окисляет ртуть»: right after a doing that takes a thing no one is told to do
+            chosen[i] = next((o for o in alternatives[i] if o.part_of_speech == "noun"
+                              and o.case == "accusative"), r)
     doings = sum(_finite(r) or _undergone(r) for r in chosen)
     for start, end in _clauses(tokens, chosen):
         doing = [i for i in range(start, end) if _finite(chosen[i])]
@@ -409,6 +416,17 @@ def _dress(alternatives, chosen, start, end):
             chosen[i] = r = next((a for a in alternatives[i] if a.part_of_speech == "adjective"
                                   and a.case == thing.case and a.number == thing.number
                                   and (thing.number == "plural" or a.gender == thing.gender)), r)
+        if r is not None and thing is not None and r.part_of_speech == "pronoun" and (
+                thing.part_of_speech == "adjective") and r.lemma not in {"это", "этот"}:
+            # «любая новая книга»: with a thing after it, it says which one and stands for none
+            of = next((k for k in range(i + 1, end) if chosen[k] is None or chosen[
+                k].part_of_speech != "adjective"), None)
+            if of is not None and chosen[of] is not None and (
+                    chosen[of].part_of_speech == "noun" and chosen[of].case == thing.case):
+                chosen[i] = r = next((a for a in alternatives[i] if (
+                    a.part_of_speech, a.case, a.number) == ("adjective", thing.case, thing.number)
+                    and (thing.number == "plural" or a.gender == thing.gender)
+                    and a.lemma != "этот"), r)
         if (r is None or thing is None or r.part_of_speech not in {"adjective", "participle"}
                 or thing.part_of_speech not in {"noun", "adjective", "participle"}
                 or not r.case or r.case == thing.case):

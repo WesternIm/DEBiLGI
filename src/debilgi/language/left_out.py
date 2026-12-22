@@ -2,7 +2,8 @@
 
 A comma between two clauses is often not written («Света сказала что Игорь уволился»), and the
 second of two like clauses says only what is new in it («Дима не купил телефон, а Рома купил»,
-«…, а Рома нет»). Both are put back from the line itself before a thought of it is kept.
+«…, а Рома нет», «Белый хлеб свежий, а чёрный чёрствый»). All are put
+back from the line itself before a thought of it is kept.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ def with_commas(text: str) -> str:
     from debilgi.language.structured_utterance import _SUBORDINATE_MARKERS
 
     text = re.sub(r"(?i)^\s*то есть,?\s+(?=\S)", "", text)  # it only leads the line in
+    if not re.search(r"\sи\s", text):
+        text = re.sub(r"(?i),?\s+а также\s+(?=\w)", " и ", text)  # «хлеб, а также сыр»
+    text = re.sub(r"(?i)(?<![\s,]а)(?<![\s,]и)(?<![\s,]но)(?<=\w)\s+также\s+(?=\w)", " ", text)
     words = list(re.finditer(r"[^\W_]+(?:-[^\W_]+)*", text))
     low = [w.group().casefold() for w in words]
     if len(words) < 4 or not set(low[1:]) & set(_SUBORDINATE_MARKERS):
@@ -61,6 +65,81 @@ def with_commas(text: str) -> str:
             put.append(words[i - 1].end())
     for at in reversed(put):
         text = f"{text[:at]},{text[at:]}"
+    return text
+
+
+def with_things(text: str) -> str:
+    """«Старый кот спит, а молодой играет»: a quality that stands alone where a thing would is
+    that of the thing the clause before gave another quality, and the thing is put back by it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    words = list(re.finditer(r"[^\W_]+(?:-[^\W_]+)*", text))
+    if len(words) < 4 or not re.search(r"[,;]|\w\s+(?:а|но|и)\s", text) or "?" in text:
+        return text
+    reads = [DEFAULT_MORPHOLOGY.parse_word(w.group().casefold()) for w in words]
+
+    def described(i: int) -> list:
+        return [r for r in reads[i] if "ADJF" in r.grammemes and "Apro" not in r.grammemes]
+
+    def quality(i: int) -> list:
+        return described(i) if i < len(words) and reads[i] and (
+            reads[i][0].part_of_speech == "adjective") else []
+
+    def does(i: int, *parts: str) -> bool:
+        return bool(reads[i]) and any(
+            p in reads[i][0].grammemes for p in ("VERB", "ADJS", "PRTS", *parts))
+
+    def between(i: int) -> str:
+        return text[words[i - 1].end():words[i].start()]
+
+    # where each clause begins: after a mark, or with «а», «но»
+    begins = [0, *(i for i in range(1, len(words)) if re.search(r"[,.;:!?—–]", between(i)) or
+                   words[i].group().casefold() in {"а", "но", "зато"})]
+    put = []
+    for i in range(len(words) - 4):
+        # «чёрный и красный фосфор нетоксичны»: one thing with two qualities is two things
+        pair = quality(i), quality(i + 2)
+        if all(pair) and words[i + 1].group().casefold() == "и" and not i and any(
+                n.part_of_speech == "noun" and n.number == "singular" and all(any(
+                    a.case == n.case == "nominative" and a.gender == n.gender
+                    and a.number == n.number for a in p) for p in pair)
+                for n in reads[i + 3][:3]) and any(
+                    does(k) and reads[k][0].number == "plural" for k in range(i + 4, len(words))):
+            put.append((words[i].end(), words[i].end(), " " + words[i + 3].group()))
+    for start in begins[1:]:
+        end = next((b for b in begins if b > start), len(words))
+        first = start + (words[start].group().casefold() in {"а", "но", "зато", "и"})
+        alone = [i for i in range(first, end) if quality(i) and not any(
+            r.part_of_speech == "noun" for k in range(i + 1, end) if k == i + 1 or quality(i + 1)
+            for r in reads[k][:1])]
+        opens = [i for i in alone if i == first or i == first + 2 and first in alone
+                 and words[i - 1].group().casefold() == "и"]
+        rest = range(opens[-1] + 1, end) if opens else ()
+        if opens and any(does(k, "ADJF", "COMP") for k in rest):
+            found, case = opens, "nominative"
+        else:  # «…, а Петя любит чёрный»
+            found, case = [i for i in alone if i > first and i + 1 == end and any(
+                "tran" in r.grammemes and "VERB" in r.grammemes for r in reads[i - 1][:1])
+                ], "accusative"
+        before = max((b for b in begins if b < start), default=0)
+        things = [(k, n, a) for k in range(before + 1, start) for n in reads[k][:4]
+                  for a in described(k - 1) if n.part_of_speech == "noun"
+                  and n.case == a.case == case and n.number == a.number and (
+                      n.number == "plural" or n.gender == a.gender)]
+        if len({k for k, *_ in things}) != 1 or not any(does(k, "ADJF") for k in range(
+                before, start) if k != things[0][0] - 1):
+            continue
+        k, thing, had = things[0]
+        for i in found:
+            if any(r.case == case and r.number == thing.number and r.lemma != had.lemma and (
+                    r.number == "plural" or r.gender == thing.gender) for r in quality(i)):
+                put.append((words[i].end(), words[i].end(), " " + words[k].group()))
+                if len(opens) > 1 and i == first and between(i).strip() == ",":
+                    # «…, чёрный и красный нетоксичны»: what is told of two is a line of its own
+                    put += [(words[i - 1].end(), words[i].start() + 1, ". " + words[
+                        i].group()[:1].upper())]
+    for at, past, said in sorted(put, reverse=True):
+        text = text[:at] + said + text[past:]
     return text
 
 

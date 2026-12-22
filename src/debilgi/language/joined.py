@@ -22,7 +22,8 @@ from debilgi.language.productive_nlg import (
 
 BESIDE = "beside:"
 TOLD_TOGETHER = "told_together:"
-_MOST = 4
+TOLD_AS = "told_as:"  # which of them it was, so that they are said in the order they were told in
+_MOST = 8
 _THEY = ConceptLexeme("они", "они", "pronoun", (
     ("case", "nominative"), ("number", "plural"), ("person", "third")))
 
@@ -132,6 +133,10 @@ def all_told(question: ClauseThought, moves, facts):
                  and _answered_by(question, f) is not None]
         answers += [replace(_filled(question, f), confidence=answers[0].confidence, evidence=(
             f"answer_on:{proposition_key(f)!r}",)) for f in mates]
+    if len(marks) == 1:
+        order = {f"answer_on:{proposition_key(f)!r}": int(e[len(TOLD_AS):]) for f in facts
+                 if marks & set(f.evidence) for e in f.evidence if e.startswith(TOLD_AS)}
+        answers.sort(key=lambda t: min((order[e] for e in t.evidence if e in order), default=0))
     if len(answers) < 2 or kinds[0] == "conflict" and not (
             len(marks) == 1 and all(marks & set(f.evidence) for f in used)):
         return moves

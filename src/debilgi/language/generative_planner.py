@@ -229,7 +229,7 @@ def read_whole_question(context) -> ClauseThought | None:
     turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
     agent itself or of what a thing is («Как дела?»): those have their own ways."""
     from debilgi.config import thought_answer_enabled, thought_parts_enabled
-    from debilgi.language.semantic_graph import named, read_thoughts
+    from debilgi.language.semantic_graph import called, read_thoughts
 
     text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
     if not thought_answer_enabled() or not text:
@@ -239,7 +239,7 @@ def read_whole_question(context) -> ClauseThought | None:
         return None
     subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
     if subject is None or subject.lemma == "я" or not (
-            subject.part_of_speech == "pronoun" or named(subject.lemma)
+            subject.part_of_speech == "pronoun" or called(subject)
             # («как происходит передача тепла?»: a thing that does something is asked of whole)
             or thought_parts_enabled() and asked[0].predicate_class == "lexical"
             and asked[0].focus_role != "subject"):

@@ -707,6 +707,13 @@ def read_thoughts(
                 with_names(line.text, names), perspective=perspective, heard=heard,
                 before=before))
         text = _with_commas(text)
+        from debilgi.language.left_out import with_things
+
+        said = text.text if isinstance(text, StructuredUtterance) else text
+        if (put := with_things(said)) != said and (found := read_thoughts(
+                put if isinstance(text, str) else analyze_structured_utterance(put),
+                perspective=perspective, heard=heard, before=before)):
+            return found  # «…, а красный нетоксичен»: with the thing put back
     thoughts = _read_thoughts(text, perspective=perspective, heard=heard, before=before)
     from debilgi.config import (
         thought_conditions_enabled,
@@ -753,32 +760,54 @@ def read_thoughts(
                                  _said_to_speaker, perspective)
     if thoughts and thought_parts_enabled():
         from debilgi.language.left_out import said_through
+        from debilgi.language.line_core import things_not_names
         from debilgi.language.soundness import sound
-        from debilgi.language.unread_parts import nothing_lost, owed
+        from debilgi.language.unread_parts import nothing_lost, of_several, owed
 
         line = text.text if isinstance(text, StructuredUtterance) else text
-        thoughts = tuple(t for t in thoughts if not _named_before(t, line))
+        thoughts = tuple(things_not_names(t, line) for t in thoughts
+                         if not _named_before(t, line))
         # what an answer or «а ты?» says is on the record of the turn before, not in its words
         recalled = tuple(t for t in thoughts if any(e.startswith("ellipsis") for e in t.evidence))
         view = turned_thought if perspective == "user" else None
-        kept = sound([t for t in thoughts if t not in recalled], line, view) or sound(
-            () if recalled else owed(line, conditioned, analyze_structured_utterance), line, view)
+        aloud = conditioned, analyze_structured_utterance
+
+        def weighed(found) -> tuple:
+            return sound(tuple(things_not_names(t, line) for t in found), line, view)
+
+        kept = weighed(t for t in thoughts if t not in recalled) or weighed(
+            () if recalled else owed(line, *aloud))
         if not kept and not recalled and isinstance(text, str):
             # what was read speaks against the line: its heart alone may still be told
-            from debilgi.language.unread_parts import _each_of_two, read_heart
+            from debilgi.language.unread_parts import _each_of_several, read_heart
 
-            kept = sound(_each_of_two(
-                line, conditioned, analyze_structured_utterance), line, view) or sound(read_heart(
-                    line, conditioned, analyze_structured_utterance, _said_to_speaker,
-                    perspective), line, view)
+            kept = weighed(_each_of_several(line, *aloud)) or weighed(
+                read_heart(line, *aloud, _said_to_speaker, perspective))
+        if kept and not recalled and (every := weighed(of_several(line, kept, *aloud))):
+            kept = every  # «разводит кур, собак и свиней»: of each on the list
         if not recalled:
             kept = said_through(line, kept, conditioned)
         kept = tuple(t for t in thoughts if t in recalled or t in kept) + tuple(
             t for t in kept if t not in thoughts)
-        thoughts = nothing_lost(kept, line, _said_to_speaker, perspective)
+        if len(sentences) > 1 and not recalled:
+            # a sentence that gave nothing beside the others is read as it would be alone
+            held = [{w for x in (t.predicate, *(d.argument.head for d in t.dependencies))
+                     if x.part_of_speech in {"verb", "noun", "adjective", "participle"}
+                     and x.surface.casefold() != "быть" for w in _words_of(x.surface)}
+                    for t in kept]
+            kept += tuple(t for s in sentences if not any(
+                h <= _words_of(s) for h in held) for t in weighed(
+                read_thoughts(s, perspective=perspective))
+                if proposition_key(t) not in map(proposition_key, kept))
+        thoughts = tuple(things_not_names(t, line) for t in nothing_lost(
+            kept, line, _said_to_speaker, perspective))
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts
+
+
+def _words_of(text: str) -> frozenset[str]:
+    return frozenset(w.casefold() for w in re.findall(r"[\w-]+", text))
 
 
 CONDITION_ROLE = "condition"
@@ -1773,7 +1802,7 @@ def _one_named(argument: ConceptArgument) -> bool:
     Оли»). «Петя — врач» says what Петя is, not who «врач» is: it is no identity."""
     head = argument.head
     return head.part_of_speech in {"noun", "proper_noun"} and (
-        bool(argument.postmodifiers) or bool(head.entity_kind) or named(head.lemma)
+        bool(argument.postmodifiers) or bool(head.entity_kind) or called(head)
         or _owned_by_speaker(argument))
 
 
@@ -1845,6 +1874,11 @@ def named(lemma: str) -> bool:
     """The word, as its own lemma, is a name of a person or a place («Света», not «свет»)."""
     return any(r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(
         r.grammemes) for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
+
+
+def called(word: ConceptLexeme) -> bool:
+    """The word is a name here: it can be one, and it was not written as a thing («радий»)."""
+    return ("written", "small") not in word.features and named(word.lemma)
 
 
 _COMPARED = ("degree", "comparative")
@@ -2040,7 +2074,7 @@ def _had_one(thought: ClauseThought) -> ClauseThought:
         return thought
     what, who, owner = roles["subject"], roles["direct_object"], roles["topic"]
     if (owner.preposition != "у" or what.postmodifiers or who.postmodifiers or what.modifiers
-            or not named(who.head.lemma) or named(what.head.lemma)
+            or not called(who.head) or called(what.head)
             or not _one_named(replace(owner, preposition=None))):
         return thought
     return replace(
@@ -2154,7 +2188,7 @@ def _name(lexeme: ConceptLexeme) -> bool:
         # is asked in thinking
         return lexeme.part_of_speech in _NOUNS
     return (lexeme.entity_kind != _VARIABLE and lexeme.part_of_speech in _NOUNS
-            and named(lexeme.lemma))
+            and called(lexeme))
 
 
 def _names_of(thought: ClauseThought) -> list[ConceptLexeme]:

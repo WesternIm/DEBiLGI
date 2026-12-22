@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -23,6 +24,7 @@ from debilgi.language.canonical_claims import (
     argument_ref,
     bound_participants,
     fact_thought,
+    holds_qualities,
     query_from_event,
     self_query,
     semantic_time,
@@ -35,6 +37,7 @@ from debilgi.language.dialogue_obligations import (
     thought_from_data,
 )
 from debilgi.language.generative_planner import proposition_sentences, statement_thought
+from debilgi.language.joined import TOLD_TOGETHER
 from debilgi.language.morphology import person_cell
 from debilgi.language.productive_nlg import ConceptLexeme, identity_graph, realize_thought
 from debilgi.language.semantic_graph import (
@@ -185,9 +188,9 @@ def _takes_back(event: Event) -> bool:
 
 def _of_named(thought) -> bool:
     """A thought whose subject is a person named by name («Петя»)."""
-    from debilgi.language.semantic_graph import named
+    from debilgi.language.semantic_graph import called
 
-    return any(d.role == "subject" and named(d.argument.head.lemma) for d in thought.dependencies)
+    return any(d.role == "subject" and called(d.argument.head) for d in thought.dependencies)
 
 
 def _named_inside(text: str) -> bool:
@@ -1344,20 +1347,25 @@ class PropositionMemory:
                         if t.clause_kind == "statement" and not conditional(t)]
 
             line = _written(event) or structure.text
-            by_capitals = _named_inside(line) or unknown_names(line, structure)
-            if (by_capitals or proposition_key(thought) not in map(
-                    proposition_key, told(structure))) and (
-                    proposition_key(thought) not in map(proposition_key, read := told(line))):
-                thought = None if read else next(iter(sound((thought,), line, turned_thought)),
-                                                 None)
-                thoughts.extend(read)
+            # (the reading of the turn can leave out what it took for a call: «…, лисы и медведи»)
+            as_written = _named_inside(line) or unknown_names(line, structure) or len(
+                re.findall(r"\w+", structure.text)) < len(re.findall(r"\w+", line))
+            key, read = proposition_key(thought), [] if as_written else told(structure)
+            if key not in map(proposition_key, read):
+                read = told(line)
+                if key not in map(proposition_key, read):
+                    thought = None if read else next(iter(sound(
+                        (thought,), line, turned_thought)), None)
+            # («разводит кур, собак и свиней»: all that is told, not only the first of it)
+            thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
         if whole is None and _fragments_on():
             # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
             # whole line is not one fact, the thought reader reads it clause by clause; what is
-            # said of the speaker or of someone named is kept, a clause about anything else
-            # («народу было тьма») waits for a line of its own
+            # said of the speaker or of someone named is kept, and what is told of each on a list;
+            # a clause about anything else («народу было тьма») waits for a line of its own
             read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
                     if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or any(
+                        e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
                         d.role == "subject" and unnamed_doer(d.argument) for d in t.dependencies))
                     and "guess" not in t.evidence]  # (a guess is not known to be so)
             if read:
@@ -1394,6 +1402,10 @@ class PropositionMemory:
 
         canon = await LexiconService.for_meaning(self._database).canonical_lemmas(event.guild_id)
         unique = {}
+        if thought_parts_enabled():
+            from debilgi.language.line_core import things_not_names
+
+            thoughts = [things_not_names(t, _written(event) or structure.text) for t in thoughts]
         for thought in thoughts:
             # Legacy thoughts already use the reader's grammatical perspective.
             # Bind only explicit participant pronouns; never map an unknown 'ты'
@@ -1555,6 +1567,11 @@ class PropositionMemory:
                         int(bool(structure.corrections)),
                     ),
                 )
+                if existing and end and thought_parts_enabled():
+                    # told again, it holds from now on as long as if it were told for the first time
+                    await connection.execute(
+                        "UPDATE meaning_claims SET valid_to = ? WHERE claim_id = ? "
+                        "AND valid_to IS NOT NULL AND valid_to < ?", (end, claim_id, end))
                 await connection.executemany(
                     "INSERT OR IGNORE INTO meaning_arguments VALUES (?, ?, ?, ?, ?)",
                     (
@@ -2467,6 +2484,8 @@ class PropositionMemory:
             }
             if DEBILGI_GENOME.protection_weight(features):
                 continue
+            if not holds_qualities(thought, query.qualities):
+                continue  # «Красный фосфор ядовит?» is not answered by the white one
             key = meaning_key(thought, canon)
             world = world_thought(thought)
             if not world and row["speaker_id"] != query.speaker_id and not self_query(query):
