@@ -214,6 +214,10 @@ def _written_for(word, listed, vectors, at, words, met, sorts) -> str | None:
 # --- the chain --------------------------------------------------------------------------------
 
 
+# how much likelier (in e's) a line must be with the word than with what it is short for
+_CALLS_FOR = 2.0
+
+
 @dataclass
 class Chain:
     kinds: list[str]
@@ -225,6 +229,12 @@ class Chain:
 
     def __post_init__(self) -> None:
         self.index = {k: i for i, k in enumerate(self.kinds)}
+        share = np.full(len(self.kinds), 1 / len(self.kinds))
+        for _ in range(50):
+            share = share @ self.follows
+            share[self.index[_START]] += share[self.index[_END]]  # a line follows a line
+            share /= share.sum()
+        self.share = share                   # how often a kind comes at all
 
 
 def _named_kinds(word: str, readings, lexical) -> dict[str, float]:
@@ -352,20 +362,98 @@ class HeardForms:
     odd: frozenset[str] = frozenset()        # words no dictionary has that people do use
     common: frozenset[str] = frozenset()     # words of the dictionary that people do use
     alone: frozenset[str] = frozenset()      # doings people say often, never with another one
+    asides: frozenset[str] = frozenset()     # words said on their own, that belong to no clause
     chain: Chain | None = None
     lines: int = 0
     built_at: str = ""
 
     def put_right(self, text: str) -> str:
-        """The line with the forms written for another word written in full."""
+        """The line with the forms written for another word written in full. A form that is a word
+        of its own too («ток», «класс») is left where the line calls for that word: «дерево не
+        проводит ток»."""
         def full(match):
             word = match.group()
             other = self.written_for.get(form_key(word))
-            if other is None or word.isupper() and len(word) > 1:
+            if other is None or word.isupper() and len(word) > 1 or self._is_itself(
+                    text, len(_WORD.findall(text[:match.start()])), form_key(word), other):
                 return word
             return other.capitalize() if word[:1].isupper() else other
 
         return _WORD.sub(full, text)
+
+    def _is_itself(self, text: str, nth: int, word: str, other: str) -> bool:
+        """The words around call for the word as the dictionary has it, clearly more than for
+        ``other``, that people mostly mean by it."""
+        from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+        chain = self.chain
+        if chain is None or not any(
+                r.is_known and r.lemma != other for r in DEFAULT_MORPHOLOGY.parse_word(word)):
+            return False
+        tokens = line_tokens(text)
+        met = [i for i, t in enumerate(tokens) if t == word]
+        before = sum(form_key(w) == word for w in _WORD.findall(text)[:nth])
+        if before >= len(met):
+            return False
+
+        def fit(form: str) -> float:
+            kinds = [k for k in word_kinds(form, chain.lexical) if k in chain.index]
+            if not kinds:
+                return -np.inf
+            even = 1 / sum(chain.share[chain.index[k]] for k in kinds)
+            worn = [self._worn(t) for t in tokens]
+            worn[met[before]] = dict.fromkeys(kinds, even)
+            at, here, said = np.array([chain.index[_START]]), np.ones(1), 0.0
+            for one in (*worn, {_END: 1.0}):
+                to = np.array([chain.index[k] for k in one])
+                here = (here @ chain.follows[np.ix_(at, to)]) * np.array(list(one.values()))
+                said += float(np.log(max(here.sum(), 1e-300)))
+                at, here = to, here / (here.sum() or 1.0)
+            return said
+
+        return fit(word) - fit(other) > _CALLS_FOR
+
+    def _worn(self, word: str) -> dict[str, float]:
+        """How likely each kind is to bring this word."""
+        chain = self.chain
+        worn = chain.worn.get(word)
+        if worn is None:
+            kinds = [k for k in word_kinds(word, chain.lexical, self.seen.get(word))
+                     if k in chain.index] or ["N.nom.m", "N.acc.m"]
+            worn = {k: chain.open_kinds.get(k, 1e-7) for k in kinds if k in chain.index}
+        return worn
+
+    def without_asides(self, text: str) -> str:
+        """The line without the words at its edges that people say on their own («Петя умный,
+        ага»), and without a small word after a name that also looks like whose it is («Петя типа
+        умный»)."""
+        from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+        words = list(_WORD.finditer(text))
+        first, last = 0, len(words)
+        while last - first > 2 and form_key(words[last - 1].group()) in self.asides:
+            last -= 1
+        while last - first > 2 and form_key(words[first].group()) in self.asides:
+            first += 1
+        cut = []
+        if first:
+            cut.append((0, words[first].start()))
+        if last < len(words):
+            cut.append((words[last - 1].end(), words[-1].end()))
+        for before, word in zip(words[first:last], words[first + 1:last - 1], strict=False):
+            readings = [r for r in DEFAULT_MORPHOLOGY.parse_word(word.group().casefold())
+                        if not r.grammemes & {"Abbr", "Init"} and len(word.group()) > 1]
+            if text[before.end():word.start()].strip(" ,") == "" and any(
+                    r.part_of_speech == "particle" for r in readings) and any(
+                    r.part_of_speech == "noun" and r.case == "genitive" for r in readings) and any(
+                    "Name" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(
+                        before.group().casefold())[:1]):
+                after = re.compile(r"\s*,?").match(text, word.end()).end()
+                cut.append((before.end(), after))
+        for start, end in sorted(cut, reverse=True):
+            text = f"{text[:start]} {text[end:].lstrip()}" if start and end < len(text) and (
+                text[end:].lstrip()[:1].isalnum()) else text[:start] + text[end:]
+        return text.strip()
 
     def weigh(self, line: str) -> tuple[list[str], list[dict[str, float]]]:
         """The tokens of a line and how likely each kind is for each of them there."""
@@ -375,11 +463,7 @@ class HeardForms:
             return tokens, []
         places, emits = [np.array([chain.index[_START]])], [np.ones(1)]
         for word in tokens:
-            worn = chain.worn.get(word)
-            if worn is None:
-                kinds = [k for k in word_kinds(word, chain.lexical, self.seen.get(word))
-                         if k in chain.index] or ["N.nom.m", "N.acc.m"]
-                worn = {k: chain.open_kinds.get(k, 1e-7) for k in kinds if k in chain.index}
+            worn = self._worn(word)
             places.append(np.array([chain.index[k] for k in worn]))
             emits.append(np.array(list(worn.values())))
         places.append(np.array([chain.index[_END]]))
@@ -410,7 +494,8 @@ class HeardForms:
                      "open": {k: float(f"{v:.3g}") for k, v in sorted(c.open_kinds.items())}}
         data = {"written_for": dict(sorted(self.written_for.items())), "small": sorted(self.small),
                 "seen": dict(sorted(self.seen.items())), "odd": sorted(self.odd),
-                "common": sorted(self.common), "alone": sorted(self.alone), "chain": chain,
+                "common": sorted(self.common), "alone": sorted(self.alone),
+                "asides": sorted(self.asides), "chain": chain,
                 "lines": self.lines, "built_at": self.built_at}
         temporary = path.with_name(path.name + ".tmp")
         with gzip.open(temporary, "wt", encoding="utf-8") as out:
@@ -432,7 +517,8 @@ class HeardForms:
                           told["open"])
         return cls(data["written_for"], frozenset(data["small"]), data["seen"],
                    frozenset(data["odd"]), frozenset(data["common"]),
-                   frozenset(data.get("alone", ())), chain, data["lines"], data["built_at"])
+                   frozenset(data.get("alone", ())), frozenset(data.get("asides", ())),
+                   chain, data["lines"], data["built_at"])
 
 
 _OFTEN, _HARDLY = 40, 0.006
@@ -465,6 +551,28 @@ def said_alone(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
     return frozenset(w for w, n in met.items() if n >= _OFTEN and led[w] < _HARDLY * n)
 
 
+_SET_OFF = 0.5
+
+
+def said_aside(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
+    """The small words people set off on both sides more often than not («ага», «блин»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    met, off = Counter(), Counter()
+    for line in lines:
+        for i, word in enumerate(line):
+            met[word] += 1
+            off[word] += (not i or not line[i - 1][0].isalpha()) and (
+                i + 1 == len(line) or not line[i + 1][0].isalpha())
+    found = set()
+    for word in known:
+        parts = {r.part_of_speech for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.is_known}
+        if met[word] >= _OFTEN and off[word] >= _SET_OFF * met[word] and parts <= {
+                "interjection", "particle", "noun"} and parts & {"interjection", "particle"}:
+            found.add(word)
+    return frozenset(found)
+
+
 def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
           told=None) -> HeardForms:
     """Learn a book from lines of talk. Deterministic."""
@@ -495,7 +603,8 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
     return HeardForms(written, frozenset(small), seen,
                       frozenset(w for w in words if not sorts[w][1]),
                       frozenset(w for w in words if sorts[w][1]),
-                      said_alone(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
+                      said_alone(lines, {w for w in words if sorts[w][1]}),
+                      said_aside(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
                       datetime.now(UTC).isoformat())
 
 
@@ -540,6 +649,8 @@ _LEFT_OUT = frozenset({"unread", "time", "condition", "content"})
 
 def fits(book: HeardForms, thought, line: str) -> dict[str, float]:
     """For each place of a thought, how likely the word in it is there what the place needs."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
     tokens, weighed = book.weigh(line)
     if not weighed:
         return {}
@@ -554,6 +665,8 @@ def fits(book: HeardForms, thought, line: str) -> dict[str, float]:
 
     found: dict[str, float] = {}
     doing = at(thought.predicate.surface, 0) if thought.predicate.surface else None
+    if thought.predicate.lemma == "называться":
+        return {}  # «брата зовут Петя»: whom they call is the one who has the name
     if doing is not None and thought.predicate.part_of_speech == "verb" and (
             thought.predicate.lemma != "быть"):
         found["doing"] = sum(v for k, v in weighed[doing].items() if k[0] in "VIMG")
@@ -567,6 +680,12 @@ def fits(book: HeardForms, thought, line: str) -> dict[str, float]:
         if i is None:
             continue
         kinds = weighed[i]
+        if d.role == thought.focus_role or head.surface.capitalize() in _WORD.findall(line) and any(
+                "Name" in r.grammemes and r.is_known
+                for r in DEFAULT_MORPHOLOGY.parse_word(head.surface.casefold())):
+            continue  # the word that asks; a name with its capital is told by its writing
+        if head.part_of_speech == "pronoun" and not any(k[0] == "Q" for k in kinds):
+            continue  # «все ушли»: a word that stands for someone here and describes elsewhere
         if head.surface.isupper() and len(head.surface) > 1:
             continue  # «ООО»: a word of first letters has no company of its own
         if d.argument.preposition or book.seen.get(form_key(head.surface), {}).get("N", 0) > 0.5:

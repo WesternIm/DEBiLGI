@@ -2,6 +2,7 @@
 made up: the same few turns of phrase with the words changed, so that a word has company."""
 
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -100,3 +101,20 @@ def test_without_the_flag_or_the_book_nothing_is_heard(heard, monkeypatch, tmp_p
 def test_a_torn_book_is_no_book(heard, tmp_path):
     (tmp_path / "book.forms.json.gz").write_bytes(b"not a book")
     assert heard_forms.heard() is None
+
+
+def test_the_line_tells_a_word_from_what_it_is_short_for(book):
+    # as if people wrote «пену» for «очень»: a word of its own that mostly stands for another
+    short = replace(book, written_for={"пену": "очень"})
+    assert short.put_right("Петя пену любит рыбу") == "Петя очень любит рыбу"
+    assert short.put_right("Петя хочет купить пену") == "Петя хочет купить пену"
+
+
+def test_two_names_are_not_torn_by_what_is_said_aside(book):
+    assert book.without_asides("Петя и Оля пришли") == "Петя и Оля пришли"
+    assert book.without_asides("Петя типа умный") == "Петя умный"
+
+
+def test_a_name_and_a_question_word_are_not_doubted(heard):
+    assert read_thoughts("Маша теперь любит рыбу", perspective="other")
+    assert read_thoughts("Как тебя зовут?", perspective="other")

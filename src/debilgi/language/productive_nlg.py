@@ -475,6 +475,48 @@ def realize_argument(
     return _render_argument(argument, case=case)
 
 
+def _called(thought: ClauseThought) -> tuple[ProductiveSurface, ...] | None:
+    """(``DEBILGI_THOUGHT_PARTS``) «Тебя зовут Коля», not «ты называешься Коля»: someone who has
+    a name is called by it."""
+    from debilgi.config import thought_parts_enabled
+
+    roles = {d.role: d.argument for d in thought.dependencies}
+    who, name = roles.get("subject"), roles.get("predicate_complement")
+    if thought.predicate.lemma != "называться" or len(thought.dependencies) != 2 or (
+            who is None or name is None or not thought_parts_enabled()
+            or thought.semantic_time is not None and thought.semantic_time.tense not in {
+                None, "present"}):
+        return None
+    someone = who.head.part_of_speech == "pronoun" or dict(who.head.features).get(
+        "animacy") == "animate" or bool(who.head.entity_kind)
+    whom = someone and realize_argument(
+        replace(who, grammatical_case="accusative"), predicate_lemma="звать", role="direct_object")
+    if not whom:
+        return None
+    if thought.clause_kind == "question":
+        return (ProductiveSurface(text=f"Как {whom} зовут?", role_order=(
+            "predicate_complement", "subject", "predicate"), confidence=0.9,
+            source="productive_grammar"),)
+    if thought.negated:
+        return None
+    said = f"{whom} зовут {name.head.surface[:1].upper()}{name.head.surface[1:]}."
+    return (ProductiveSurface(
+        text=said[:1].upper() + said[1:], confidence=0.9, source="productive_grammar",
+        role_order=("subject", "predicate", "predicate_complement")),)
+
+
+def _limited(said: ProductiveSurface, doing: str) -> ProductiveSurface | None:
+    """The line with «только» right before the doing."""
+    for word in re.finditer(r"[^\W_]+", said.text):
+        if any(r.lemma == doing and r.part_of_speech == "verb"
+               for r in DEFAULT_MORPHOLOGY.parse_word(word.group().casefold())):
+            before, after = said.text[:word.start()], said.text[word.start():]
+            text = f"{before}только {after}" if before else (
+                f"Только {after[:1].lower()}{after[1:]}")
+            return replace(said, text=text)
+    return None
+
+
 def realize_thought(
     thought: ClauseThought,
     patterns: tuple[DependencyPattern, ...] = (),
@@ -507,6 +549,22 @@ def realize_thought(
             replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
                 f" {unread.argument.head.surface}{end[1]}"), s.text, count=1))
             for s in realize_thought(bare, patterns, limit=limit))
+    called = _called(thought)
+    if called is not None:
+        return called
+    limits = next((d for d in thought.dependencies if d.role == "manner"
+                   and d.argument.head.lemma == "только"), None)
+    if limits is not None:
+        # «Вася только начал курить»: it stands right before the doing it limits
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not limits))
+        return tuple(said for s in realize_thought(bare, patterns, limit=limit)
+                     if (said := _limited(s, thought.predicate.lemma)) is not None)
+    if any(d.role.startswith("beside:") for d in thought.dependencies):
+        from debilgi.language.joined import said_together
+
+        return said_together(
+            thought, lambda bare: realize_thought(bare, patterns, limit=limit), realize_argument)
     toward = _toward(thought)
     if toward:
         # «Артём должен Кире 700 рублей»: to whom and what come after the quality

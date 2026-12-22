@@ -363,6 +363,8 @@ def _analyze_structure(
             readings[index] = named
             switched.add(index)
     verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
+    if whole:  # «суп начал остывать»: a doing and what it leads to are no two doings
+        verbs = [i for i in verbs if "INFN" not in readings[i].grammemes]
     if names and len(verbs) > 1:
         # (inference) «Где живёт сын матери Наташи?»: of two verbs, a word right after a noun
         # that is also that noun's genitive is the possessor, and the clause keeps one verb

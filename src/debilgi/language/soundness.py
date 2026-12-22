@@ -76,7 +76,7 @@ def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
     book = heard()
     said, names = _said_words(text), _written_as_names(text)
     thought = _marked_unsaid(thought, said)
-    found = [*_by_form(thought), *_by_doing(thought, names), *_by_who(thought), *_by_words(
+    found = [*_by_form(thought), *_by_doing(thought, names, text), *_by_who(thought), *_by_words(
         thought, names), *_by_spelling(thought, said, text, book)]
     if book is not None:
         found += _by_use(thought, text, book)
@@ -245,7 +245,8 @@ def _by_who(thought):
             r.number == "singular" for r in _readings(said.head)):
         yield "disagree"  # «я хоть комменты и не пишу»
     said_so = dict(thought.predicate.features)
-    if said_so.get("number") == "singular" and any(
+    if said_so.get("number") == "singular" and (
+            thought.predicate.lemma != "быть" or said_so.get("gender")) and any(
             m.part_of_speech in {"adjective", "participle"} and all(
                 r.number == "plural" for r in _readings(m) if r.case)
             and any(r.case for r in _readings(m)) for m in subject.modifiers) and not any(
@@ -383,6 +384,8 @@ def _out_of_step(doer, doing) -> bool:
     """The doing is in a number, or in the past a gender, that no form of the doer has."""
     said = dict(doing.features)
     forms = [r for r in _readings(doer.head) if r.case == "nominative"]
+    if doing.lemma == "быть" and not said.get("gender"):
+        return False  # «есть» is said of one and of many
     if doer.head.part_of_speech != "noun" or not forms or doer.preposition or any(
             w.part_of_speech in {"number", "noun", "mark"} or w.lemma in {"много", "мало"}
             for w in (*doer.modifiers, *doer.postmodifiers)) or "count" in dict(
@@ -395,8 +398,16 @@ def _out_of_step(doer, doing) -> bool:
                 r.grammemes & {"anim"})) for r in forms)
 
 
-def _by_doing(thought, names=frozenset()):
+def _by_doing(thought, names=frozenset(), text=""):
     roles = _roles(thought)
+    if any(d.role == "manner" and d.argument.head.lemma == "только" for d in thought.dependencies
+           ) and not re.search(rf"\bтолько\s+{re.escape(thought.predicate.surface)}\b", text, re.I):
+        yield "limits_another"  # «музей только по средам открывается»
+    many = roles.get("direct_object")
+    if many is not None and many.head.lemma != "раз" and re.search(
+            rf"\b{re.escape(many.head.surface)}\s+раз\b", text, re.I) and any(
+            r.part_of_speech == "number" for r in _readings(many.head)):
+        yield "how_often"  # «сто раз проверила»
     if len(thought.dependencies) > 6:
         yield "piled_up"  # more is said here than one doing holds
     heads = [d.argument.head.lemma for d in thought.dependencies if d.role not in _HEARD
@@ -426,7 +437,9 @@ def _by_doing(thought, names=frozenset()):
         yield "unknown_doing"
     if thought.clause_kind == "statement" and guessed and thought.predicate.lemma != "быть" and (
             any if doer is None or doer.head.lemma in _TALKERS else all)(
-            {"impr", "excl"} <= r.grammemes for r in guessed):
+            {"impr", "excl"} <= r.grammemes for r in guessed) and not (
+            doer is not None and ("elided", "true") not in doer.head.features
+            and dict(thought.predicate.features).get("tense") == "past"):
         yield "asked_to_do"  # «погодите» tells of nothing done, nor does «простите»
     said_so = roles.get("predicate_complement")
     if said_so is not None and thought.predicate.lemma == "быть" and not said_so.preposition and (
@@ -511,7 +524,14 @@ def _by_use(thought, text: str, book):
                 form_key(w.surface) in book.small and not w.surface.isupper()
                 for w in (d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)):
             yield "no_thing"  # «удалила нафиг саму игру»
+    words = _WORDS.findall(text)
+    after_number = {b.casefold() for a, b in zip(words, words[1:], strict=False) if a[-1:].isdigit()
+                    or any(r.part_of_speech == "number" for r in DEFAULT_MORPHOLOGY.parse_word(
+                        a.casefold())[:1])}
     yield from (f"neighbours:{role}" for role, share in fits(book, thought, text).items()
+                # a counted thing stands in the form its number asks for
+                if not (role in _roles(thought) and _roles(thought)[
+                    role].head.surface.casefold() in after_number)
                 if share < _UNLIKELY)
 
 
@@ -684,7 +704,7 @@ def _by_saying(thought, tokens, structure, start: int, names):
     k, head = words.index(told.head.surface.casefold()), subject.head.surface.casefold()
     alone = [w for w, t in zip(words, tokens, strict=True) if w[:1].isalnum() and (
         t.part_of_speech not in {"interjection", "particle"} and w != "спасибо")]
-    if len(alone) == 2 and not {"-", "–", "—"} & set(words) and not elided and (
+    if len(alone) == 2 and head in words and not {"-", "–", "—"} & set(words) and not elided and (
             subject.head.part_of_speech == "noun" and not _named(subject.head)
             and dict(subject.head.features).get("animacy") == "animate") and any(
             t.surface == "," for t in structure.tokens) and words.index(head) < k:
@@ -702,9 +722,14 @@ def _by_saying(thought, tokens, structure, start: int, names):
             rf"\b{re.escape(head)}\b", structure.text) and (
             not {"-", "–", "—", "это"} & set(words)):
         yield "strange:subject"  # «найс отмазка»
-    known = any(r.is_known for r in _readings(told.head))
-    first = next(iter(_readings(told.head)), None)
-    if not known and told.head.surface.casefold() not in names and (
+    readings = _readings(told.head)
+    known = any(r.is_known for r in readings)
+    first = next(iter(readings), None)
+    # a word of the people's own that is built as a quality of just this doer («был заблочен»)
+    built = first is not None and first.part_of_speech in {"adjective", "participle"} and (
+        told.head.part_of_speech in {"adjective", "participle"}) and first.gender != "neuter" and (
+        _may_agree(subject.head, told.head))
+    if not known and not built and told.head.surface.casefold() not in names and (
             subject.head.part_of_speech == "noun") and not {"-", "–", "—", "это"} & set(words):
         yield "strange:predicate_complement"  # «патовая ситуация карочь»
     if subject.head.lemma in _TALKERS and first is not None and first.gender == "neuter" and (
@@ -804,7 +829,8 @@ def _by_whole(thought, structure, start: int, beside=()):
     if subject is not None and (
             subject.head.lemma == "я" and "ты" in words and done in words
             and "я" not in words[words.index("ты"):words.index(done)]
-            and words.index("ты") < words.index(done)) and not any(
+            and words.index("ты") < words.index(done)
+            and dict(thought.predicate.features).get("person") != "first") and not any(
             t.part_of_speech == "verb" for t in tokens[words.index("ты"):words.index(done)]):
         yield "who_did"  # «ты, наверное, его не смотрел»
     if thought.clause_kind == "statement" and "либо" in words:
@@ -930,7 +956,8 @@ def _by_joining(thought, near):
     if thought.predicate.lemma == "быть" and "чем" in words:
         yield "likened"  # «лучше замок, чем сарай»
     if any(a in {"что", "че", "чё", "чо"} and b == "за" for a, b in zip(
-            words, words[1:], strict=False)):
+            words, words[1:], strict=False)) and not re.search(
+                r"\bчто за (?:меня|тебя|него|неё|нее|нас|вас|них)\b", " ".join(words)):
         yield "what_sort"  # «что за бред вы несёте»
 
 
@@ -1144,6 +1171,11 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
         if thing is not None and before.surface.casefold() == thing.head.surface.casefold() in {
                 "их", "его", "её", "ее"} and (after.part_of_speech in {"noun", "adjective"}):
             yield "whose_it_is"  # «их полномочия отдали»
+    alone = re.match(r"\s*([^\W\d_]+)\s*,", structure.text)
+    if alone and ("elided", "true") in subject.head.features and any(
+            roles[r].head.surface.casefold() == alone[1].casefold()
+            for r in ("direct_object", "action_complement", "indirect_object") if r in roles):
+        yield "said_before_it"  # «не, спать хочу», «соль, купил вчера»
     inside = own_piece[1] if own_piece is not None else None
     if inside is not None and "content" not in roles and (
             subject.head.surface.casefold() in said_here):
@@ -1213,6 +1245,13 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
                 "subject" in _roles(t) and _roles(t)["subject"].head.lemma == subject.head.lemma)
             } >= {"masculine", "feminine"}:
         yield "who_did"  # «снял, но не дала»
+    if subject.head.lemma in {"я", "ты"} and past and subject.head.lemma not in {
+            t.surface.casefold() for t in tokens} and {
+            dict(t.predicate.features).get("gender") for t in every
+            if dict(t.predicate.features).get("tense") == "past" and "subject" in _roles(t)
+            and _roles(t)["subject"].head.lemma == subject.head.lemma
+            } >= {"masculine", "feminine"}:
+        yield "who_did"  # «я спросил, а сестра не ответила»: no one is both
     unnamed = ("elided", "true") in subject.head.features or subject.head.lemma in {
         "я", "ты"} and not any(t.surface.casefold() in {"я", "ты"} for t in tokens)
     if unnamed and past and (

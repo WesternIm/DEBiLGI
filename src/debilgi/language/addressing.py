@@ -189,7 +189,7 @@ class RussianAddressing:
         maximum = min(4, len(words) - address_start - 1)
         for size in range(maximum, 0, -1):
             rest = words[address_start + size :]
-            if not self._starts_directed_clause(rest):
+            if not self._starts_directed_clause(rest) or self._tells_of_them(rest):
                 continue
             if self._append_candidate(
                 spans,
@@ -228,6 +228,17 @@ class RussianAddressing:
                 quoted,
             ):
                 return
+
+    def _tells_of_them(self, words: tuple[str, ...]) -> bool:
+        """(``DEBILGI_THOUGHT_WHOLE_LINE``) «Новые дети ушли»: with no comma, a word that is
+        rather a doing in the past than a command tells what those named did."""
+        from debilgi.config import thought_whole_line_enabled
+
+        if not thought_whole_line_enabled() or words[0] in _IMPERATIVE_HINTS:
+            return False
+        readings = self._morphology.parse_word(words[0])
+        command = max((r.score for r in readings if "impr" in r.grammemes), default=0.0)
+        return any(r.tense == "past" and r.score > command for r in readings)
 
     def _starts_directed_clause(self, words: tuple[str, ...]) -> bool:
         offset = 0

@@ -552,7 +552,9 @@ CASES = (
      lambda: answer(["Masha lives in London", "Petya drinks coffee"], "что пьёт Петя?",
                     BINDINGS, HEARD), "Петя пьёт кофе."),
     ("разговор о Маше: пить можно и кофе, и квас",
-     lambda: dict(talk(MASHA))["что пьёт Маша?"], "Маша пьёт кофе. Маша пьёт kvass."),
+     # both at once where the parts of a line are read («кофе и kvass»), one by one elsewhere
+     lambda: dict(talk(MASHA))["что пьёт Маша?"].replace(" и ", ". Маша пьёт "),
+     "Маша пьёт кофе. Маша пьёт kvass."),
     ("разговор о Маше: «теперь живёт в Москве» заменяет Лондон",
      lambda: talk(MASHA)[17][1], "Masha lives in Moscow."),
     ("разговор о Маше: позднее «не работает в Москве» отменяет старое",

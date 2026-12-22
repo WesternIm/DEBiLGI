@@ -183,6 +183,15 @@ def plans_for_claim_result(result, structure) -> tuple[DerivedPlan, ...]:
         )
         for c in result.claims
     )
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled() and goal.question_word:
+        # «Кто купил?» asks of whom it is so: those of whom it is not are named only for want of
+        # anyone else
+        denies = "не" in {t.surface.casefold() for t in structure.tokens}
+        records = tuple(r for r in records if r.thought.negated == denies) or records
+    if thought_parts_enabled() and goal.question_word == "как":
+        records = tuple(replace(r, thought=_as_a_name(r.thought)) for r in records)
     return tuple(
         DerivedPlan(
             MessagePlan(goal, r.thought),
@@ -192,6 +201,25 @@ def plans_for_claim_result(result, structure) -> tuple[DerivedPlan, ...]:
         )
         for r in records
     )
+
+
+def _as_a_name(thought: ClauseThought) -> ClauseThought:
+    """«Меня зовут Коля» is kept as one who calls another; asked how someone is called, the one
+    who «calls» is the name."""
+    roles = {d.role: d.argument for d in thought.dependencies}
+    name, who = roles.get("subject"), roles.get("direct_object")
+    if thought.predicate.lemma != "звать" or name is None or who is None or len(roles) != 2:
+        return thought
+
+    def bare(a: ConceptArgument) -> ConceptArgument:
+        return replace(a, grammatical_case="nominative", head=replace(a.head, features=(
+            *((k, v) for k, v in a.head.features if k != "case"), ("case", "nominative"))))
+
+    return replace(
+        thought, predicate=replace(thought.predicate, lemma="называться", surface="называться"),
+        predicate_class="copular", dependencies=(
+            SemanticDependency("subject", bare(who)),
+            SemanticDependency("predicate_complement", bare(name))))
 
 
 def read_whole_question(context) -> ClauseThought | None:
@@ -2260,6 +2288,12 @@ def plan_from_evidence(
     return PlanningResult(objective, tuple(unique.values()), tuple(records), unresolved)
 
 
+def _denies_only(question: ClauseThought, known) -> bool:
+    """Whether, asked who or what, all that is known is of those of whom it is not so."""
+    return question.focus_role is not None and all(
+        answer_thought(c, known.query).negated != question.negated for c in known.claims)
+
+
 def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_ANSWER``) A question about someone else answered on what the asker told
     here (``meaning_records``: their own facts in this channel, no one else's), in up to four
@@ -2267,7 +2301,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     (``moves_on_records``). An answer is planned as said; a guess only with a word people here
     use for not being sure (``hedged``), never without one; anything else (no record, records
     that disagree, a step to ask about) leaves the turn to the planners as before."""
-    from debilgi.config import thought_answer_enabled, thought_rules_enabled
+    from debilgi.config import (
+        thought_answer_enabled,
+        thought_parts_enabled,
+        thought_rules_enabled,
+    )
+    from debilgi.language.joined import beside
     from debilgi.language.semantic_graph import (
         _ME,
         _YOU,
@@ -2279,7 +2318,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     )
 
     known = context.claim_result is not None and context.claim_result.status == "Known"
-    if not thought_answer_enabled() or known and not any(
+    if not thought_answer_enabled() or known and not thought_parts_enabled() and not any(
             conditional(t) for r in context.meaning_records if r.kind == "fact"
             for t in r.conclusions):
         return ()
@@ -2320,15 +2359,19 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                              alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
-    if known and not (kind == "answer" and conditional(thought)):
-        return ()  # what is known is said as before, unless it was told to have an exception
+    if known and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
+            beside(thought) or _denies_only(asked[0], context.claim_result)))):
+        # what is known is said as before, unless it was told to have an exception, of several
+        # at once, or only the other way round («Дима не купил» is no answer to who did)
+        return ()
     if kind not in {"answer", "guess"} and context.word_weights is not None:
         felt = _felt_on_records(asked[0], held, context.word_weights)
         if felt is not None:
             kind, thought = "guess", felt
     from debilgi.config import thought_speech_enabled
 
-    if thought_speech_enabled() and kind in {"held", "unknown"}:
+    if thought_speech_enabled() and (kind in {"held", "unknown"} or kind == "answer" and any(
+            d.role == "content" for d in thought.dependencies)):
         said = _said_as_theirs(asked[0], held, kind, moves, goal)
         if said is not None:
             return (said,)
@@ -2444,10 +2487,12 @@ def _said_as_theirs(question, held, kind, moves, goal) -> DerivedPlan | None:
     what it holds as its clause («Вася думает, что Тимур врёт»). Asked what they think, their
     latest holding; asked whether it is so and nobody told it as so, the latest holding about
     it, so the agent says whose thought it is and claims nothing itself."""
+    from debilgi.config import thought_parts_enabled
     from debilgi.language import held_thoughts as ht
+    from debilgi.language.semantic_graph import _answered_by
 
     facts = tuple(t for _, t in held)
-    if kind == "held" or question.focus_role in {"direct_object", ht.CONTENT}:
+    if kind == "held" or kind != "answer" and question.focus_role in {"direct_object", ht.CONTENT}:
         found = ht.what_holds(question, facts) if kind == "held" else ()
         if not found:
             # the one asked of no longer holds it («больше не думает»): their latest word
@@ -2456,6 +2501,15 @@ def _said_as_theirs(question, held, kind, moves, goal) -> DerivedPlan | None:
                            if d.role == "subject"), None)
             found = tuple(h for h in ht.current(ht.holdings(facts))[0] if h.negated
                           and h.holder == holder and h.attitude == question.predicate.lemma)
+    elif kind == "answer":  # «Кто сказал, что Игорь уволился?»: who holds it, with what is held
+        found = tuple(h for h in ht.holdings(facts) if (
+            f"answer_on:{proposition_key(h.record)!r}" in moves[0][1].evidence))
+    elif question.focus_role is not None:
+        # «Кто уволился?» when no one told it as so: whose word it is that someone did
+        if not thought_parts_enabled():
+            return None
+        found = tuple(h for h in ht.holdings(facts) if not h.negated
+                      and _answered_by(question, h.content) is not None)
     else:
         if not any(k == "view" for k, _ in moves):
             return None

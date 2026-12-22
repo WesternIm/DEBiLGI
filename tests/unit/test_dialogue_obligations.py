@@ -117,7 +117,8 @@ def test_name_answer_fills_the_question_slot_even_when_morphology_guesses_a_verb
     assert roles["subject"].head.lemma == "я"
     assert roles["predicate_complement"].head.surface == "Дебилги"
     surfaces = realize_thought(thought, limit=1)
-    assert surfaces and surfaces[0].text == "Я называюсь Дебилги."
+    assert surfaces and surfaces[0].text in {
+        "Я называюсь Дебилги.", "Меня зовут Дебилги."}  # (parts) as people say it
 
 
 @pytest.mark.parametrize("change", ["channel", "guild", "author", "old", "reply", "bot", "topic"])

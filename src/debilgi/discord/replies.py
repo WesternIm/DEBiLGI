@@ -3151,10 +3151,12 @@ def _fragments_enabled() -> bool:
 
 def _reads_back(text: str, claim) -> bool:
     """The surface read by the thought reader is the planned thought, not another one."""
+    from debilgi.language.joined import apart
     from debilgi.language.semantic_graph import proposition_key, read_thoughts
 
     read = [t for t in read_thoughts(text, perspective="agent") if t.clause_kind == "statement"]
-    return len(read) == 1 and proposition_key(read[0]) == proposition_key(claim)
+    meant = [proposition_key(t) for t in apart(claim)]  # what is said of two is read of each
+    return len(read) == len(meant) and {proposition_key(t) for t in read} == set(meant)
 
 
 def _one_line(value: str, limit: int = 600) -> str:

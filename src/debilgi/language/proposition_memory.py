@@ -1334,7 +1334,8 @@ class PropositionMemory:
             # said of the speaker or of someone named is kept, a clause about anything else
             # («народу было тьма») waits for a line of its own
             read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
-                    if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t))]
+                    if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t))
+                    and "guess" not in t.evidence]  # (a guess is not known to be so)
             if read:
                 thoughts.extend(read)
                 thought = None

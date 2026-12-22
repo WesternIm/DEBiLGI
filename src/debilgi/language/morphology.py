@@ -140,6 +140,48 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
 }
 
 
+_HARDLY_SO, _MOSTLY_SO = 0.35, 0.6
+
+
+def _used_as(text, tokens, alternatives):
+    """(``DEBILGI_THOUGHT_HEARD``) What the book of real talk puts right: a word taken for a thing
+    that beside these neighbours is mostly a doing or a quality told of someone («Петя прав» is
+    not «of rights», «снег выпал» is no thing). Which form of one kind it is, the clause tells."""
+    from debilgi.config import thought_heard_enabled
+
+    if not thought_heard_enabled() or not any(
+            len({r.part_of_speech for r in o}) > 1 for o in alternatives):
+        return lambda index, chosen, scored: None
+    from debilgi.language.heard_forms import form_key, heard, kind_of
+
+    book = heard()
+    if book is None or book.chain is None:
+        return lambda index, chosen, scored: None
+    said, shares = book.weigh(text)
+    at, place = 0, {}
+    for i, token in enumerate(tokens):
+        found = next((k for k in range(at, min(at + 4, len(said)))
+                      if said[k] == form_key(token)), None)
+        if found is not None and shares:
+            place[i], at = shares[found], found + 1
+
+    def put_right(index: int, chosen, scored):
+        kinds = place.get(index)
+        if kinds is None or not chosen.is_known or kind_of(chosen)[0] != "N":
+            return None
+        sorts: dict[str, float] = {}
+        for kind, share in kinds.items():
+            sorts[kind[0]] = sorts.get(kind[0], 0.0) + share
+        likeliest = max(sorts, key=sorts.get)
+        if sorts.get("N", 0.0) > _HARDLY_SO or sorts[likeliest] < _MOSTLY_SO or (
+                likeliest not in {"V", "S"}):
+            return None
+        return max(((score, r) for score, r in scored if r.is_known
+                    and kind_of(r)[0] == likeliest), key=lambda item: item[0], default=None)
+
+    return put_right
+
+
 def _likelier_doing(readings: tuple[MorphologicalReading, ...]):
     """(``DEBILGI_THOUGHT_HEARD``) «спорю» is of «спорить» and of «спороть»: the doing people do
     talk of comes first."""
@@ -494,6 +536,7 @@ class RussianMorphology:
         whole: bool,
     ) -> tuple[MorphologicalReading | None, ...]:
         selected: list[MorphologicalReading | None] = []
+        used = _used_as(text, tokens, alternatives)
         for index, options in enumerate(alternatives):
             if not options:
                 selected.append(None)
@@ -506,6 +549,7 @@ class RussianMorphology:
                 for candidate in options
             )
             score, chosen = max(scored, key=lambda item: item[0])
+            score, chosen = used(index, chosen, scored) or (score, chosen)
             selected.append(chosen)
             if len(options) > 1:
                 morphology_logger.info(

@@ -180,6 +180,11 @@ def read_evaluative(
         return None
     if tokens_all[0].surface in _DASHES:
         return None  # a dialogue line, not a definition
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled():
+        while len(tokens) > 2 and tokens[0].lemma in {"а", "но", "и", "ну"}:
+            tokens = tokens[1:]  # «а Петя был прав»: it only ties the line to what was said
     if any(t.semantic_role == "question_target" or t.lemma in _QUESTION_WORDS for t in tokens):
         return None
     complements = {

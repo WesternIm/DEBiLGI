@@ -452,7 +452,9 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
         # An answer that says who or what someone is and fills the question's own hole from a
         # record has compared the two already: in «Кто брат Оли?» the brother is what is told of
         # the one asked for, whatever the question's own parse called him.
-        filled = claim.predicate.lemma == "быть" and any(
+        # So has an answer of several («Что продали бабушка и дед?»), asked of each of them.
+        filled = (claim.predicate.lemma == "быть" or any(
+            d.role.startswith("beside:") for d in claim.dependencies)) and any(
             e.startswith("answer_on:") for e in claim.evidence)
         if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:

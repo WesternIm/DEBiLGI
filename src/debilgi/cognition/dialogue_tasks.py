@@ -569,6 +569,12 @@ def evaluate_task_progress(
         # share no word («Казань», «Уфа») to be about the same thing
         return TaskProgress(0.6, ("holds_up_own_earlier_word",))
     if (metadata.get("reader_checked")
+            and "tell_held_thought" in {metadata.get("derivation"),
+                                        metadata.get("semantic_operation")}):
+        # (speech) «Кто сказал, что Игорь уволился?», «Кто уволился?» met with whose word it is:
+        # the holding and what is held are the asker's own record of what they ask about
+        return TaskProgress(0.7, ("tells_whose_word_the_asked_is",))
+    if (metadata.get("reader_checked")
             and "guess_kin_cause" in {metadata.get("derivation"),
                                       metadata.get("semantic_operation")}):
         # (``DEBILGI_THOUGHT_ROLES``, causes) «почему я не высыпаюсь?» answered with «ты не

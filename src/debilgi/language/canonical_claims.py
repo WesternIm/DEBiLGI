@@ -308,6 +308,22 @@ def query_from_event(
     )
 
 
+def _said_to_asker(thought: ClauseThought, asker: str) -> ClauseThought:
+    """What the asker called their own («мой дядя») is theirs when it is said back to them."""
+    from debilgi.language.morphology import deictic_counterpart
+
+    def theirs(word):
+        if word.participant_ref != asker or word.lemma not in {"мой", "наш"}:
+            return word
+        other = deictic_counterpart(word.lemma, possessives=True, inclusive_possessives=False)
+        return replace(word, lemma=other, surface=other) if other else word
+
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        d.argument, modifiers=tuple(theirs(w) for w in d.argument.modifiers),
+        postmodifiers=tuple(theirs(w) for w in d.argument.postmodifiers)))
+        for d in thought.dependencies))
+
+
 def answer_thought(claim: CanonicalClaim, query: ClaimQuery) -> ClauseThought:
     """Realize the retained interval in the question's temporal perspective."""
     thought = claim.thought
@@ -338,6 +354,10 @@ def answer_thought(claim: CanonicalClaim, query: ClaimQuery) -> ClauseThought:
                 for d in thought.dependencies
             ),
         )
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled():
+        thought = _said_to_asker(thought, f"discord:user:{query.speaker_id}")
     return replace(
         thought,
         confidence=claim.confidence,

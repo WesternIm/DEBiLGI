@@ -365,6 +365,8 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
             issues.append("conditional_requires_past_or_infinitive")
         if len(clause.subject_indices) != 1 or clause.coordinations:
             continue
+        if token.lemma == "звать" and any(v.number == "plural" for v in verbs):
+            continue  # «тебя зовут Коля»: those who call are not named, the name is no doer
         subject = structure.tokens[clause.subject_indices[0]]
         subjects = tuple(
             reading for reading in DEFAULT_MORPHOLOGY.parse_word(subject.surface)

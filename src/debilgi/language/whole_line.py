@@ -10,7 +10,7 @@ two names side by side name one. No word is named, only forms and places.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 NAMES = frozenset({"Name", "Surn", "Patr"})
 _NOMINAL = frozenset({"noun", "pronoun"})
@@ -52,6 +52,17 @@ def read_together(tokens: Sequence[str], alternatives, chosen,
     reading of one word is, ``governed`` which cases a preposition before a word asks for."""
     chosen = list(chosen)
     asks = bool(tokens) and tokens[-1] == "?"
+    for i, r in enumerate(chosen):
+        k = i - 2 if i and tokens[i - 1].casefold() == "не" else i - 1
+        if r is None or "impr" not in r.grammemes or k < 0:
+            continue
+        # «Петя и Оля пришли»: with those who can have done it named right before, it is told of
+        # them, and no one is told to send
+        if any(o.case == "nominative" and o.part_of_speech in _NOMINAL and (
+                o.number == "plural" or k > 1 and tokens[k - 1].casefold() in _ADDING)
+               for o in alternatives[k]):
+            chosen[i] = next((o for o in alternatives[i] if o.tense == "past"
+                              and o.number == "plural"), r)
     doings = sum(_finite(r) or _undergone(r) for r in chosen)
     for start, end in _clauses(tokens, chosen):
         doing = [i for i in range(start, end) if _finite(chosen[i])]
@@ -129,7 +140,11 @@ def _agrees(reading, doing) -> bool:
 
 def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, at, asks, doings):
     doing = chosen[at] if at is not None else None
-    takes = doing is not None and "tran" in doing.grammemes and not _undergone(doing)
+    takes = doing is not None and "tran" in doing.grammemes and not _undergone(doing) and not any(
+        # «начал плавиться»: what is done to anything belongs to the second doing
+        chosen[i] is not None and "INFN" in chosen[i].grammemes for i in range(at + 1, end))
+    if doing is not None:
+        _stand_for_one(tokens, alternatives, chosen, governed, start, end, at)
     being = doing is None or doing.lemma == "быть"
     at = end if at is None else at
     # a question word stands first whatever it asks for, so places say nothing beside it
@@ -261,12 +276,54 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     _dress(alternatives, chosen, start, end)
 
 
+def _stand_for_one(tokens, alternatives, chosen, governed, start, end, at) -> None:
+    """«Каждый подумал», «все ушли»: a word that describes a thing, with no thing after it, is the
+    one who does where the doing has no other."""
+    doing = chosen[at]
+
+    def other(i) -> bool:
+        if i == at or governed(i) or chosen[i] is None or (
+                chosen[i].part_of_speech not in _NOMINAL):
+            return False
+        named = [r for r in alternatives[i] if r.part_of_speech in _NOMINAL]
+        # «каждый получил подарок»: what stands after may as well be what is done to
+        return any(_agrees(r, doing) for r in named) and not (
+            i > at and "tran" in doing.grammemes and any(r.case == "accusative" for r in named))
+
+    if doing.person in {"first", "second"} or "impr" in doing.grammemes or any(
+            other(i) for i in range(start, end)):
+        return
+    leads = any(chosen[i] is not None and {"INFN", "tran"} <= chosen[i].grammemes
+                for i in range(start, end)) and not any(
+        r.part_of_speech in _THING and r.case == "accusative"
+        for i in range(at + 1, end) if not governed(i) for r in alternatives[i])
+    for i in range(start, end):
+        if i == at or chosen[i] is None or governed(i) or chosen[i].part_of_speech not in {
+                "adjective", "particle"}:
+            continue
+        one = next((r for r in alternatives[i] if "Apro" in r.grammemes and _agrees(r, doing)
+                    and r.lemma not in {"сам", "самый", "такой", "какой", "который", "этот"}), None)
+        after = chosen[i + 1] if i + 1 < end else None
+        if one is None or leads and one.lemma == "весь" or after is not None and (
+                # «надоело всё считать»: it may be what the second doing is done to
+                after.part_of_speech not in {"verb", "adverb", "particle", "preposition",
+                                             "conjunction", "participle"}
+                or not after.is_known or after.surface_form == "равно"
+                # «всё ещё спит», «всё же пришёл»
+                or one.gender == "neuter" and after.part_of_speech in {"adverb", "particle"}):
+            continue
+        chosen[i] = replace(one, part_of_speech="pronoun", lemma=(
+            tokens[i].casefold() if one.lemma == "весь" else one.lemma))
+        return
+
+
 def _short_forms(alternatives, chosen, start, end) -> None:
     """«Ты прав», «она рада»: with nothing done, a form that may say what the one named is does
     say it, though the same letters are a case of some noun («прав»)."""
-    who = next((chosen[i] for i in range(start, end) if chosen[i] is not None
-                and chosen[i].part_of_speech == "pronoun" and chosen[i].case == "nominative"),
-               None)
+    who = next((r for i in range(start, end) for r in (
+        chosen[i], *(o for o in alternatives[i] if "Name" in o.grammemes and o.is_known))
+        if r is not None and r.case == "nominative" and (
+            r.part_of_speech == "pronoun" or "Name" in r.grammemes)), None)
     if who is None:
         return
     for i in range(start, end):
@@ -310,6 +367,11 @@ def _dress(alternatives, chosen, start, end):
     """What describes a thing goes in the form of the thing."""
     for i in range(end - 2, start - 1, -1):
         r, thing = chosen[i], chosen[i + 1]
+        if r is not None and thing is not None and r.part_of_speech == "particle" and (
+                thing.part_of_speech == "noun" and thing.number == "plural"):
+            # «все дети ушли»
+            chosen[i] = r = next((a for a in alternatives[i] if a.lemma == "весь"
+                                  and a.case == thing.case and a.number == "plural"), r)
         if (r is None or thing is None or r.part_of_speech not in {"adjective", "participle"}
                 or thing.part_of_speech not in {"noun", "adjective", "participle"}
                 or not r.case or r.case == thing.case):
