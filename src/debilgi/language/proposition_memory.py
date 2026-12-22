@@ -1533,10 +1533,9 @@ class PropositionMemory:
                     from debilgi.config import thought_holding_enabled
 
                     start = event.utc_timestamp.isoformat()
-                    # (holding) how long what one says of oneself holds is read from people when
-                    # asked, not fixed here; of anything else, an hour as before
-                    end = None if (thought_holding_enabled()
-                                   and subject_ref == f"discord:user:{event.actor_id}") else (
+                    # (holding) how long what is told holds is read from people when asked, not
+                    # fixed here: of oneself, of someone else and of a thing alike
+                    end = None if thought_holding_enabled() else (
                         event.utc_timestamp + timedelta(hours=1)).isoformat()
                 await connection.execute(
                     """INSERT OR IGNORE INTO meaning_claims 

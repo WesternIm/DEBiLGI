@@ -61,3 +61,29 @@ async def test_a_place_holds_until_people_show_it_changes(tmp_path, monkeypatch,
         assert await _holds(memory, 10, "жить", START + timedelta(days=2)) == on
     finally:
         await database.close()
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_what_is_told_of_others_holds_the_same_way(tmp_path, monkeypatch, on):
+    """«Химия изучает вещества», «Петя работает врачом»: not gone after an hour; a place people
+    change in two hours does not hold for a day, whoever it is told of."""
+    for flag in ("LANGUAGE", "INFERENCE"):
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_HOLDING", "1" if on else "0")
+    database, memory, events = await _memory(tmp_path)
+    try:
+        await _say(database, memory, events, 1, 10, "Химия изучает вещества", START)
+        await _say(database, memory, events, 2, 10, "Петя работает врачом", START)
+        for predicate in ("изучать", "работать"):
+            assert await _holds(memory, 10, predicate, START + timedelta(minutes=30))
+            assert await _holds(memory, 10, predicate, START + timedelta(days=2)) == on
+        for n, actor in ((3, 20), (5, 30)):
+            await _say(database, memory, events, n, actor, "Я сижу в офисе", START)
+            await _say(database, memory, events, n + 1, actor, "Я сижу в кафе",
+                       START + timedelta(hours=2))
+        await _say(database, memory, events, 7, 10, "Петя сидит в офисе",
+                   START + timedelta(hours=3))
+        assert await _holds(memory, 10, "сидеть", START + timedelta(hours=3, minutes=30))
+        assert not await _holds(memory, 10, "сидеть", START + timedelta(days=1))
+    finally:
+        await database.close()
