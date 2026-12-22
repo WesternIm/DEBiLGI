@@ -369,6 +369,13 @@ def thought_whole_line_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_apply_enabled() -> bool:
+    """``DEBILGI_THOUGHT_APPLY``: what was told of a kind, or under a condition, is taken to one
+    case («Рыбы дышат жабрами», «Карп это рыба» → «Наверное, карп дышит жабрами»; «если сумма
+    больше 1000 рублей, …», «Сумма 5000 рублей»). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_APPLY", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -546,8 +553,9 @@ def alternatives_enabled() -> bool:
 
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
-    "AMEND", "ANSWER", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS",
-    "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HEARD", "HOLDING",
+    "AMEND", "ANSWER", "APPLY", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE", "EAR",
+    "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HEARD",
+    "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
@@ -556,6 +564,7 @@ THOUGHT_FLAGS = (
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
+    "APPLY": ("LANGUAGE", "INFERENCE"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),
     "DISPUTE": ("LANGUAGE", "FRAGMENTS"),
     "EAR": ("LANGUAGE",),

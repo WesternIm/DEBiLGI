@@ -695,10 +695,32 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
-    from debilgi.config import thought_fragments_enabled, thought_parts_enabled
+    if (full := _in_full(text)) is not text:
+        # what people mostly write for another word («ток» for «только») may be the word itself:
+        # where the line says nothing with the other one, it is read as it is written
+        found = _read_line(full, perspective=perspective, heard=heard, before=before)
+        if found or not _of_its_own(text, full):
+            return found
+    return _read_line(text, perspective=perspective, heard=heard, before=before)
 
-    text = _in_full(text)
-    from debilgi.config import thought_scales_enabled
+
+def _of_its_own(text, full) -> bool:
+    """Whether a word the book writes in full is a thing in the dictionary too («ток»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    line, put = (t.text if isinstance(t, StructuredUtterance) else t for t in (text, full))
+    return any(r.is_known and r.part_of_speech == "noun" and r.score >= 0.5
+               for w in _words_of(line) - _words_of(put)
+               for r in DEFAULT_MORPHOLOGY.parse_word(w)[:1])
+
+
+def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought, ...]:
+    """``read_thoughts`` of a line whose words are written in full."""
+    from debilgi.config import (
+        thought_fragments_enabled,
+        thought_parts_enabled,
+        thought_scales_enabled,
+    )
 
     if thought_scales_enabled() and thought_parts_enabled():
         from debilgi.language.scales import read_ordered
@@ -894,13 +916,17 @@ def _said_to_speaker(text: str, perspective: str) -> str | None:
     starts = _token_starts(structure)
     if not starts:
         return None
-    turned, end = [], 0
+    turned, end, before = [], 0, None
     for token in structure.tokens:
         features = dict(token.grammatical_features)
         said = token.surface
         other = {"first": "second", "second": "first"}.get(features.get("person"))
         if token.part_of_speech == "verb" and features.get("mood") == "imperative":
+            if before is not None and before.surface[:1].isdigit():
+                before = token
+                continue  # «120 см»: a number counts it, it asks nothing of anyone
             return None
+        before = token
         if token.part_of_speech == "verb" and other:
             said = DEFAULT_MORPHOLOGY.inflect(token.lemma, person=other, **{
                 k: features[k] for k in ("number", "tense") if features.get(k)})
@@ -2573,7 +2599,7 @@ def _swapped(thought: ClauseThought) -> ClauseThought:
 
 def _moves_on_records(
     question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
-    rules: tuple[LearnedRule, ...] = (), alike=None, single=None,
+    rules: tuple[LearnedRule, ...] = (), alike=None, single=None, applying: bool = False,
 ) -> tuple[tuple[str, ClauseThought], ...]:
     """A question about anyone answered on records (``DEBILGI_THOUGHT_INFERENCE``), made, never
     picked.
@@ -2619,7 +2645,7 @@ def _moves_on_records(
         return replace(answer, evidence=(*question.evidence, *marks, *(
             f"answer_on:{proposition_key(f)!r}" for f in used), *(
             e for f in used if any(m.startswith("rule:") for m in f.evidence)
-            for e in f.evidence if e.startswith("answer_on:"))),
+            for e in f.evidence if e.startswith("answer_on:") or e == "rule:applied")),
             confidence=round(min(f.confidence for f in used) * 0.9, 3))
 
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
@@ -2687,6 +2713,15 @@ def _moves_on_records(
             answers, corrections, asks = search(ordered)
         elif ordered:
             answers, corrections, asks = search((*facts, *ordered))
+    from debilgi.config import thought_apply_enabled
+
+    if thought_apply_enabled() and not applying and not answers and not corrections:
+        from debilgi.language.applied import applied
+
+        # what was told of its kind, or under a condition that is met, answers of the one
+        if taken := applied(question, with_held if single is None else (
+                *facts, *(f for f in with_held if f.clause_kind == CONTENT_ROLE))):
+            answers, corrections, asks = search((*facts, *taken))
     guesses: dict = {}
     if rules or any(_guessed(f) for _, used in answers.values() for f in used) or any(
             _guessed(f) for f in facts):

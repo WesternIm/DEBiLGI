@@ -16,6 +16,7 @@ NAMES = frozenset({"Name", "Surn", "Patr"})
 _NOMINAL = frozenset({"noun", "pronoun"})
 _THING = frozenset({"noun"})
 _PLACES = frozenset({"nominative", "accusative"})
+_RARELY = 0.2  # so seldom is a word something else that the line may take it for a thing
 _ADDING = frozenset({"и", "или", "либо", "да"})
 _CUTS = frozenset(",;:—–-()«»\"!?.…")
 
@@ -248,8 +249,9 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     best, best_score = None, None
     # a word that is as often no thing at all («раз», «как») is not made to do something
     doers = [(i, r) for i in free for r in options[i] if _agrees(r, doing) and (
-        chosen[i].case == "nominative" or not any(
-            o.part_of_speech not in _NOMINAL | {"adjective"} for o in alternatives[i]))]
+        chosen[i].case == "nominative" or sum(
+            o.score for o in alternatives[i] if o.part_of_speech not in _NOMINAL | {"adjective"})
+        < _RARELY * sum(o.score for o in alternatives[i]))]
     # «кто», «я», «он» have a form for a doer alone: where one agrees, it is the doer
     sure = [(i, r) for i, r in doers if r.part_of_speech == "pronoun" and len(
         {o.case for o in options[i]}) == 1]

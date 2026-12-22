@@ -155,6 +155,9 @@ class _Line:
                 i + 1 == len(self.tokens)):
             return ConceptArgument(replace(self.lexeme(i, every), part_of_speech="pronoun"),
                                    preposition=marker, grammatical_case="genitive")
+        if marker is None and (amount := self.amount(i)) is not None:  # «больше 1000 рублей»
+            return replace(amount[0], grammatical_case="genitive") if (
+                amount[1] == len(self.tokens)) else None
         found = self.thing(i, "nominative" if marker else "genitive")
         if found is None or found[1] != len(self.tokens):
             return None
@@ -443,6 +446,35 @@ def _scale(thought: ClauseThought):
     return None
 
 
+def _number(argument: ConceptArgument) -> Fraction | None:
+    """The number an amount holds: 1000 of «1000 рублей»."""
+    numbers = [m.surface for m in argument.modifiers if _NUMBER.fullmatch(m.surface)]
+    return Fraction(numbers[0].replace(",", ".")) if len(numbers) == len(
+        argument.modifiers) == 1 else None
+
+
+def _against_amount(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
+    """«Сумма больше 1000 рублей?» by the number told last of the same thing."""
+    held, scale = _places(question), _scale(question)
+    limit = held["comparison"]
+    if scale[1] not in _WAY or "subject" not in held:
+        return ()
+    for fact in reversed(facts):
+        theirs = _places(fact)
+        told = theirs.get("predicate_complement" if question.predicate_class == "copular"
+                          else "direct_object")
+        if (told is None or fact.clause_kind != "statement" or fact.negated or set(theirs) - {
+                "subject"} != {r for r, a in theirs.items() if a is told}
+                or fact.predicate.lemma != question.predicate.lemma
+                or told.head.lemma != limit.head.lemma or "subject" not in theirs
+                or _who(theirs["subject"]) != _who(held["subject"])
+                or (value := _number(told)) is None):
+            continue
+        over = (value - _number(limit)) * _WAY[scale[1]] > 0
+        return (_made(question, held["subject"], limit, not over, (fact,), False),)
+    return ()
+
+
 def _measured(thought: ClauseThought):
     """(scale, holder, value, measure) of a number told: «Вася весит 95 кг», «Рост Ани 170 см»
     (the measure «рост Ани» stands on the scale too)."""
@@ -521,7 +553,7 @@ def _orders(facts) -> dict:
             continue
         held, scale = _places(fact), _scale(fact)
         if scale is not None and {"subject", "comparison"} <= set(held) and (
-                held["comparison"].head.lemma != _ALL):
+                held["comparison"].head.lemma != _ALL and _number(held["comparison"]) is None):
             scale, way = _same_way(scale)
             a, b = (held["subject"], held["comparison"])[::way]
             orders.setdefault(scale, _Order()).put(
@@ -589,6 +621,8 @@ def follows(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
     held, scale = _places(question), _scale(question)
     if scale is None or question.clause_kind != "question" or "subject" not in held:
         return ()
+    if "comparison" in held and _number(held["comparison"]) is not None:
+        return _against_amount(question, facts)
     orders = _orders(facts)
     scale, asked_way = _same_way(scale)
     pairs = {s: o.pairs() for s, o in orders.items()}
