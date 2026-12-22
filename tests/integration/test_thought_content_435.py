@@ -79,8 +79,10 @@ def test_a_positive_word_is_never_an_attack(flag_on):
 
 # ------------------------------------------------------------------- R and the escalation
 async def test_an_unknown_noun_after_an_attack_is_hostile_and_adds_the_irritation_in_force(
-    db, flag_on,  # noqa: F811
+    db, flag_on, monkeypatch,  # noqa: F811
 ):
+    # with it a first jab is half a blow until something shows what it was (test_banter)
+    monkeypatch.delenv("DEBILGI_THOUGHT_WEIGHT", raising=False)
     await said(db, 1, "ты долбоёб?", ago=timedelta(seconds=40))
     first = await irritation_reading(db, ev("a", "ты долбоёб?"), "ты долбоёб?")
     assert first.value > 0.5 and first.hostile

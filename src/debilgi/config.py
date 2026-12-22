@@ -259,6 +259,17 @@ def thought_grounds_enabled() -> bool:
         "DEBILGI_THOUGHT_GROUNDS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_weight_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WEIGHT=1``: a word weighs what the people of the server show it weighs,
+    and on whom it lands (``cognition.word_weight``). Its sign is learned at night from how they
+    use it (and, while their lines are few, from a book); «ты тупой» lands on the agent, «тупой
+    нож» on a knife. Whether such a word was an attack or play is read from what followed it
+    (``cognition.banter``): laughter, the history of that very pair, the next line. Off: the sign
+    of a word is its place in the lists of ``social.signals`` or its likeness to one of them."""
+    return os.environ.get("DEBILGI_THOUGHT_WEIGHT", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_order_enabled() -> bool:
     """``DEBILGI_THOUGHT_ORDER=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a statement worded with
     its subject behind the verb («Пьёт Маша кофе.») never beats the same plan in the neutral
