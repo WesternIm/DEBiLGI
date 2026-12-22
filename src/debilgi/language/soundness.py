@@ -232,11 +232,11 @@ def _by_words(thought, names):
     if subject is not None and thought.predicate.lemma == "быть" and dict(
             thought.predicate.features).get("tense", "present") == "present" and (
             subject.head.part_of_speech == "noun") and (
-            any(r.part_of_speech == "verb" for r in _readings(subject.head)[:2])
+            any(r.part_of_speech == "verb" and r.is_known for r in _readings(subject.head)[:2])
             or _strange(subject.head) and told is not None
             and told.head.part_of_speech == "participle"
             or not any(r.is_known for r in _readings(subject.head)) and any(
-                r.part_of_speech == "verb" for r in _readings(subject.head))):
+                r.part_of_speech == "verb" and r.tense for r in _readings(subject.head))):
         yield "may_be_a_doing"  # «вали в Китай», «покекала с вашего»
     if subject is not None and told is not None and thought.predicate.lemma == "быть" and (
             subject.head.part_of_speech == "noun") and told.head.part_of_speech in {
@@ -506,7 +506,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
                     _readings(a.head)[0].part_of_speech == "adjective"
                     and _readings(a.head)[0].is_known):
                 yield "torn"  # «любой рукой»
-            if after.surface.casefold() == a.head.surface.casefold() and _strange(a.head) and (
+            if role == "subject" and _strange(a.head) and (
+                    after.surface.casefold() == a.head.surface.casefold()) and (
                     before.part_of_speech == "noun"):
                 yield "whose_it_is"  # «банда распиздяев»
         if thing is not None and before.surface.casefold() == thing.head.surface.casefold() in {

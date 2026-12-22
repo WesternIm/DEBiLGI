@@ -118,3 +118,43 @@ def test_what_turns_an_answer_over_is_said_with_it(monkeypatch, told, said):
     asked, = read_thoughts("Петя ходит в школу?", perspective="user")
     assert [realize_thought(t)[0].text for k, t in moves_on_records(asked, facts * 2)
             if k == "answer"] == [said]
+
+
+@pytest.mark.parametrize(("line", "why"), [
+    ("Оля не уверена, что завод работает.", "what someone is unsure of is no fact"),
+    ("Он пришёл, чтобы кран не протёк.", "what is wanted is no fact"),
+    ("Не все кошки любят воду.", "«not all» is not «all not»"),
+    ("Тем не менее Петя купил хлеб.", "«не» of another word denies nothing"),
+    ("Миллион раз видел эту картину.", "how often is no one who does"),
+    ("Мб лежал в подвале.", "a shortened word is no one who does"),
+    ("Это будет снегопад или как Грузия с Турцией.", "a likeness tells of something else"),
+    ("Премию завода и армии подняли.", "what «and» joins shares a place"),
+    ("Их зарплаты отдали в банк.", "«их» says whose, not what"),
+    ("Успел посмотреть второй сезон.", "the thing seen is no one who sees"),
+    ("В них белка знаешь сколько!", "a question inside tells nothing"),
+    ("Любой рукой можно открыть дверь.", "a quality torn off its thing"),
+])
+def test_what_the_line_does_not_say_is_not_kept(line, why):
+    for thought in read_thoughts(line, perspective="other"):
+        roles = {d.role: d.argument.head.surface.casefold() for d in thought.dependencies}
+        if thought.clause_kind != "statement":
+            continue
+        said = (thought.negated, thought.predicate.lemma, roles.get("subject"),
+                roles.get("direct_object"))
+        assert said not in {
+            (False, "работать", "завод", None), (True, "протечь", "кран", None),
+            (True, "любить", "кошки", "воду"), (True, "купить", "петя", "хлеб"),
+            (False, "видеть", "раз", "картину"), (False, "видеть", "миллион", "картину"),
+            (False, "лежать", "мб", None), (False, "быть", "грузия", None),
+            (False, "поднять", "армии", None), (False, "отдать", "зарплаты", "их"),
+            (False, "успеть", "сезон", None), (False, "знать", "ты", None)}, why
+        assert roles.get("indirect_object") != "любой", why
+
+
+@pytest.mark.parametrize("line", [
+    "Пришло письмо.", "Вчера выпал снег.", "У Пети красивая машина.", "Петя был женат на Оле.",
+    "Суд может отменить решение.", "Это была маленькая змейка.", "Геймплей очень хороший.",
+    "Настало время Чака Норриса.", "Я мужик - я не плачу.", "Петя боится собак.",
+    "Оля живёт в Омске, а Петя в Туле."])
+def test_plain_lines_are_kept(line):
+    assert read_thoughts(line, perspective="other"), line
