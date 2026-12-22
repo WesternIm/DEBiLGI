@@ -52,7 +52,8 @@ def sentences_of(text: str) -> tuple[str, ...]:
 
 def kept_whole(thought) -> bool:
     """The thought holds a piece, a mark, a time or an amount kept as it was said."""
-    return any(d.role in {UNREAD, TIME} or d.argument.head.part_of_speech == "number" or "count" in dict(d.argument.head.features) or any(
+    return any(d.role in {UNREAD, TIME} or d.argument.head.part_of_speech == "number"
+               or "count" in dict(d.argument.head.features) or any(
         m.part_of_speech == "mark" for m in d.argument.postmodifiers)
                for d in thought.dependencies)
 
@@ -170,8 +171,10 @@ def nothing_lost(thoughts, text: str, say_back, perspective: str) -> tuple:
     lost: dict[int, list[str]] = {}
     for found in re.finditer(r"[^,;:.!?…()]+", without_marks_kept(text)):
         piece = found.group().strip()
-        tokens = analyze_structured_utterance(piece).tokens if piece else ()
-        if len(tokens) < 2 or tokens[0].part_of_speech != "preposition" or any(
+        tokens = analyze_structured_utterance(without_marks(
+            piece.replace("\u2024", "."))[0]).tokens if piece else ()
+        if len(tokens) < 2 or tokens[0].part_of_speech != "preposition" or (
+                _phrase_end(tokens, 1) != len(tokens)) or any(
                 t.part_of_speech in _BOUND - {"participle", "adverb"} for t in tokens) or not any(
                 t.part_of_speech == "noun" for t in tokens) or any(
                 t.surface.casefold() in held for t in tokens[1:] if t.part_of_speech in {
@@ -346,7 +349,8 @@ def _marked(thoughts, marks, structure):
 
     def joined(d):
         after = []
-        described = d.argument.head.part_of_speech in {"adjective", "participle", "verb"}
+        described = d.argument.head.part_of_speech in {
+            "adjective", "participle", "verb", "pronoun"}
         for word in (d.argument.head, *d.argument.postmodifiers):
             if word is not d.argument.head:
                 after.append(word)

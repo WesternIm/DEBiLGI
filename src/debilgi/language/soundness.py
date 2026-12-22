@@ -48,7 +48,7 @@ def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
     from debilgi.language.time_spans import without_time
     from debilgi.language.unread_parts import sentences_of, without_marks
 
-    found = [d for d in (*_by_form(thought), *_by_doing(thought))]
+    found = [*_by_form(thought), *_by_doing(thought), *_by_who(thought)]
     sentences = sentences_of(text)
     word = thought.predicate.surface.casefold()
     for sentence in sentences:
@@ -145,6 +145,37 @@ def _by_form(thought):
                 yield "owner_form"
 
 
+_SPANS = frozenset({"раз", "год", "лето", "минута", "час", "день", "неделя", "месяц", "секунда"})
+
+
+def _by_who(thought):
+    """What the one who does cannot be made of."""
+    for d in thought.dependencies:
+        if d.role in _FORMS and len(d.argument.head.surface) == 1 and (
+                d.argument.head.surface.isalpha() and d.argument.head.lemma not in _TALKERS):
+            yield "a_letter"  # «и т. д.», «=Р»
+        if d.role == "unread" and any(r.part_of_speech == "preposition" for r in (
+                DEFAULT_MORPHOLOGY.parse_word(d.argument.head.surface.casefold().split()[-1]))[:1]
+                ) and len(d.argument.head.surface.split()) > 1:
+            yield "torn"  # «в свежее к»
+    subject = _roles(thought).get("subject")
+    if subject is None:
+        return
+    if subject.head.lemma in _SPANS and any(
+            m.part_of_speech == "number" or m.lemma in {"миллион", "тысяча"}
+            for m in (*subject.modifiers, subject.head)) or (
+            subject.head.lemma in {"миллион", "тысяча"} and any(
+                m.lemma in _SPANS for m in subject.postmodifiers)):
+        yield "how_often"  # «миллион раз уже видел»
+    if any(m.part_of_speech in {"number", "preposition"} or m.part_of_speech == "pronoun"
+           and "nominative" not in _cases(m) and m.lemma not in {"который"}
+           or m.part_of_speech == "mark" and len(m.surface.split()) > 1 and any(
+               x.part_of_speech == "pronoun" or "Apro" in x.grammemes
+               for x in DEFAULT_MORPHOLOGY.parse_word(m.surface.casefold().split()[-1])[:1])
+           for m in subject.postmodifiers):
+        yield "more_than_one_said"  # «друг до этого 3 года её»
+
+
 def _takes(word) -> bool | None:
     """Whether a doing is done to something; ``None`` where the dictionary does not say."""
     told = {g for r in _readings(word)[:1] for g in r.grammemes} & {"tran", "intr"}
@@ -209,7 +240,15 @@ def _clause_of(thought, structure, word):
 
 
 def _by_line(thought, structure, clause, among_others: bool, beside):
-    tokens = structure.tokens[clause.token_start:clause.token_end]
+    start = clause.token_start
+    if start and structure.tokens[start - 1].lemma in {"и", "или"}:
+        # «пенсию МВД и армии подняли»: what «and» joins to the clause with no doing of its own
+        behind = start - 1
+        while behind and structure.tokens[behind - 1].surface not in _BREAKS | {".", "!", "?"}:
+            behind -= 1
+        if not any(t.part_of_speech == "verb" for t in structure.tokens[behind:start]):
+            start = behind
+    tokens = structure.tokens[start:clause.token_end]
     held = set()
     every = (thought, *beside)
     for word in (*(t.predicate for t in every), *(
@@ -301,10 +340,27 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
         yield "doing_not_said"  # «помоему» is no «помоем»
     apart = {w.casefold() for d in thought.dependencies if d.role == "unread"
              for w in _WORDS.findall(d.argument.head.surface)}
+    heads = {role: {t_role.head.surface.casefold() for other in every for name, t_role in (
+        _roles(other).items()) if name == role} for role in ("subject", "direct_object")}
     for left, joins, right in zip(tokens, tokens[1:], tokens[2:], strict=False):
-        if joins.lemma in {"и", "или"} and left.surface.casefold() in apart and any(
-                right.surface.casefold() == a.head.surface.casefold() for a in roles.values()):
-            yield "joined_to_unread"  # «про Флэша и Стрелу»
+        if joins.lemma not in {"и", "или"}:
+            continue
+        for role, a in roles.items():
+            if right.surface.casefold() != a.head.surface.casefold():
+                continue
+            if left.surface.casefold() in apart or left.part_of_speech == "noun" and (
+                    role in heads and left.surface.casefold() not in heads[role]
+                    and left.surface.casefold() not in {
+                        w.surface.casefold() for w in (*a.modifiers, *a.postmodifiers)}):
+                yield "joined_to_else"  # «про Флэша и Стрелу», «пенсию МВД и армии подняли»
+    if thought.negated and any(t.surface.casefold() == "не" and after.lemma in {
+            "весь", "каждый", "всякий", "всегда"} for t, after in zip(
+                tokens, tokens[1:], strict=False)):
+        yield "not_all"  # «не все являются» is not «все не являются»
+    if any(t.lemma == "что" and after.surface == "," and "что" in {
+            a.head.lemma for a in roles.values()} for t, after in zip(
+                tokens, tokens[1:], strict=False)):
+        yield "calls_out"  # «Че, мерещится уже?»
     subject = roles.get("subject")
     if subject is None:
         return
@@ -317,6 +373,12 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
             for n in map(normalize_chat_token, (t.surface for t in tokens))) and not (
                 subject.head.surface.isupper()):
         yield "a_drawn_out_sound"  # «эммм»
+    told = roles.get("predicate_complement")
+    if told is not None and _named(told.head) and _named(subject.head) and any(
+            t.surface.casefold() == subject.head.surface.casefold()
+            and after.surface.casefold() == told.head.surface.casefold()
+            for t, after in zip(tokens, tokens[1:], strict=False)):
+        yield "one_name"  # «был Альберт Эйнштейн»
     if "action_complement" in roles and _twin(subject):
         acted_on = roles["action_complement"].head.surface.casefold()
         after = [t.surface.casefold() for t in tokens]
