@@ -4225,6 +4225,8 @@ def infer_meanings(
             continue  # (roles) a guess the person refuted is no rule
         if record.kind == "fact":
             for thought in record.conclusions:
+                if thought.clause_kind == "content":
+                    continue  # said only under a condition or by someone: no fact to infer from
                 proofs.setdefault(
                     proposition_key(thought),
                     MeaningProof(thought, (record.source_event_id,), claim_ids=record.claim_ids),

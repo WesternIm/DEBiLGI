@@ -3059,7 +3059,8 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     current = extract_meanings(context.prompt, context.source_event_id or "current_turn")
     # An explicit state update in this turn replaces the older same scoped atom.
     updates = {
-        proposition_key(t, signed=False) for r in current if r.kind == "fact" for t in r.conclusions
+        proposition_key(t, signed=False) for r in current if r.kind == "fact"
+        for t in r.conclusions if t.clause_kind != "content"
     }
     retained = tuple(
         replace(
@@ -3109,7 +3110,9 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 )
                 for r in meanings
                 if r.kind == "fact"
-                and any(proposition_key(t) == proposition_key(thought) for t in r.conclusions)
+                and any(t.clause_kind != "content"
+                        and proposition_key(t) == proposition_key(thought)
+                        for t in r.conclusions)
             )
         return records
 

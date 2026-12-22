@@ -14,7 +14,7 @@ from debilgi.language.semantic_graph import (
     read_thoughts,
 )
 
-_FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "BELIEFS", "READING", "CONDITIONS")
+_FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "BELIEFS", "ROLES", "CONDITIONS")
 
 
 @pytest.fixture(autouse=True)
