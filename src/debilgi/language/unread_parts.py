@@ -27,6 +27,7 @@ _CODE = r"(?=[\w./-]*\d)[\w./-]*\w%?"
 _MARK = re.compile(
     rf"(?:\s+от\s+\d[\d./-]*\d(?:\s*г\.)?|\s*\([^()]{{1,60}}\)|\s+№\s*[\w./-]*\w|\s+{_QUOTED}"
     rf"|\s+(?:[А-ЯЁA-Z]\.\s?){{1,2}}(?=\W|$)|\s+\d+(?:[./-]\w+)+(?=\s|$)"
+    rf"|\s+(?:[A-Z][A-Za-z\d]{{0,5}}|[a-z])(?:[+\u2013\u2014-]+(?!\w))?(?=\s*(?:[\s,.;:!?)]|$))"
     rf"|\s+{_CODE}(?!\s*,\s*\d)(?=\s*(?:[,.;:!?)]|$)))")
 _THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)")
 _SHORTENED = re.compile(r"\b[^\W\d_]*[А-ЯЁA-Z]{2}[^\W\d_]*\b")
@@ -89,6 +90,12 @@ def without_marks(text: str) -> tuple[str, tuple[Mark, ...]]:
     return kept + text[end:], tuple(mark for _, mark in joined)
 
 
+def _as_mark(before: str, text: str) -> Mark | None:
+    """``text`` as what is said of the last word of ``before``."""
+    word = _WORD_BEFORE.search(before)
+    return None if word is None else _mark(before, word.group(), text)
+
+
 def _mark(before: str, word: str, text: str) -> Mark:
     said = [w.casefold() for w in re.findall(r"[^\W\d_][\w-]*", before)]
     return Mark(word.casefold(), said.count(word.casefold()), text)
@@ -97,14 +104,22 @@ def _mark(before: str, word: str, text: str) -> Mark:
 def read_in_parts(text: str, read, analyze, say_back, perspective: str) -> tuple:
     """The thoughts of a line the reader gave nothing for, sentence by sentence. ``read`` reads a
     line, ``analyze`` gives its structure, ``say_back`` turns a piece to the one it is said to."""
+    from debilgi.language.line_core import read_core
+
     sentences = sentences_of(text)
 
     def told(sentence: str) -> tuple:
-        return (len(sentences) > 1 and read(sentence)) or _read_sentence(
+        return (len(sentences) > 1 and read(sentence)) or read_core(
+            sentence, whole, analyze, say_back, perspective) or _read_sentence(
             sentence, read, analyze, say_back, perspective)
 
-    def fully(sentence: str) -> tuple:
+    def whole(sentence: str) -> tuple:
         return read(sentence) or _read_sentence(sentence, read, analyze, say_back, perspective)
+
+    def fully(sentence: str) -> tuple:
+        return read(sentence) or read_core(
+            sentence, whole, analyze, say_back, perspective) or _read_sentence(
+            sentence, read, analyze, say_back, perspective)
 
     return tuple(dict.fromkeys(
         thought for sentence in sentences if sentence.strip()
@@ -112,11 +127,33 @@ def read_in_parts(text: str, read, analyze, say_back, perspective: str) -> tuple
             sentence, fully, analyze) or in_degree(sentence, fully)))
 
 
+def read_heart(text: str, read, analyze, say_back, perspective: str) -> tuple:
+    """The thoughts of the hearts of the sentences of a line (``line_core``)."""
+    from debilgi.language.line_core import read_core
+
+    def whole(sentence: str) -> tuple:
+        return read(sentence) or _read_sentence(sentence, read, analyze, say_back, perspective)
+
+    return tuple(dict.fromkeys(
+        thought for sentence in sentences_of(text) if sentence.strip()
+        for thought in read_core(sentence, whole, analyze, say_back, perspective)
+        or _read_sentence(sentence, read, analyze, say_back, perspective)))
+
+
 def _span(tokens, at: int, step: int):
     """The thing beside «and» with what describes and counts it: (first, last + 1, the thing)."""
+    from debilgi.language.line_core import _forms
+
     i, thing = at, None
+    while step < 0 < i and not re.search("[а-яё]", tokens[i].surface.casefold()) and (
+            tokens[i].surface not in {",", ".", ";", "—", "–"}):
+        i -= 1  # «из водорода H+ и остатка»
     while 0 <= i < len(tokens):
         part = tokens[i].part_of_speech
+        if step > 0 and part == "noun" and i + 1 < len(tokens) and tokens[
+                i + 1].part_of_speech == "noun" and (
+                    _forms(tokens[i], "adjective") & _forms(tokens[i + 1], "noun")):
+            part = "adjective"  # «и старого кирпича»
         if part == "noun" and thing is None:
             thing = i
             if step > 0:
@@ -146,7 +183,11 @@ def _each_of_two(text: str, read, analyze) -> tuple:
     def end(i: int) -> int:
         return starts[i] + len(tokens[i].surface)
 
-    lines = (text[:starts[at]] + text[end(right[1] - 1):].lstrip(),
+    past = right[1]  # what stands after the second of them is its own: «остатка A—»
+    while past < len(tokens) and re.fullmatch(r"[a-z\d]+|[+—–-]", tokens[past].surface) and (
+            past > right[1] or tokens[past].surface.isalnum()):
+        past += 1
+    lines = (text[:starts[at]] + text[end(past - 1):].lstrip(),
              text[:starts[left[0]]] + text[starts[right[0]]:])
     doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
     many = len(doing) == 1 and dict(doing[0].grammatical_features).get("number") == "plural"
@@ -412,12 +453,19 @@ def _pieces(text: str, structure):
     reader found no place for whose form says it neither does nor is done to. The longest come
     first, so nothing is torn in two.
     What stands between a thing and the doing is said of that thing (``owned``)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.semantic_graph import _token_starts
 
     starts, tokens = _token_starts(structure), structure.tokens
     doings = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
-    if not starts or len(doings) != 1:
+    # «дверь закрыта ключом», «понятие было введено Петровым»: what was done is the doing
+    undergone = [t for t in tokens if "PRTS" in t.grammemes] if not any(
+        t.lemma != "быть" for t in doings) else []
+    if not starts or len(undergone or doings) != 1:
         return  # of two doings nothing tells which one a piece belongs to
+    # «этот газ называют водородом»: with something else done to, it is what it is called
+    done_to = any(t.part_of_speech == "noun" and t.semantic_role == "unassigned_content" and dict(
+        t.grammatical_features).get("case") == "accusative" for t in tokens)
     doing = next((t.index for t in tokens if t.part_of_speech == "verb"), len(tokens))
     found = []
     for i, token in enumerate(tokens):
@@ -429,8 +477,11 @@ def _pieces(text: str, structure):
         elif token.part_of_speech == "noun" and after and text[starts[i]].isupper() and dict(
                 token.grammatical_features).get("case") == "nominative":
             found.append((i, i + 1, True))  # «компания Вектор»: what the thing is called
+        elif token.lemma == "себя" and token.semantic_role == "unassigned_content":
+            found.append((i, i + 1, False))  # «представляет собой»
         elif token.part_of_speech in {"noun", "adjective"} and (
-                token.semantic_role == "unassigned_content"):
+                token.semantic_role == "unassigned_content" or (undergone or done_to) and dict(
+                    token.grammatical_features).get("case") == "instrumental"):
             first = i
             while first and tokens[first - 1].part_of_speech == "adjective":
                 first -= 1
@@ -441,6 +492,11 @@ def _pieces(text: str, structure):
                 continue  # a part of something longer is not torn off it
             after = after and first == i and token.part_of_speech == "noun"
             case = dict(token.grammatical_features).get("case")
+            if token.part_of_speech == "adjective" and before is not None and (
+                    before.part_of_speech == "verb") and any(
+                    r.features().get("case") == "instrumental"
+                    for r in DEFAULT_MORPHOLOGY.parse_word(token.surface)):
+                case = "instrumental"  # «такую кислоту называют слабой»
             # who does and what is done to are the heart of a thought and never set aside
             # (a thing in the genitive with no owner or count may well be what is done to)
             if after and case == "genitive" or case in {"instrumental", "dative"}:
@@ -467,6 +523,8 @@ def _phrase_end(tokens, at: int) -> int | None:
                 break
             end = joined.index + 1
             continue
+        if token.lemma == "же" and i > at and tokens[i - 1].part_of_speech == "adjective":
+            continue  # «в то же время»
         if not token.surface[:1].isalnum() or (
                 token.part_of_speech in _BOUND - {"participle"}):
             break
@@ -479,6 +537,9 @@ def _phrase_end(tokens, at: int) -> int | None:
             break
         if nominal:
             end, form = i + 1, form or case
+    if end is None:  # «перед барабанным»: what is described was named before
+        while at < len(tokens) and tokens[at].part_of_speech == "adjective":
+            at, end = at + 1, at + 1
     return end
 
 
@@ -487,10 +548,12 @@ def _marked(thoughts, marks, structure):
     from debilgi.language.productive_nlg import ConceptLexeme
 
     placed = set()
+    standing = {d.argument.head.surface.casefold() for t in thoughts for d in t.dependencies}
 
     def fits(mark, word, role) -> bool:
-        if mark.word not in {word.surface.casefold(), word.lemma}:
-            return False
+        if mark.word not in {word.surface.casefold(), word.lemma} or (
+                mark.word != word.surface.casefold() in standing and mark.word in standing):
+            return False  # («технология … проще технологии»: each piece at its own form)
         said = [t for t in structure.tokens if t.surface.casefold() == mark.word]
         if len(said) < 2:
             return True

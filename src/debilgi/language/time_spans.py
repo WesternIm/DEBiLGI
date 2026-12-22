@@ -13,7 +13,7 @@ from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 TIME = "time"
 # the calendar of the language: what time is counted in, and what its days and months are called
 _UNITS = frozenset({"секунда", "минута", "час", "день", "сутки", "неделя", "месяц", "год",
-                    "полчаса", "полгода", "лето", "век"})
+                    "полчаса", "полгода", "лето", "век", "десятилетие", "столетие", "тысячелетие"})
 _MONTHS = frozenset({"январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август",
                      "сентябрь", "октябрь", "ноябрь", "декабрь"})
 _DAYS = frozenset({"понедельник", "вторник", "среда", "четверг", "пятница", "суббота",
@@ -159,6 +159,9 @@ def _with_preposition(words, i) -> int | None:
         return at + 1
     if (day := _date(words, at)) is not None:
         return day
+    if _YEAR.fullmatch(words[at].text) and at + 1 < len(words) and words[at + 1].low == "г":
+        inside = at + 3 < len(words) and words[at + 2].text == "."  # «с 1978 г. в США»
+        return at + 3 if inside else at + 2
     if _YEAR.fullmatch(words[at].text) and (at + 1 == len(words) or not any(
             r.part_of_speech == "noun" and r.lemma != "год" for r in words[at + 1].readings[:1])):
         return at + 2 if at + 1 < len(words) and words[at + 1].as_noun({"год"}) else at + 1

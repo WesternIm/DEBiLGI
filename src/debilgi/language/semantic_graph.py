@@ -164,6 +164,8 @@ def _lexeme(
 
     if thought_parts_enabled() and "COMP" in token.grammemes and lemma != surface:
         features["degree"] = "comparative"  # «дом больше» is not «дом большой»
+    if thought_parts_enabled() and "Supr" in token.grammemes:
+        features["degree"] = "superlative"  # «простейший» is not «простой»
     return ConceptLexeme(
         lemma,
         surface,
@@ -697,6 +699,13 @@ def read_thoughts(
 
     text = _in_full(text)
     if thought_parts_enabled():
+        from debilgi.language.line_core import named_again, unknown_names, with_names
+
+        line = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
+        if names := unknown_names(line.text, line):
+            return tuple(named_again(t, names) for t in read_thoughts(
+                with_names(line.text, names), perspective=perspective, heard=heard,
+                before=before))
         text = _with_commas(text)
     thoughts = _read_thoughts(text, perspective=perspective, heard=heard, before=before)
     from debilgi.config import (
@@ -754,6 +763,14 @@ def read_thoughts(
         view = turned_thought if perspective == "user" else None
         kept = sound([t for t in thoughts if t not in recalled], line, view) or sound(
             () if recalled else owed(line, conditioned, analyze_structured_utterance), line, view)
+        if not kept and not recalled and isinstance(text, str):
+            # what was read speaks against the line: its heart alone may still be told
+            from debilgi.language.unread_parts import _each_of_two, read_heart
+
+            kept = sound(_each_of_two(
+                line, conditioned, analyze_structured_utterance), line, view) or sound(read_heart(
+                    line, conditioned, analyze_structured_utterance, _said_to_speaker,
+                    perspective), line, view)
         if not recalled:
             kept = said_through(line, kept, conditioned)
         kept = tuple(t for t in thoughts if t in recalled or t in kept) + tuple(
@@ -1045,6 +1062,9 @@ def _apposed(structure: StructuredUtterance, perspective: str) -> tuple:
             continue
         if not (_forms(left) & _forms(right)):
             continue  # a noun and a name in apposition agree in case and number
+        if whole and any({"Name", "Surn"} & set(r.grammemes) and "Fixd" in r.grammemes
+                         for r in DEFAULT_MORPHOLOGY.parse_word(left.lemma)):
+            continue  # «Генри Кавендиш» is one name, whatever else «генри» may be
         if whole and _case_of(right) == "genitive" != _case_of(left):
             continue  # «брата Оли»: whose brother, not a brother called so
         start = left.index
@@ -4610,6 +4630,17 @@ def extract_meanings(
 
     results = []
     parts = thought_parts_enabled()
+    if parts:
+        from debilgi.language.line_core import named_again, unknown_names, with_names
+
+        line = structure or analyze_structured_utterance(text)
+        if names := unknown_names(text, line):
+            return tuple(replace(
+                r, text=with_names(r.text, {own: known for known, own in names.items()}),
+                premises=tuple(named_again(t, names) for t in r.premises),
+                conclusions=tuple(named_again(t, names) for t in r.conclusions))
+                for r in extract_meanings(with_names(text, names), source_event_id,
+                                          perspective=perspective))
 
     def held_in_parts(line: str) -> bool:
         """(parts) what only reads with a piece of it kept word for word is a fact as it stands."""
@@ -4715,8 +4746,9 @@ def extract_meanings(
                     sentence == text) else sentence, perspective=perspective)
                 if not kept:
                     continue  # what the line speaks against is no fact read another way either
-                from debilgi.language.soundness import sound
+                from debilgi.language.soundness import settled, sound
 
+                thoughts = tuple(map(settled, thoughts))
                 told = {proposition_key(t) for t in kept}
                 thoughts = tuple(t for t in thoughts if proposition_key(t) in told or sound(
                     (t,), sentence, turned_thought if perspective == "user" else None))

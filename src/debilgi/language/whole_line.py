@@ -170,6 +170,26 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     free = [i for i in words if not held[i]]
     before = {i: _before(i, start, chosen) for i in words}
     second = {i for i in free if _second_doing(i, start, chosen, at)}
+    for i in words:
+        # «высокую популярность имеет …»: what describes a thing shows its form
+        if i > start and chosen[i - 1] is not None and chosen[i - 1].part_of_speech in {
+                "adjective", "participle"} and options[i][0].part_of_speech == "noun":
+            shown = {(r.case, r.number) for r in alternatives[i - 1]
+                     if r.part_of_speech in {"adjective", "participle"} and r.case}
+            fit = [r for r in options[i] if (r.case, r.number) in shown]
+            options[i] = fit or options[i]
+    for i in words:
+        # «Генри Кавендиш»: a name with one form for everything goes by the name beside it
+        if i - 1 not in options or not any(NAMES & r.grammemes for r in options[i - 1]):
+            continue
+        named = [r for r in options[i] if NAMES & r.grammemes or not any(
+            o.is_known for o in alternatives[i])]  # a surname no dictionary holds
+        shared = {r.case for r in named} & {
+            r.case for r in options[i - 1] if NAMES & r.grammemes}
+        if shared and any("Fixd" in r.grammemes for r in (*named, *options[i - 1])):
+            options[i] = [r for r in named if r.case in shared]
+            options[i - 1] = [r for r in options[i - 1]
+                              if NAMES & r.grammemes and r.case in shared]
 
     def prior(i, r) -> float:
         own = likely(i, r)
@@ -365,6 +385,16 @@ def _second_doing(i, start, chosen, at) -> bool:
 
 def _dress(alternatives, chosen, start, end):
     """What describes a thing goes in the form of the thing."""
+    for i in range(start, end - 1):
+        if chosen[i] is not None and chosen[i].part_of_speech == "adverb":
+            of = next((r for r in chosen[i + 1:end] if r is None or r.part_of_speech not in {
+                "adjective", "participle"}), None)
+            thing = next((a for a in alternatives[i] if a.part_of_speech == "noun"
+                          and a.is_known and a.case == "instrumental"), None)
+            if thing and of is not None and of.part_of_speech == "noun" and any(
+                    r is not None and _finite(r) for r in chosen[start:i]) and (
+                    of.case == "genitive" and of.number == "plural"):
+                chosen[i] = thing  # «обладает рядом свойств»: nothing is «near of properties»
     for i in range(end - 2, start - 1, -1):
         r, thing = chosen[i], chosen[i + 1]
         if r is not None and thing is not None and r.part_of_speech == "particle" and (
@@ -372,6 +402,13 @@ def _dress(alternatives, chosen, start, end):
             # «все дети ушли»
             chosen[i] = r = next((a for a in alternatives[i] if a.lemma == "весь"
                                   and a.case == thing.case and a.number == "plural"), r)
+        if r is not None and thing is not None and r.part_of_speech == "noun" == (
+                thing.part_of_speech) and r.case != "nominative" and (
+                    r.case == thing.case or {r.case, thing.case} == {"genitive", "accusative"}):
+            # «из старого кирпича», «двух больных котят»: no old one, a brick that is old
+            chosen[i] = r = next((a for a in alternatives[i] if a.part_of_speech == "adjective"
+                                  and a.case == thing.case and a.number == thing.number
+                                  and (thing.number == "plural" or a.gender == thing.gender)), r)
         if (r is None or thing is None or r.part_of_speech not in {"adjective", "participle"}
                 or thing.part_of_speech not in {"noun", "adjective", "participle"}
                 or not r.case or r.case == thing.case):

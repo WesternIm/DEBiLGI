@@ -1330,6 +1330,27 @@ class PropositionMemory:
                     if t.clause_kind == "statement" and t.predicate_class == "copular"]
             if len(read) == 1:
                 thought = read[0]
+        from debilgi.config import thought_parts_enabled
+
+        if thought is whole is not None and not structure.corrections and thought_parts_enabled():
+            # (parts) memory holds what the line was read to say with all of it weighed, never a
+            # reading of its own: «Лавуазье получал водород» is not kept the other way round
+            from debilgi.language.line_core import unknown_names
+            from debilgi.language.semantic_graph import conditional, turned_thought
+            from debilgi.language.soundness import sound
+
+            def told(line) -> list:
+                return [t for t in read_thoughts(line, perspective="user")
+                        if t.clause_kind == "statement" and not conditional(t)]
+
+            line = _written(event) or structure.text
+            by_capitals = _named_inside(line) or unknown_names(line, structure)
+            if (by_capitals or proposition_key(thought) not in map(
+                    proposition_key, told(structure))) and (
+                    proposition_key(thought) not in map(proposition_key, read := told(line))):
+                thought = None if read else next(iter(sound((thought,), line, turned_thought)),
+                                                 None)
+                thoughts.extend(read)
         if whole is None and _fragments_on():
             # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
             # whole line is not one fact, the thought reader reads it clause by clause; what is
@@ -1344,7 +1365,7 @@ class PropositionMemory:
                 thought = None
         if thought:
             thoughts.append(thought)
-        elif not structure.corrections and not thoughts:
+        elif not structure.corrections and not thoughts and whole is None:
             # Preserve the conservative sentence adapter for multi-sentence inputs.
             for sentence in proposition_sentences(structure.text):
                 if sentence == structure.text:

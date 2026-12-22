@@ -586,7 +586,9 @@ def realize_thought(
         return tuple(replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
             f" {more}{end[1]}"), s.text, count=1))
             for s in realize_thought(bare, patterns, limit=limit)) if more else ()
-    surfaces = _realize_thought_deterministic(thought, patterns, limit=limit)
+    surfaces = tuple(
+        replace(s, text=re.sub(r",+(\s*[.!?…]*)\s*$", r"\1", s.text)) if "," in s.text[-4:] else s
+        for s in _realize_thought_deterministic(thought, patterns, limit=limit))
     from debilgi.language import grammarian
 
     if not grammarian.enabled() or not surfaces or thought.predicate_class == "dialogue_act":
@@ -1143,7 +1145,8 @@ def _render_argument(
         # (roles) an action inside another («бросить курить»): said as it is, unchanged
         return " ".join((argument.preposition or "", argument.head.lemma)).strip()
     if ("degree", "comparative") in argument.head.features:
-        return argument.head.surface.casefold()  # «старше», «больше»: one form, never «большой»
+        # «старше», «значительно больше»: one form, never «большой»
+        return " ".join(m.surface for m in (*argument.modifiers, argument.head)).casefold()
     head_features = _inferred_head_features(argument.head)
     requested: dict[str, str] = {}
     if case:
@@ -1152,7 +1155,7 @@ def _render_argument(
         requested["number"] = head_features["number"]
     if argument.head.part_of_speech in {"adjective", "participle"} and head_features.get("gender"):
         requested["gender"] = head_features["gender"]
-    inflection_base = argument.head.lemma
+    inflection_base = _degree_kept(argument.head)
     name_reading = DEFAULT_MORPHOLOGY.best(inflection_base)
     from debilgi.config import thought_inference_enabled
 
@@ -1163,7 +1166,9 @@ def _render_argument(
         # (inference) a name as its own lemma («Света», not «свет»), a place's name too
         from debilgi.language.semantic_graph import named
 
-        proper_name = proper_name or named(inflection_base)
+        proper_name = proper_name or named(inflection_base) or any(
+            m.part_of_speech == "as_said" and m.surface[:1].isupper()
+            for m in argument.modifiers)  # «Генри Кавендиш»
     if proper_name:
         inflection_base = inflection_base[:1].upper() + inflection_base[1:]
     if argument.head.part_of_speech == "participle":
@@ -1219,7 +1224,8 @@ def _render_argument(
     ):
         modifier_features["animacy"] = head_features["animacy"]
     modifiers = tuple(
-        DEFAULT_MORPHOLOGY.inflect(item.lemma, **modifier_features) or item.surface
+        item.surface if item.part_of_speech == "as_said" else
+        DEFAULT_MORPHOLOGY.inflect(_degree_kept(item), **modifier_features) or item.surface
         for item in argument.modifiers
     )
     postmodifiers = tuple(item.surface for item in argument.postmodifiers)
@@ -1229,7 +1235,11 @@ def _render_argument(
         postmodifiers = tuple(
             surface[:1].upper() + surface[1:] if named(item.lemma) else surface
             for item, surface in zip(argument.postmodifiers, postmodifiers, strict=True))
-    phrase = " ".join((*modifiers, head, *postmodifiers)).strip()
+    phrase = " ".join((*modifiers, head, *postmodifiers)).strip().replace(" ,", ",")
+    if postmodifiers and postmodifiers[-1].startswith(",") or any(
+            ", " in p and m.features for p, m in zip(
+                postmodifiers, argument.postmodifiers, strict=True) if m.part_of_speech == "mark"):
+        phrase += ","  # what a comma opened, a comma closes, unless the line ends there
     preposition = preposition_allomorph(argument.preposition, phrase)
     from debilgi.config import thought_parts_enabled
 
@@ -1242,6 +1252,11 @@ def _render_argument(
 
 # These take the plain form: «благодаря ему», «вопреки ей».
 _DATIVE_BY_ORIGIN = frozenset({"благодаря", "вопреки", "согласно", "навстречу", "подобно"})
+
+
+def _degree_kept(word: ConceptLexeme) -> str:
+    """What a word is inflected from: «простейший» stays so, its lemma is only «простой»."""
+    return word.surface.casefold() if ("degree", "superlative") in word.features else word.lemma
 
 
 def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:
