@@ -366,7 +366,7 @@ class ConceptWeb:
     def read(self, line: str, language: str) -> Said | None:
         """A line as a thought made of nodes and roles, with no language in it."""
         clause = self._clause(line, language)
-        if clause is None:
+        if clause is None or not self._understood(clause, language):
             return None
 
         reader, senses = self.readers.get(language), {}
@@ -383,6 +383,14 @@ class ConceptWeb:
         return thought and Said(thought, language, line, senses, clause.state, kinds, any(
             word in self.names[node].get(language, ()) for node in senses
             for spoken, word in self._by_sound if spoken == language))
+
+    def _understood(self, clause: Clause, language: str) -> bool:
+        """The place of its words alone makes no thought of a line: what is done has to be a word
+        known in this language. A line of another language looks like one with every word
+        strange («Kýr drekkr vatn» told as Turkish)."""
+        reader = self.readers.get(language)
+        return reader is None or reader.concept(clause.doing, "doing") is not None or (
+            self.node(language, clause.doing) is not None)
 
     def tell(self, line: str, language: str) -> Said | None:
         """Take a line as said; nothing where it is not read."""

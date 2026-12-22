@@ -488,6 +488,14 @@ def realize_thought(
     before. The network's surface, when accepted, stands first and the deterministic ones
     follow as alternatives for the reader check of the composer.
     """
+    condition = next((d for d in thought.dependencies if d.role == "condition"), None)
+    if condition is not None:
+        # what holds only under a condition is never said without it
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not condition))
+        under = condition.argument.head.surface
+        return tuple(replace(s, text=f"{s.text.rstrip(' .!?…')}, {under}.")
+                     for s in realize_thought(bare, patterns, limit=limit))
     surfaces = _realize_thought_deterministic(thought, patterns, limit=limit)
     from debilgi.language import grammarian
 

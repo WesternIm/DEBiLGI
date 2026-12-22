@@ -34,6 +34,7 @@ from debilgi.language.productive_nlg import (
     identity_graph,
 )
 from debilgi.language.structured_utterance import (
+    _SUBORDINATE_MARKERS,
     StructuredUtterance,
     TokenInterpretation,
     analyze_structured_utterance,
@@ -636,11 +637,134 @@ def read_thoughts(
         thoughts = tuple(t for t in thoughts if not (_implied_past(t, text) and any(
             dict(o.features).get("gender") in {None, dict(t.predicate.features).get("gender")}
             for o in others)))
-    from debilgi.config import thought_ears_enabled
+    from debilgi.config import thought_conditions_enabled, thought_ears_enabled
 
+    if thoughts and thought_conditions_enabled():
+        thoughts = _under_conditions(text if isinstance(text, StructuredUtterance) else
+                                     analyze_structured_utterance(text), thoughts, perspective)
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts
+
+
+CONDITION_ROLE = "condition"
+_CONDITIONAL = frozenset(k for k, v in _SUBORDINATE_MARKERS.items() if v == "advcl:condition")
+_WHENEVER = frozenset(k for k, v in _SUBORDINATE_MARKERS.items() if v == "advcl:time")
+
+
+def _under_conditions(structure: StructuredUtterance, thoughts, perspective: str) -> tuple:
+    """(``DEBILGI_THOUGHT_CONDITIONS``) What a line says only under a condition is marked with it
+    and is a content, no fact: «если идёт дождь, Петя сидит дома» does not say he sits at home.
+    What the condition itself says is not told as so either. «Когда» with nothing past in the
+    line says the same («когда идёт дождь, …»); of something past it tells what was."""
+    if any(t.clause_kind == "question" for t in thoughts):
+        return thoughts  # a supposition put to the hearer is read by its own reader
+    said = [t for t in structure.tokens if t.surface[:1].isalnum()]
+    markers = _CONDITIONAL if any(
+        dict(t.grammatical_features).get("tense") == "past" for t in said) else (
+        _CONDITIONAL | _WHENEVER)
+    marker = next((t for t in said if t.surface.casefold() in markers), None)
+    if marker is None:
+        return thoughts
+    text, at = structure.text, _token_starts(structure)
+    if not at:
+        return ()
+    start = at[marker.index]
+    parent = next((k.parent_clause_index for k in structure.clause_links if k.relation in {
+        "advcl:condition", "advcl:time"}), None)
+    pieces = _clause_texts_by_index(structure)
+    if any(t.index < marker.index and t.part_of_speech not in _LINKING for t in said):
+        condition, main = text[start:], text[:start]
+    elif parent in pieces and pieces[parent] in text[start:]:
+        cut = text.index(pieces[parent], start)
+        condition, main = text[start:cut], text[cut:]
+    else:
+        condition, _, main = text[start:].rpartition(",")
+    condition = re.sub(r"[\s,;]+то$", "", condition.strip(" ,;.!…—–-"), flags=re.I)
+    if not condition or not main.strip(" ,;.!…—–-"):
+        return ()
+    condition = _said_to_speaker(condition, perspective)
+    if condition is None:
+        return ()
+    under = {proposition_key(t) for t in _read_thoughts(
+        main.strip(" ,;—–-"), perspective=perspective)}
+    node = SemanticDependency(CONDITION_ROLE, ConceptArgument(ConceptLexeme(
+        condition.casefold(), condition[:1].lower() + condition[1:], "clause")))
+    return tuple(replace(t, clause_kind="content", dependencies=(*t.dependencies, node))
+                 for t in thoughts if proposition_key(t) in under)
+
+
+def _said_to_speaker(text: str, perspective: str) -> str | None:
+    """The words of a speaker said back to them («если я найду деньги» — «если ты найдёшь
+    деньги»); ``None`` where a word has no form for that."""
+    if perspective != "user":
+        return text
+    structure = analyze_structured_utterance(text)
+    starts = _token_starts(structure)
+    if not starts:
+        return None
+    turned, end = [], 0
+    for token in structure.tokens:
+        features = dict(token.grammatical_features)
+        said = token.surface
+        other = {"first": "second", "second": "first"}.get(features.get("person"))
+        if token.part_of_speech == "verb" and features.get("mood") == "imperative":
+            return None
+        if token.part_of_speech == "verb" and other:
+            said = DEFAULT_MORPHOLOGY.inflect(token.lemma, person=other, **{
+                k: features[k] for k in ("number", "tense") if features.get(k)})
+        elif token.part_of_speech != "verb" and (
+                counterpart := deictic_counterpart(token.lemma)):
+            form = {k: features[k] for k in ("case", "number", "gender") if features.get(k)}
+            said = counterpart if token.surface.casefold() == token.lemma else (
+                DEFAULT_MORPHOLOGY.inflect(counterpart, **form))
+        if said is None:
+            return None
+        at = starts[token.index]
+        turned += [structure.text[end:at], said]
+        end = at + len(token.surface)
+    said = "".join((*turned, structure.text[end:]))
+    # «ко мне», «обо мне» — «к тебе», «о тебе»
+    said = re.sub(r"\b(к|с|о|в|от|над|перед)о\s+(?=те?об|теб)", r"\1 ", re.sub(
+        r"\bобо\s+(?=теб)", "о ", said))
+    return re.sub(r"\bоб?\s+(?=мне\b)", "обо ", re.sub(
+        r"\b(к|с|в|от|над|перед)\s+(?=мн)", r"\1о ", said))
+
+
+_LINKING = frozenset({"conjunction", "particle", "interjection"})
+
+
+def _token_starts(structure: StructuredUtterance) -> dict[int, int]:
+    """Where each token stands in the text."""
+    low, cursor, starts = structure.text.lower(), 0, {}
+    for token in structure.tokens:
+        found = low.find(token.surface.lower(), cursor) if token.surface else -1
+        if found < 0:
+            return {}
+        starts[token.index] = found
+        cursor = found + len(token.surface)
+    return starts
+
+
+def conditional(thought: ClauseThought) -> bool:
+    return any(d.role == CONDITION_ROLE for d in thought.dependencies)
+
+
+def _on_condition(question: ClauseThought, told) -> tuple:
+    """No fact answers, but something told under a condition does: the answer with every
+    condition it was told under («Петя сидит дома, если идёт дождь»)."""
+    answers = {}
+    for fact in told:
+        if not conditional(fact):
+            continue
+        answer = _answered_by(question, replace(fact, clause_kind="statement"))
+        if answer is not None:
+            node = next(d for d in fact.dependencies if d.role == CONDITION_ROLE)
+            answer = replace(answer, dependencies=(*answer.dependencies, node), evidence=(
+                *question.evidence, f"answer_on:{proposition_key(fact)!r}"),
+                confidence=round(fact.confidence * 0.9, 3))
+            answers.setdefault(proposition_key(answer), answer)
+    return tuple(("answer", a) for a in answers.values())
 
 
 _PEOPLE_IN_TALK = frozenset({"я", "ты", "мы", "вы"})
@@ -1990,6 +2114,9 @@ def moves_on_records(
     if corrections:
         answer, used = corrections[0]
         return ("answer", answer), *steps(used)
+    on_condition = _on_condition(question, with_held)
+    if on_condition:
+        return on_condition
     ranked = sorted(guesses.values(), key=lambda item: (-item[0].confidence, len(item[1])))
     if ranked and (len(ranked) == 1 or ranked[0][0].confidence > ranked[1][0].confidence):
         answer, used = ranked[0]
@@ -3878,6 +4005,13 @@ def extract_meanings(
                 results.append(
                     _record(source_event_id, sentence, "condition", premises, conclusions)
                 )
+            from debilgi.config import thought_conditions_enabled
+
+            if thought_conditions_enabled():
+                under = tuple(t for t in read_thoughts(sentence, perspective=perspective)
+                              if conditional(t))
+                if under:
+                    results.append(_record(source_event_id, sentence, "fact", (), under))
             continue
         match = re.search(r"\b(?:это\s+когда|означает,?\s+что|значит,?\s+что)\b", lower)
         if match:

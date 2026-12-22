@@ -371,6 +371,16 @@ def thought_revision_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_conditions_enabled() -> bool:
+    """``DEBILGI_THOUGHT_CONDITIONS=1`` (with ``DEBILGI_THOUGHT_BELIEFS``): what is said under a
+    condition («если идёт дождь, Петя сидит дома») is kept with it and is no fact without it;
+    it answers a question only together with the condition, and only when no fact does. A
+    holding thought whose content was not understood («довожу до сведения, что …») is not kept
+    either. Off: the condition is dropped and the rest taken as told, as before."""
+    return thought_beliefs_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_CONDITIONS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_beliefs_enabled() -> bool:
     """``DEBILGI_THOUGHT_BELIEFS=1``: a thought someone holds or tells («Вася думает, что Тимур
     врёт») is read as an object of its own in the web: the holding thought takes it as its

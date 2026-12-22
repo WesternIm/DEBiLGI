@@ -127,3 +127,9 @@ def test_an_empty_web_does_not_break():
     assert web.ask("Кто живёт в Омске?", "ru") is None
     web.learn_language("kk", [])
     assert web.read("сәлем", "kk") is None
+
+
+def test_another_language_is_not_taken_for_a_known_one(web):
+    for line in ("Kýr drekkr vatn", "Hundr sér kött", "Maðr etr brauð"):
+        assert web.tell(line, "tr") is None
+    assert web.told == []
