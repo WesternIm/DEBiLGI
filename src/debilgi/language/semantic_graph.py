@@ -698,6 +698,13 @@ def read_thoughts(
     from debilgi.config import thought_fragments_enabled, thought_parts_enabled
 
     text = _in_full(text)
+    from debilgi.config import thought_scales_enabled
+
+    if thought_scales_enabled() and thought_parts_enabled():
+        from debilgi.language.scales import read_ordered
+
+        if ordered := read_ordered(text if isinstance(text, str) else text.text, perspective):
+            return ordered
     if thought_parts_enabled():
         from debilgi.language.line_core import named_again, unknown_names, with_names
 
@@ -2143,8 +2150,9 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
     if len(other) != 1 or other[0] == "subject":
         return None
     role = other[0]
-    if _COMPARED in held[role].head.features and role == "predicate_complement":
-        return None  # that he is older than someone says nothing of «старый?»
+    if _COMPARED in held[role].head.features and role == "predicate_complement" or (
+            role == "comparison"):
+        return None  # that he is older than someone says nothing of «старый?», nor of others
     return replace(asked, clause_kind="statement", negated=False, dependencies=tuple(
         replace(d, argument=replace(held[role], preposition=d.argument.preposition
                                     or held[role].preposition))
@@ -2658,8 +2666,20 @@ def _moves_on_records(
         return answers, corrections, asks
 
     answers, corrections, asks = search(facts)
+    from debilgi.config import thought_scales_enabled
+
+    if thought_scales_enabled():
+        from debilgi.language.scales import against_one, follows
+
+        ordered = follows(question, facts)
+        if against_one(question) is False:
+            # «Кто выше всех?» is not answered by who is higher than one of them
+            answers, corrections, asks = search(ordered)
+        elif ordered:
+            answers, corrections, asks = search((*facts, *ordered))
     guesses: dict = {}
-    if rules or any(_guessed(f) for f in facts):
+    if rules or any(_guessed(f) for _, used in answers.values() for f in used) or any(
+            _guessed(f) for f in facts):
         for key, (_answer, used) in list(answers.items()):
             if any(_guessed(f) for f in used):
                 guesses[key] = answers.pop(key)
@@ -4664,7 +4684,7 @@ def extract_meanings(
 ) -> tuple[MeaningRecord, ...]:
     if isinstance(text, StructuredUtterance):
         structure, text = text, text.text
-    from debilgi.config import thought_parts_enabled
+    from debilgi.config import thought_parts_enabled, thought_scales_enabled
     from debilgi.language.left_out import SAID_THROUGH
     from debilgi.language.unread_parts import kept_whole, sentences_of
 
@@ -4698,6 +4718,13 @@ def extract_meanings(
             or (parts and _guess_read(sentence))
         ):
             continue
+        if parts and thought_scales_enabled():
+            from debilgi.language.scales import read_ordered
+
+            if told := tuple(t for t in read_ordered(sentence, perspective)
+                             if t.clause_kind == "statement"):
+                results.append(_record(source_event_id, sentence, "fact", (), told))
+                continue
         if any(mark in sentence for mark in ('"', "«", "»", "№")) and held_in_parts(sentence):
             continue
         if any(mark in sentence for mark in ('"', "«", "»")):

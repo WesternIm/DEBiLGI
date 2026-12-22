@@ -2253,6 +2253,16 @@ class PropositionMemory:
         if reconcile and self_query(query):
             await self.project_agent_sources(event)
         result = await self.query_claims(query, reconcile=reconcile)
+        from debilgi.config import thought_scales_enabled
+
+        if thought_scales_enabled() and isinstance(result, Known):
+            from debilgi.language.scales import told_to
+
+            answering = told_to(text or event.meaning.text, result.claims)
+            if answering is not None and len(answering) < len(result.claims):
+                # («Сумма счёта больше суммы договора?» is not answered by the one sum alone)
+                result = replace(result, claims=answering) if answering else Unknown(
+                    query, reports=result.reports)
         if not self_query(query):
             checked = await self._own_action_check(event, text, query, reconcile=reconcile)
             if checked is not None:

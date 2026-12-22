@@ -753,6 +753,10 @@ def _realize_thought_deterministic(
     # «Матч отменили», «Пете подарили часы»: with no one named, what it is done to comes first
     first = next((role for role in ("indirect_object", "direct_object") if role in role_values),
                  None) if ("unnamed", "true") in role_values["subject"].head.features else None
+    if first is None and thought.predicate_class == "copular" and "subject" in role_values and (
+            "indirect_object" in role_values
+            and ("indeclinable", "true") in role_values["subject"].head.features):
+        first = "indirect_object"  # «Ане 20 лет»: whom it is told of, then how many
     for pattern in () if first else patterns:
         if (
             not pattern.valid
@@ -976,7 +980,7 @@ def _realize_order(
                 if governor is not None
                 else _case_for_role(thought.predicate.lemma, role, argument)
             )
-            standard = role_values.get("predicate_complement")
+            standard = role_values.get(heads.get(role) or "predicate_complement")
             if role == "comparison" and standard is not None and (
                     ("degree", "comparative") in standard.head.features):
                 # «старше Пети», «старше, чем Петя»: beside «more» it is no likeness

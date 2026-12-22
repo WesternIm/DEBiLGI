@@ -104,6 +104,23 @@ def addressee_does(text: str) -> bool:
         for c in structure.clauses)
 
 
+def _asks_on_its_own(text: str) -> bool:
+    """(``DEBILGI_THOUGHT_SCALES``) «Какой рост у Оли?» right after the agent's «Рост Ани 170 см»:
+    read as a question, it names a thing and whose it is, so it asks of that, not of the words
+    just said («какой рост?» does)."""
+    from debilgi.config import thought_scales_enabled
+
+    if not thought_scales_enabled() or "?" not in text:
+        return False
+    from debilgi.language.semantic_graph import read_thoughts
+
+    return any(
+        t.clause_kind == "question" and sum(
+            w.part_of_speech == "noun" for d in t.dependencies
+            for w in (d.argument.head, *d.argument.postmodifiers)) >= 2
+        for t in read_thoughts(text))
+
+
 def analyze_turn_form(
     text: str, *, addressed: bool = False, address_evidence: tuple[str, ...] = (),
     follows_bot: bool = False, previous_bot_text: str = "",
@@ -176,6 +193,7 @@ def analyze_turn_form(
         or "не" in words and bool(set(words) & {"понял", "поняла", "понимаю", "понятно"})
         and bool(set(words) & {"ты", "тебя", "это", "я"})
     )
+    repair = repair and not _asks_on_its_own(text)
     kind = (
         "repair" if repair
         else "greeting" if "greeting" in functions and len(words) <= 3
