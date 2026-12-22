@@ -7,6 +7,7 @@ and assembles a sentence.  No complete response wording is stored here.
 
 from __future__ import annotations
 
+import re
 import hashlib
 from dataclasses import asdict, dataclass, replace
 
@@ -496,6 +497,15 @@ def realize_thought(
         under = condition.argument.head.surface
         return tuple(replace(s, text=f"{s.text.rstrip(' .!?…')}, {under}.")
                      for s in realize_thought(bare, patterns, limit=limit))
+    unread = next((d for d in thought.dependencies if d.role == "unread"), None)
+    if unread is not None:
+        # the piece no one understood is said as it was heard, never left out
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not unread))
+        return tuple(
+            replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
+                f" {unread.argument.head.surface}{end[1]}"), s.text, count=1))
+            for s in realize_thought(bare, patterns, limit=limit))
     surfaces = _realize_thought_deterministic(thought, patterns, limit=limit)
     from debilgi.language import grammarian
 

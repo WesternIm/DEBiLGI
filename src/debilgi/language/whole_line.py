@@ -25,6 +25,7 @@ class Weights:
     """What a piece of the whole is worth beside the dictionary's own likelihood (0 to 1)."""
 
     doer: float = 0.6        # a doer that agrees with the doing
+    idle: float = 0.6        # a thing that does something to nothing («протёр пол»)
     missed: float = 0.5      # no doer or no thing done to, though a word of a one-doing line
     #                          could be it
     alone: float = 0       # a thing named in a stretch with no doing
@@ -174,17 +175,27 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
         return 0.0
 
     best, best_score = None, None
-    doers = [(i, r) for i in free for r in options[i] if _agrees(r, doing)]
+    # a word that is as often no thing at all («раз», «как») is not made to do something
+    doers = [(i, r) for i in free for r in options[i] if _agrees(r, doing) and (
+        chosen[i].case == "nominative" or not any(
+            o.part_of_speech not in _NOMINAL | {"adjective"} for o in alternatives[i]))]
     # «кто», «я», «он» have a form for a doer alone: where one agrees, it is the doer
     sure = [(i, r) for i, r in doers if r.part_of_speech == "pronoun" and len(
         {o.case for o in options[i]}) == 1]
     doers = sure or [None, *doers]
     things = [(i, r) for i in free for r in options[i] if r.case == "accusative"]
+    # «заняла 5 часов»: a thing counted stands in the form its number asks for
+    things += [(i, r) for i in free for r in options[i] if r.case == "genitive"
+               and i > start and tokens[i - 1][:1].isdigit() and not (
+                   i - 1 > start and governed(i - 1))]
     for doer in doers:
         for thing in (None, *things):
             if doer and thing and doer[0] == thing[0]:
                 continue
             read, total = {}, 0.0
+            if doer and not thing and takes and "anim" not in doer[1].grammemes and (
+                    doer[1].is_known):
+                total -= w.idle
             if doings == 1:
                 total -= w.missed * ((doer is None and doers[-1] is not None)
                                      + (thing is None and takes and bool(things)))
@@ -192,11 +203,17 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
                 if doer and doer[0] == i:
                     r = doer[1]
                     total += prior(i, r) + (w.doer if doing else w.alone) + (
-                        w.place if i < at and i != asked and not opens else 0.0) + (
+                        w.place if i < at and i != asked and not opens else 0.0) - (
+                        # right after a thing a form that also says whose does say it
+                        w.whose + (w.missed if before[i] == i - 1 else 0.0)
+                        if before[i] is not None and any(
+                            o.case == "genitive" for o in options[i]) else 0.0) + (
                         w.living if "anim" in r.grammemes and r.is_known else 0.0)
                 elif thing and thing[0] == i:
                     r = thing[1]
-                    total += prior(i, r) + (w.done_to if takes else -w.extra) + (
+                    total += prior(i, r) + (w.done_to if takes else -w.extra) - (
+                        w.whose + w.idle if i < at and before[i] == i - 1 and any(
+                            o.case == "genitive" for o in options[i]) else 0.0) + (
                         w.place if i == asked or i > at and not opens else 0.0)
                 else:
                     r = max(options[i], key=lambda r: own(i, r) + linked(i, r, read))

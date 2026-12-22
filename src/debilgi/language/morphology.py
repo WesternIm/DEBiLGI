@@ -509,7 +509,7 @@ class RussianMorphology:
 
             together = read_together(
                 tokens, alternatives, selected, likely,
-                lambda index: _governing_preposition_cases(self, index, tokens, alternatives))
+                lambda index: _asked_by_preposition(self, index, tokens, alternatives))
             return tuple(self._by_her_own_name(r) for r in together)
         return tuple(selected)
 
@@ -1168,6 +1168,20 @@ def _governing_preposition_cases(
             reading.part_of_speech == "verb" and "INFN" not in reading.grammemes
             for reading in alternatives[previous]
         ):
+            break
+    return frozenset()
+
+
+def _asked_by_preposition(morphology, index: int, tokens, alternatives) -> frozenset[str]:
+    """The cases a preposition asks of the word it brings: past a number and past every word that
+    may describe («в это гуано», «на 10 постов»)."""
+    for previous in range(index - 1, max(-1, index - 5), -1):
+        expected = morphology.expected_cases(tokens[previous])
+        if expected:
+            return expected if tokens[index - 1] == tokens[previous] or not (
+                tokens[index - 1][:1].isdigit()) else frozenset({*expected, "genitive"})
+        if not tokens[previous][:1].isdigit() and not any(
+                r.part_of_speech in {"adjective", "participle"} for r in alternatives[previous]):
             break
     return frozenset()
 

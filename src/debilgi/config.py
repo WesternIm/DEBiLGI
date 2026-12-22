@@ -369,6 +369,14 @@ def thought_whole_line_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_parts_enabled() -> bool:
+    """``DEBILGI_THOUGHT_PARTS=1``: a line with a piece the reader has no place for is read
+    without it, and the piece stays with the thought word for word («договор № 42-П», «в течение
+    15 дней»). Off: such a line is not read at all."""
+    return os.environ.get("DEBILGI_THOUGHT_PARTS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_revision_enabled() -> bool:
     """``DEBILGI_THOUGHT_REVISION=1``: what was said later stands. Where people of this server
     keep one thing (``places_held_one``: where one lives), a new thing told there takes the old

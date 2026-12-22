@@ -623,6 +623,17 @@ def read_thoughts(
     from debilgi.config import thought_fragments_enabled
 
     thoughts = _read_thoughts(text, perspective=perspective, heard=heard, before=before)
+    from debilgi.config import (
+        thought_conditions_enabled,
+        thought_ears_enabled,
+        thought_parts_enabled,
+    )
+
+    def conditioned(line: str) -> tuple:
+        found = _read_thoughts(line, perspective=perspective)
+        return _under_conditions(analyze_structured_utterance(line), found, perspective) if (
+            found and thought_conditions_enabled()) else found
+
     if thoughts and thought_fragments_enabled():
         line = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(
             text)
@@ -637,11 +648,14 @@ def read_thoughts(
         thoughts = tuple(t for t in thoughts if not (_implied_past(t, text) and any(
             dict(o.features).get("gender") in {None, dict(t.predicate.features).get("gender")}
             for o in others)))
-    from debilgi.config import thought_conditions_enabled, thought_ears_enabled
-
     if thoughts and thought_conditions_enabled():
         thoughts = _under_conditions(text if isinstance(text, StructuredUtterance) else
                                      analyze_structured_utterance(text), thoughts, perspective)
+    if not thoughts and isinstance(text, str) and thought_parts_enabled():
+        from debilgi.language.unread_parts import read_in_parts
+
+        thoughts = read_in_parts(text, conditioned, analyze_structured_utterance,
+                                 _said_to_speaker, perspective)
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts
@@ -1492,6 +1506,26 @@ def _same_thing(a: ConceptArgument, b: ConceptArgument) -> bool:
         tuple(m.lemma for m in b.postmodifiers))
 
 
+MARK = "mark"
+
+
+def _same_marked(asked: ConceptArgument, held: ConceptArgument) -> bool:
+    """(``DEBILGI_THOUGHT_PARTS``) «Кто подписал договор?» asks of «договор № 42-П» too, «договор
+    № 43-П» does not; «Омега» is the «ТОО «Омега»» by the name it carries."""
+    marks = [m for m in held.postmodifiers if m.part_of_speech == MARK]
+    if not marks:
+        return False
+    plain = replace(held, postmodifiers=tuple(
+        m for m in held.postmodifiers if m.part_of_speech != MARK))
+    asked_marks = {m.lemma for m in asked.postmodifiers if m.part_of_speech == MARK}
+    bare = replace(asked, postmodifiers=tuple(
+        m for m in asked.postmodifiers if m.part_of_speech != MARK))
+    if _same_thing(bare, plain):
+        return asked_marks <= {m.lemma for m in marks}
+    return not bare.modifiers and not bare.postmodifiers and bare.preposition == (
+        held.preposition) and any(m.lemma.strip("«»\"“”") == bare.head.lemma for m in marks)
+
+
 def _identities(facts) -> tuple[tuple[ConceptArgument, ConceptArgument], ...]:
     """(x, y) for each «x — y» of the records where both name one thing, in both directions."""
     found = []
@@ -1520,7 +1554,8 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
     for dep in question.dependencies:
         if dep.role == question.focus_role:
             continue
-        if dep.role not in held or not _same_thing(dep.argument, held[dep.role]):
+        if dep.role not in held or not _same_thing(dep.argument, held[dep.role]) and not (
+                _same_marked(dep.argument, held[dep.role])):
             return None
     if question.focus_role is not None and (fact.negated or question.focus_role not in held):
         return None
@@ -1559,12 +1594,20 @@ def _cases_of(argument: ConceptArgument) -> frozenset:
 def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     """The question as a statement, its asked place taken from the record (yes or no: the
     record's polarity)."""
+    # (parts) what the record says word for word is said with it: the mark a thing carries, and
+    # the piece no one understood
+    held = {d.role: d.argument for d in fact.dependencies}
+    told = tuple(
+        replace(d, argument=held[d.role]) if d.role != question.focus_role and any(
+            m.part_of_speech == MARK for m in getattr(held.get(d.role), "postmodifiers", ()))
+        else d for d in question.dependencies) + tuple(
+        d for d in fact.dependencies if d.role == "unread")
     if question.focus_role is None:
-        return replace(question, clause_kind="statement", negated=fact.negated)
-    filled = next(d.argument for d in fact.dependencies if d.role == question.focus_role)
+        return replace(question, clause_kind="statement", negated=fact.negated,
+                       dependencies=told)
     return replace(question, clause_kind="statement", focus_role=None, dependencies=tuple(
-        replace(d, argument=filled) if d.role == question.focus_role else d
-        for d in question.dependencies))
+        replace(d, argument=held[d.role]) if d.role == question.focus_role else d
+        for d in told))
 
 
 def _had_one(thought: ClauseThought) -> ClauseThought:
@@ -1974,6 +2017,55 @@ def standing_facts(facts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...
 
 
 def moves_on_records(
+    question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
+    rules: tuple[LearnedRule, ...] = (), alike=None, single=None,
+) -> tuple[tuple[str, ClauseThought], ...]:
+    """``_moves_on_records``, and where nothing there answers a question that may be read the other
+    way round (``DEBILGI_THOUGHT_WHOLE_LINE``: «Что отменяет приказ?» asks what an order cancels or
+    what cancels it), the way that has an answer is the one meant."""
+    from debilgi.config import thought_whole_line_enabled
+
+    moves = _moves_on_records(question, facts, posed=posed, rules=rules, alike=alike,
+                              single=single)
+    if thought_whole_line_enabled() and (not moves or moves[0][0] == "unknown") and (
+            other := _the_other_way(question)) is not None:
+        turned = _moves_on_records(other, facts, posed=posed, rules=rules, alike=alike,
+                                   single=single)
+        if turned and turned[0][0] == "answer":
+            return turned
+    return moves
+
+
+def _the_other_way(question: ClauseThought) -> ClauseThought | None:
+    """«Что V N?» with the doer and the thing done to changed over, where neither form says which
+    is which and the verb agrees with both."""
+    roles = {d.role: d.argument for d in question.dependencies}
+    if question.focus_role not in {"subject", "direct_object"} or not {
+            "subject", "direct_object"} <= set(roles):
+        return None
+    asked = roles[question.focus_role].head
+    thing = roles[({"subject", "direct_object"} - {question.focus_role}).pop()].head
+    if asked.lemma != "что" or thing.part_of_speech != "noun" or dict(
+            question.predicate.features).get("tense") == "past":
+        return None
+    number = dict(question.predicate.features).get("number")
+    forms = {(r.case, r.number) for r in _morphology().parse_word(thing.surface.casefold())
+             if r.lemma == thing.lemma}
+    if not {("nominative", number), ("accusative", number)} <= forms:
+        return None
+    return _swapped(question)
+
+
+def _swapped(thought: ClauseThought) -> ClauseThought:
+    swap = {"subject": "direct_object", "direct_object": "subject"}
+    case = {"subject": "nominative", "direct_object": "accusative"}
+    return replace(thought, focus_role=swap.get(thought.focus_role, thought.focus_role),
+                   dependencies=tuple(replace(d, role=swap[d.role], argument=replace(
+                       d.argument, grammatical_case=case[swap[d.role]])) if d.role in swap else d
+                       for d in thought.dependencies))
+
+
+def _moves_on_records(
     question: ClauseThought, facts: tuple[ClauseThought, ...], *, posed: frozenset = frozenset(),
     rules: tuple[LearnedRule, ...] = (), alike=None, single=None,
 ) -> tuple[tuple[str, ClauseThought], ...]:
@@ -3260,7 +3352,7 @@ def parse_proposition(
         if tokens[i].part_of_speech in {"noun", "pronoun"} and tokens[i].lemma not in {"кто", "что"}
         and i not in held
     ]
-    from debilgi.config import thought_roles_enabled
+    from debilgi.config import thought_roles_enabled, thought_whole_line_enabled
 
     asked_doer = None
     if (thought_roles_enabled() and not subjects and c.question_target_index is not None
@@ -3314,6 +3406,9 @@ def parse_proposition(
     if (language and len(subjects) == 1 and subjects[0].part_of_speech == "noun"
             and person_source is not None and not c.direct_object_indices
             and dict(person_source.grammatical_features).get("person") in {"first", "second"}
+            # («Блин, читаю»: what stands before a comma is not the verb's)
+            and not (thought_whole_line_enabled() and any(
+                t.surface == "," for t in tokens[subjects[0].index:person_source.index]))
             and any(r.lemma == subjects[0].lemma and r.features().get("case") == "accusative"
                     for r in DEFAULT_MORPHOLOGY.parse_word(subjects[0].surface))):
         # «Любишь театр?»: a verb of the first or second person does not agree with a noun, so
@@ -3341,8 +3436,6 @@ def parse_proposition(
                 and t.semantic_role == "unassigned_content"]
         if len(left) == 1:
             objects = tuple(left)
-    from debilgi.config import thought_whole_line_enabled
-
     if (possessors and not thought_whole_line_enabled()  # there form is never silent alone
             and len(subjects) == 1 and len(objects) == 1
             and tokens[objects[0]].part_of_speech == "noun"
@@ -3689,7 +3782,9 @@ def _genitive_reading(token):
     """The word's reading as a genitive. A word with one form for every case («кофе») shows no
     genitive by its form, so it has none here."""
     return next((r for r in DEFAULT_MORPHOLOGY.parse_word(token.surface)
-                 if r.lemma == token.lemma and r.part_of_speech == "noun"
+                 # («Волковой» of «Волкова», whom the dictionary lists under «Волков»)
+                 if (r.lemma == token.lemma or "Surn" in r.grammemes
+                     and token.lemma == f"{r.lemma}а") and r.part_of_speech == "noun"
                  and r.features().get("case") == "genitive" and "Fixd" not in r.grammemes),
                 None)
 

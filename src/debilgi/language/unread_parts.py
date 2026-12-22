@@ -1,0 +1,306 @@
+"""A line is not lost because of one piece of it (``DEBILGI_THOUGHT_PARTS``).
+
+What the reader has no place for is neither thrown away nor passed over in silence: it stays with
+the thought word for word. A mark that no word is («№ 42-П», «от 12.03.2026», «Омега» in quotes)
+belongs to the thing it stands after and is said with it. A piece of words («в течение 15 дней»)
+is held as an ``unread`` part of the thought, so an answer repeats it and nobody takes the rest for
+the whole. A piece that may turn the meaning over (a denial, a condition, «только») is never set
+aside: such a line stays unread, and so does a question, since what is asked would change.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+
+UNREAD = "unread"
+_MOST_PIECES = 2
+# where a line stands in a list, which says nothing of what it tells
+_ORDER = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]|[-–—•*])\s+")
+_QUOTED = r"[«\"“][^«»\"“”]{1,60}[»\"”]"
+_CODE = r"(?=[\w./-]*\d)[\w./-]*\w%?"
+_MARK = re.compile(
+    rf"(?:\s+от\s+\d[\d./-]*\d(?:\s*г\.)?|\s*\([^()]{{1,60}}\)|\s+№\s*[\w./-]*\w|\s+{_QUOTED}"
+    rf"|\s+(?:[А-ЯЁA-Z]\.\s?){{1,2}}(?=\W|$)|\s+\d+(?:[./-]\w+)+(?=\s|$)"
+    rf"|\s+{_CODE}(?!\s*,\s*\d)(?=\s*(?:[,.;:!?)]|$)))")
+_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)")
+_SHORTENED = re.compile(r"\b[^\W\d_]*[А-ЯЁA-Z]{2}[^\W\d_]*\b")
+_NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
+_SENTENCE = re.compile(r"(?<=[^\W\d_]{2}[.!?…])\s+(?=[«\"(]?[А-ЯЁA-Z])")
+_WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
+_BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
+                    "participle", "adverb"})
+
+
+@dataclass(frozen=True)
+class Mark:
+    word: str   # the word it stood right after
+    count: int  # which of the same words of the line that is
+    text: str
+
+
+def without_marks(text: str) -> tuple[str, tuple[Mark, ...]]:
+    """The line with no marks in it, and each mark with the word it stood after."""
+    text = _ORDER.sub("", text)
+    kept, marks, end = "", [], 0
+    for found in _MARK.finditer(text):
+        kept += text[end:found.start()]
+        end = found.end()
+        word = _WORD_BEFORE.search(kept)
+        if word is None:
+            kept += found.group()
+            continue
+        marks.append((len(kept), _mark(kept, word.group(), found.group().strip())))
+    joined: list[tuple[int, Mark]] = []
+    for at, mark in marks:
+        if joined and joined[-1][0] == at:
+            joined[-1] = (at, replace(joined[-1][1], text=f"{joined[-1][1].text} {mark.text}"))
+        else:
+            joined.append((at, mark))
+    return kept + text[end:], tuple(mark for _, mark in joined)
+
+
+def _mark(before: str, word: str, text: str) -> Mark:
+    said = [w.casefold() for w in re.findall(r"[^\W\d_][\w-]*", before)]
+    return Mark(word.casefold(), said.count(word.casefold()), text)
+
+
+def read_in_parts(text: str, read, analyze, say_back, perspective: str) -> tuple:
+    """The thoughts of a line the reader gave nothing for, sentence by sentence. ``read`` reads a
+    line, ``analyze`` gives its structure, ``say_back`` turns a piece to the one it is said to."""
+    sentences = _SENTENCE.split(text)
+    return tuple(dict.fromkeys(
+        thought for sentence in sentences if sentence.strip()
+        for thought in (len(sentences) > 1 and read(sentence)) or _read_sentence(
+            sentence, read, analyze, say_back, perspective)))
+
+
+def _read_sentence(text: str, read, analyze, say_back, perspective: str) -> tuple:
+    as_written: dict[str, str] = {}  # what is said back as it was written
+    given = text
+
+    def whole(found) -> str:
+        said = found.group()
+        as_written[re.sub(r"\s", "", said)] = said
+        return re.sub(r"\s", "", said)
+
+    text = _THOUSANDS.sub(whole, text)
+    as_written |= {w.casefold(): w for w in _SHORTENED.findall(text)}
+    plain, marks = without_marks(text)
+    for line, pieces, more in _with_less(plain, analyze):
+        if line == given:
+            continue  # tried already
+        thoughts = read(line)
+        if not thoughts or (pieces or more) and not _reads_alike(
+                thoughts, analyze(plain)):
+            continue
+        if pieces and (len(thoughts) != 1 or thoughts[0].clause_kind not in {
+                "statement", "content"}):
+            return ()
+        held = [say_back(piece, perspective) for piece in pieces]
+        if None in held:
+            return ()
+        more = tuple(replace(m, text=_with_marks(m.text, marks)) for m in more)
+        inside = {m for m in marks if any(m.word in o.text.casefold().split() for o in more)}
+        every = (*marks, *more)
+        thoughts, placed = _marked(thoughts, every, analyze(line))
+        placed |= inside
+        held = [_with_marks(piece, marks) for piece in held]
+        placed |= {m for m in marks if any(
+            m.word in piece.casefold().split() for piece in pieces)}
+        placed |= {m for m in every if any(m.word in d.argument.head.surface.casefold().split()
+                                           for t in thoughts for d in t.dependencies
+                                           if d.role == "condition")}
+        if placed != set(every):
+            return ()  # a mark whose thing was not read has nothing to stay with
+        if held:
+            thoughts = tuple(_holding(t, held) for t in thoughts)
+        return tuple(_as_written(t, as_written) for t in thoughts) if as_written else thoughts
+    return ()
+
+
+def _reads_alike(thoughts, whole) -> bool:
+    """Who does and what is done to in what is left of a line are so in the whole line too:
+    «без подписи директора» set aside in part would make «директора» someone who does."""
+    cases: dict[str, set] = {}
+    for token in whole.tokens:
+        cases.setdefault(token.surface.casefold(), set()).add(
+            dict(token.grammatical_features).get("case"))
+    for d in (d for t in thoughts for d in t.dependencies):
+        seen = cases.get(d.argument.head.surface.casefold(), {None})
+        if d.role == "subject" and not seen & {None, "nominative"} or (
+                d.role == "direct_object" and seen == {"nominative"}):
+            return False
+    return True
+
+
+def _as_written(thought, as_written):
+    def said(word):
+        text = word.surface
+        for short, full in as_written.items():
+            text = re.sub(rf"(?<!\w){re.escape(short)}(?!\w)", full, text)
+        return word if text == word.surface else replace(word, surface=text)
+
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        d.argument, head=said(d.argument.head),
+        modifiers=tuple(said(m) for m in d.argument.modifiers),
+        postmodifiers=tuple(said(m) for m in d.argument.postmodifiers)))
+        for d in thought.dependencies))
+
+
+def _with_less(text: str, analyze):
+    """The line itself, then the line with one piece set aside, then with two: (line, pieces kept
+    apart, pieces that stay as marks of the word they stood after)."""
+    seen, layer = {text}, [(text, (), ())]
+    yield text, (), ()
+    asks = text.rstrip().endswith("?")
+    for _ in range(_MOST_PIECES):
+        following = []
+        for line, pieces, more in layer:
+            for start, end, owned, named in _pieces(line, analyze(line)):
+                less = re.sub(r"\s+", " ", f"{line[:start]} {line[end:]}").strip()
+                less = re.sub(r"\s+([,.;:!?])", r"\1", less)
+                if less in seen or asks and not owned:  # without a piece it asks another thing
+                    continue
+                seen.add(less)
+                piece = line[start:end]
+                if owned:
+                    word = _WORD_BEFORE.search(line[:start].rstrip())
+                    if word is None:
+                        continue
+                    entry = (less, pieces, (*more, _mark(line[:start], word.group(), piece)))
+                else:
+                    if not start and not named:  # what opened the line opens it no more
+                        piece = piece[:1].lower() + piece[1:]
+                    entry = (less, (*pieces, piece), more)
+                following.append(entry)
+                yield entry
+        layer = following
+
+
+def _pieces(text: str, structure):
+    """What of a line may be set aside: a preposition with what it brings along, a counted thing
+    or a noun the reader found no place for. The longest come first, so nothing is torn in two.
+    What stands between a thing and the doing is said of that thing (``owned``)."""
+    from debilgi.language.semantic_graph import _token_starts
+
+    starts, tokens = _token_starts(structure), structure.tokens
+    doings = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    if not starts or len(doings) != 1:
+        return  # of two doings nothing tells which one a piece belongs to
+    doing = next((t.index for t in tokens if t.part_of_speech == "verb"), len(tokens))
+    found = []
+    for i, token in enumerate(tokens):
+        after = i > 0 and tokens[i - 1].part_of_speech == "noun"
+        if token.part_of_speech == "preposition":
+            end = _phrase_end(tokens, i + 1)
+            if end is not None:
+                found.append((i, end, after and i < doing))
+        elif token.part_of_speech == "number" and i + 1 < len(tokens) and (
+                tokens[i + 1].part_of_speech == "noun"):
+            if not i or tokens[i - 1].part_of_speech != "preposition":
+                found.append((i, i + 2, False))
+        elif token.part_of_speech == "noun" and after and text[starts[i]].isupper() and dict(
+                token.grammatical_features).get("case") == "nominative":
+            found.append((i, i + 1, True))  # «компания Вектор»: what the thing is called
+        elif token.part_of_speech in {"noun", "adjective"} and (
+                token.semantic_role == "unassigned_content"):
+            first = i
+            while first and tokens[first - 1].part_of_speech == "adjective":
+                first -= 1
+            before = tokens[first - 1] if first else None
+            beside = {t.part_of_speech for t in (before, *tokens[i + 1:i + 2]) if t is not None}
+            if beside & {"preposition", "number", "conjunction"} or (
+                    token.part_of_speech == "adjective" and "noun" in beside):
+                continue  # a part of something longer is not torn off it
+            after = after and first == i and token.part_of_speech == "noun"
+            case = dict(token.grammatical_features).get("case")
+            # who does and what is done to are the heart of a thought and never set aside
+            if after or case in {"instrumental", "dative", "genitive"}:
+                found.append((first, i + 1, after))
+    for first, last, owned in sorted(found, key=lambda span: span[0] - span[1]):
+        if first and tokens[first - 1].part_of_speech in {"particle", "conjunction"}:
+            continue  # «не в этом», «лишь на словах», «и в школе»: the word before it bears on it
+        yield (starts[first], starts[last - 1] + len(tokens[last - 1].surface), owned,
+               bool(_NAMES & set(tokens[first].grammemes)))
+
+
+def _phrase_end(tokens, at: int) -> int | None:
+    """Where the phrase a preposition opens ends: past what describes its thing, the thing, whose
+    it is, and what «and» joins to it."""
+    end, form = None, None
+    for i in range(at, len(tokens)):
+        token = tokens[i]
+        case = dict(token.grammatical_features).get("case")
+        nominal = token.part_of_speech in {"noun", "pronoun", "number"}
+        if (token.part_of_speech == "conjunction" or token.surface == ",") and end == i:
+            joined = next((t for t in tokens[i + 1:] if t.part_of_speech != "adjective"), None)
+            if joined is None or joined.part_of_speech not in {"noun", "pronoun"} or dict(
+                    joined.grammatical_features).get("case") != form:
+                break
+            end = joined.index + 1
+            continue
+        if not token.surface[:1].isalnum() or (
+                token.part_of_speech in _BOUND - {"participle"}):
+            break
+        if end is not None and i >= end and (token.part_of_speech == "preposition" or (
+                nominal and case != "genitive" and token.part_of_speech != "number"
+                # «при его 22 годах»: a pronoun that says whose has its thing still to come
+                and not (tokens[end - 1].part_of_speech == "number" or dict(
+                    tokens[end - 1].grammatical_features).get("person") == "third"
+                    and case != "nominative"))):
+            break
+        if nominal:
+            end, form = i + 1, form or case
+    return end
+
+
+def _marked(thoughts, marks, structure):
+    """Each mark joined to the thing it stood after, and the marks that found their thing."""
+    from debilgi.language.productive_nlg import ConceptLexeme
+
+    placed = set()
+
+    def fits(mark, word, role) -> bool:
+        if mark.word not in {word.surface.casefold(), word.lemma}:
+            return False
+        said = [t for t in structure.tokens if t.surface.casefold() == mark.word]
+        if len(said) < 2:
+            return True
+        # the word is said more than once: its place in the line tells which one it is
+        return mark.count <= len(said) and said[mark.count - 1].semantic_role == role
+
+    def joined(d):
+        after = []
+        for word in (d.argument.head, *d.argument.postmodifiers):
+            if word is not d.argument.head:
+                after.append(word)
+            for mark in marks:
+                if fits(mark, word, d.role):
+                    placed.add(mark)
+                    after.append(ConceptLexeme(mark.text.casefold(), mark.text, "mark"))
+        return replace(d, argument=replace(d.argument, postmodifiers=tuple(after)))
+
+    made = tuple(replace(t, dependencies=tuple(joined(d) for d in t.dependencies))
+                 for t in thoughts)
+    return made, placed
+
+
+def _with_marks(piece: str, marks) -> str:
+    for mark in marks:
+        piece = re.sub(rf"(?i)\b({re.escape(mark.word)})\b",
+                       lambda m, mark=mark: f"{m[0]} {mark.text}", piece, count=1)
+    return piece
+
+
+def _holding(thought, pieces):
+    from debilgi.language.productive_nlg import (
+        ConceptArgument,
+        ConceptLexeme,
+        SemanticDependency,
+    )
+
+    said = " ".join(pieces)
+    return replace(thought, confidence=round(thought.confidence * 0.8, 3), dependencies=(
+        *thought.dependencies, SemanticDependency(UNREAD, ConceptArgument(ConceptLexeme(
+            said.casefold(), said, "clause")))))
