@@ -297,35 +297,44 @@ class ConceptWeb:
         """Each word of a line that has a sign, and on whom it lands: what someone is said to be
         lands on them, what describes a thing on the thing («тупой нож»), and a word alone on
         the one it is said to. «Not» turns what someone is round."""
+        reader = self.readers.get(language)
         said = self.read(line, language)
-        if said is None:
-            spoken = [w for w in words(line) if w[:1].isalpha()]
-            node = self._of(language, spoken[0], "who") if len(spoken) == 1 else None
-            if language == RUSSIAN and node is not None:
-                node = self._russian(telling_in_russian(line).words[0][0], "who")
-            sign = self.signs.get(node)
-            return (Landing(node, sign, "addressee", None),) if sign else ()
-        thought, found = said.thought, []
+        found = []
 
-        def lands(word: ConceptLexeme, on: str, turn: bool = False) -> None:
-            sign = self.signs.get(word.lemma)
+        def node(word: str, role: str) -> str:
+            return (self._russian(word, role) if reader is None
+                    else self._of(language, word, role))
+
+        def lands(word: str, on: str, turn: bool = False) -> None:
+            sign = self.signs.get(word)
             if not sign:
                 return
             someone = self.someone(on)
             where = self.persons.get(on) or (
                 "unknown" if someone is None else "person" if someone else "thing")
-            found.append(Landing(word.lemma, -sign if turn else sign, where,
+            found.append(Landing(word, -sign if turn else sign, where,
                                  None if on in self.persons else on))
 
-        for d in thought.dependencies:
-            head = d.argument.head
-            for kind in d.argument.modifiers:
-                lands(kind, head.lemma)
-            if said.state and d.role == "subject":
-                for word in (*said.kinds, thought.predicate):
-                    lands(word, head.lemma, thought.negated)
-            elif head.lemma not in self.persons and self.someone(head.lemma):
-                lands(head, head.lemma)
+        parts = [(node(word, role or "small"), role) for word, role in (
+            telling_in_russian(line).words if reader is None
+            else ((word, role) for word, role, _ in reader.described(line)))
+            if role != "small"]
+        if len(parts) == 1:
+            sign = self.signs.get(parts[0][0])
+            return (Landing(parts[0][0], sign, "addressee", None),) if sign else ()
+        if said is not None and said.state:
+            who = next(d.argument.head.lemma for d in said.thought.dependencies
+                       if d.role == "subject")
+            for word in (*said.kinds, said.thought.predicate):
+                lands(word.lemma, who, said.thought.negated)
+        # what stands right before the name of a thing describes it, whatever else is in the line
+        for at, (word, role) in enumerate(parts):
+            if role == "kind":
+                on = next((n for n, r in parts[at + 1:] if r != "kind"), None)
+                if on is not None and dict(parts[at + 1:]).get(on) in _THINGS:
+                    lands(word, on)
+            elif role in _THINGS and word not in self.persons and self.someone(word):
+                lands(word, word)
         return tuple(found)
 
     # reading
@@ -472,6 +481,8 @@ class _Nodes:
         return False
 
 
+# the roles of what takes part in a doing: what a word before it can describe
+_THINGS = frozenset({"who", "what", "to", "at", "from", "with", "about"})
 # who talks, in the language the first lesson starts from; the nodes then carry it to the others
 _TALKERS = {"ты": "addressee", "вы": "addressee", "я": "speaker", "мы": "speaker"}
 

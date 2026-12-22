@@ -724,8 +724,7 @@ class LanguageMarks:
     def clause(self, line: str) -> Clause | None:
         """One simple clause taken apart: the doing and what takes part in it. Nothing where a
         word's role is not sure, or the line has no doing or no doer."""
-        found = self.roles(line)
-        found = self._described(found)
+        found = self.described(line)
         said = [(w, r) for w, r, _ in found if r != "small"]
         doings = [w for w, r in said if r == "doing"]
         doing = self._one_doing(doings)
@@ -738,7 +737,8 @@ class LanguageMarks:
         said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
             doing, said, state=state, kinds=kinds,
-            negated=self._not.strongest(inside) == "not", tense=None if state else self._time.say(end),
+            negated=self._not.strongest(inside) == "not",
+            tense=None if state else self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))
 
     def _helping(self, word: str) -> bool:
@@ -748,12 +748,12 @@ class LanguageMarks:
             word not in self.means) and any(
             self.forms.shared(word, helper) > 2 for helper in self.helpers)
 
-    def _described(self, found: list[tuple[str, str, float]]) -> list[tuple[str, str, float]]:
-        """The words that only describe others, by what stands after them: before the name of a
-        thing they are its kind («добрый врач»), and last in a line where nothing is done they
-        are what someone is («врач добрый», «ол ақымақ емес»)."""
+    def described(self, line: str) -> list[tuple[str, str, float]]:
+        """``roles``, and the words that only describe others by what stands after them: before
+        the name of a thing they are its kind («добрый врач»), and last in a line where nothing
+        is done they are what someone is («врач добрый», «ол ақымақ емес»)."""
         found = [(word, "small", sure) if self._helping(word) else (word, role, sure)
-                 for word, role, sure in found]
+                 for word, role, sure in self.roles(line)]
         known = [self.concept(word, role) for word, role, _ in found]
         done = any(role == "doing" and concept in self._deeds - self.states
                    for (_, role, _), concept in zip(found, known, strict=True))
