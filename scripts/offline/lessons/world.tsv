@@ -1,0 +1,41 @@
+set	ru	kk	en	tr	asked_ru	asked_kk	asked_en	asked_tr
+seen	Марат живёт в Омске	Марат Омбыда тұрады	Marat lives in Omsk	Marat Omsk'ta yaşıyor	Где живёт Марат?	Марат қайда тұрады?	Where does Marat live?	Marat nerede yaşıyor?
+seen	Самат живёт в Лондоне	Самат Лондонда тұрады	Samat lives in London	Samat Londra'da yaşıyor	Где живёт Самат?	Самат қайда тұрады?	Where does Samat live?	Samat nerede yaşıyor?
+seen	Кошка ест рыбу	Мысық балықты жейді	The cat eats the fish	Kedi balığı yiyor	Что ест кошка?	Мысық не жейді?	What does the cat eat?	Kedi ne yiyor?
+seen	Лошадь пьёт воду	Жылқы суды ішеді	The horse drinks water	At suyu içiyor	Что пьёт лошадь?	Жылқы не ішеді?	What does the horse drink?	At ne içiyor?
+seen	Врач читает письмо	Дәрігер хатты оқиды	The doctor reads the letter	Doktor mektubu okuyor	Что читает врач?	Дәрігер не оқиды?	What does the doctor read?	Doktor ne okuyor?
+seen	Учитель работает в больнице	Мұғалім ауруханада жұмыс істейді	The teacher works in the hospital	Öğretmen hastanede çalışıyor	Где работает учитель?	Мұғалім қайда жұмыс істейді?	Where does the teacher work?	Öğretmen nerede çalışıyor?
+seen	Собака видит министра	Ит министрді көреді	The dog sees the minister	Köpek bakanı görüyor	Что видит собака?	Ит не көреді?	What does the dog see?	Köpek ne görüyor?
+seen	Мама купила велосипед	Анам велосипед сатып алды	Mother bought the bicycle	Annem bisiklet aldı	Что купила мама?	Анам не сатып алды?	What did mother buy?	Annem ne aldı?
+seen	Данияр читает книгу	Данияр кітапты оқиды	Daniyar reads the book	Daniyar kitabı okuyor	Кто читает книгу?	Кітапты кім оқиды?	Who reads the book?	Kitabı kim okuyor?
+seen	Врач пришёл из школы	Дәрігер мектептен келді	The doctor came from school	Doktor okuldan geldi	Откуда пришёл врач?	Дәрігер қайдан келді?	Where did the doctor come from?	Doktor nereden geldi?
+seen	Тимур живёт в Астане	Тимур Астанада тұрады	Timur lives in Astana	Timur Astana'da yaşıyor	Кто живёт в Астане?	Астанада кім тұрады?	Who lives in Astana?	Astana'da kim yaşıyor?
+seen	Студенты слушают музыку	Студенттер музыканы тыңдайды	Students listen to music	Öğrenciler müziği dinliyor	Что слушают студенты?	Студенттер не тыңдайды?	What do students listen to?	Öğrenciler ne dinliyor?
+seen	Бабушка варит суп	Әжем сорпа пісіреді	Grandmother cooks soup	Büyükannem çorba pişiriyor	Кто варит суп?	Сорпаны кім пісіреді?	Who cooks soup?	Çorbayı kim pişiriyor?
+seen	Президент живёт в деревне	Президент ауылда тұрады	The president lives in the village	Cumhurbaşkanı köyde yaşıyor	Где живёт президент?	Президент қайда тұрады?	Where does the president live?	Cumhurbaşkanı nerede yaşıyor?
+seen	Дети видят самолёт	Балалар ұшақты көреді	Children see the plane	Çocuklar uçağı görüyor	Что видят дети?	Балалар не көреді?	What do the children see?	Çocuklar ne görüyor?
+seen	Руслан купил машину	Руслан машина сатып алды	Ruslan bought a car	Ruslan araba aldı	Что купил Руслан?	Руслан не сатып алды?	What did Ruslan buy?	Ruslan ne aldı?
+later	Айдос живёт в Париже	Айдос Парижде тұрады	Aidos lives in Paris	Aydos Paris'te yaşıyor	Где живёт Айдос?	Айдос қайда тұрады?	Where does Aidos live?	Aydos nerede yaşıyor?
+later	Девочка пьёт молоко	Қыз сүтті ішеді	The girl drinks milk	Kız sütü içiyor	Что пьёт девочка?	Қыз не ішеді?	What does the girl drink?	Kız ne içiyor?
+later	Марина купила хлеб	Марина нан сатып алды	Marina bought bread	Marina ekmek aldı	Кто купил хлеб?	Нанды кім сатып алды?	Who bought bread?	Ekmeği kim aldı?
+later	Студент работает в банке	Студент банкте жұмыс істейді	The student works in a bank	Öğrenci bankada çalışıyor	Где работает студент?	Студент қайда жұмыс істейді?	Where does the student work?	Öğrenci nerede çalışıyor?
+later	Нурлан пришёл с базара	Нұрлан базардан келді	Nurlan came from the market	Nurlan pazardan geldi	Кто пришёл с базара?	Базардан кім келді?	Who came from the market?	Pazardan kim geldi?
+later	Брат читает газету	Аға газетті оқиды	Brother reads the newspaper	Abi gazeteyi okuyor	Что читает брат?	Аға не оқиды?	What does brother read?	Abi ne okuyor?
+later	Учитель дал Динаре книгу	Мұғалім Динараға кітап берді	The teacher gave a book to Dinara	Öğretmen Dinara'ya kitap verdi	Кому учитель дал книгу?	Мұғалім кітапты кімге берді?	Who did the teacher give a book to?	Öğretmen kitabı kime verdi?
+later	Дети смотрят фильм	Балалар фильм көреді	Children watch a film	Çocuklar film izliyor	Кто смотрит фильм?	Фильмді кім көреді?	Who watches a film?	Filmi kim izliyor?
+later	Ержан говорит с врачом	Ержан дәрігермен сөйлеседі	Erzhan talks with the doctor	Erjan doktorla konuşuyor	С кем говорит Ержан?	Ержан кіммен сөйлеседі?	Who does Erzhan talk with?	Erjan kiminle konuşuyor?
+later	Собака ест хлеб	Ит нанды жейді	The dog eats bread	Köpek ekmeği yiyor	Что ест собака?	Ит не жейді?	What does the dog eat?	Köpek ne yiyor?
+later	Алина идёт в школу	Алина мектепке барады	Alina goes to school	Alina okula gidiyor	Куда идёт Алина?	Алина қайда барады?	Where does Alina go?	Alina nereye gidiyor?
+later	Мама любит музыку	Анам музыканы жақсы көреді	Mother loves music	Annem müziği seviyor	Что любит мама?	Анам нені жақсы көреді?	What does mother love?	Annem neyi seviyor?
+fresh	Мадина живёт в Берлине	Мадина Берлинде тұрады	Madina lives in Berlin	Madina Berlin'de yaşıyor	Где живёт Мадина?	Мадина қайда тұрады?	Where does Madina live?	Madina nerede yaşıyor?
+fresh	Кошка пьёт молоко	Мысық сүтті ішеді	The cat drinks milk	Kedi sütü içiyor	Кто пьёт молоко?	Сүтті кім ішеді?	Who drinks milk?	Sütü kim içiyor?
+fresh	Виктор пишет письмо	Виктор хат жазады	Victor writes a letter	Viktor mektup yazıyor	Кто пишет письмо?	Хатты кім жазады?	Who writes a letter?	Mektubu kim yazıyor?
+fresh	Поезд пришёл из Берлина	Пойыз Берлиннен келді	The train came from Berlin	Tren Berlin'den geldi	Что пришло из Берлина?	Берлиннен не келді?	What came from Berlin?	Berlin'den ne geldi?
+fresh	Президент читает газету	Президент газетті оқиды	The president reads the newspaper	Cumhurbaşkanı gazeteyi okuyor	Что читает президент?	Президент не оқиды?	What does the president read?	Cumhurbaşkanı ne okuyor?
+fresh	Светлана работает в школе	Светлана мектепте жұмыс істейді	Svetlana works in the school	Svetlana okulda çalışıyor	Где работает Светлана?	Светлана қайда жұмыс істейді?	Where does Svetlana work?	Svetlana nerede çalışıyor?
+fresh	Бабушка любит чай	Әжем шайды жақсы көреді	Grandmother loves tea	Büyükannem çayı seviyor	Кто любит чай?	Шайды кім жақсы көреді?	Who loves tea?	Çayı kim seviyor?
+fresh	Продавец ждёт врача	Сатушы дәрігерді күтеді	The seller waits for the doctor	Satıcı doktoru bekliyor	Кого ждёт продавец?	Сатушы кімді күтеді?	Who does the seller wait for?	Satıcı kimi bekliyor?
+fresh	Марина написала письмо брату	Марина ағасына хат жазды	Marina wrote a letter to her brother	Marina kardeşine mektup yazdı	Кто написал письмо?	Хатты кім жазды?	Who wrote a letter?	Mektubu kim yazdı?
+fresh	Игроки едут в Ташкент	Ойыншылар Ташкентке барады	The players go to Tashkent	Oyuncular Taşkent'e gidiyor	Куда едут игроки?	Ойыншылар қайда барады?	Where do the players go?	Oyuncular nereye gidiyor?
+fresh	Мастер починил телефон	Шебер телефонды жөндеді	The master repaired the phone	Usta telefonu tamir etti	Что починил мастер?	Шебер нені жөндеді?	What did the master repair?	Usta neyi tamir etti?
+fresh	Мальчик видит лошадь	Бала жылқыны көреді	The boy sees the horse	Çocuk atı görüyor	Что видит мальчик?	Бала нені көреді?	What does the boy see?	Çocuk neyi görüyor?

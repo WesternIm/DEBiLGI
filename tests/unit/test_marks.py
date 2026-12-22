@@ -107,8 +107,21 @@ def test_told_in_russian_asked_in_kazakh_and_turkish(monkeypatch, taught):
     assert taught["tr"].read("Murat nerede yaşıyor?").focus_role == "location"
 
 
-def test_two_things_in_one_role_are_not_read(taught):
-    assert taught["kk"].read("Машинаны кім сатып алды?") is None
+def test_a_doing_has_one_doer_so_the_other_word_is_told_by_what_is_left(taught):
+    said = {role: word for word, role, _ in taught["kk"].roles("Машинаны кім сатып алды?")}
+    assert (said["who"], said["what"]) == ("кім", "Машинаны")
+    said = {role: word for word, role, _ in taught["en"].roles("What does the cat eat?")}
+    assert (said["what"], said["who"], said["doing"]) == ("What", "cat", "eat")
+
+
+def test_a_word_with_a_new_meaning_in_every_line_only_helps(taught):
+    assert "does" in taught["en"].helpers
+    assert "жұмыс" in taught["kk"].helpers  # «жұмыс істейді»
+    assert taught["en"].concept("does") is None
+
+
+def test_one_word_may_say_two_concepts(taught):
+    assert {"видеть", "смотреть"} <= taught["kk"].senses("көреді")
 
 
 def test_an_unsure_or_empty_line_is_not_read(taught):

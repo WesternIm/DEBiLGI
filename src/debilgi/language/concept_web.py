@@ -1,0 +1,402 @@
+"""One web of concepts for all languages: a concept is a node of its own, a word only its name.
+
+«Кошка», «мысық», «cat» and «kedi» are four names of one node. The node has no language: it is
+known by what was said of it, so what was told in one language answers a question put in
+another, also when neither of the two is Russian and when the node has no Russian name at all.
+
+How a word comes to its node:
+
+- from a lesson: a line of the new language beside a line of any language the web reads already
+  (Russian through the agent's own reader, any other through its learned marks);
+- by sound: a word nobody explained («Aydos» after «Айдос»); a word that is no name is only
+  likely the same then. Which letters of one language
+  stand for which of another is learned from the names both have for the same nodes, so there is
+  no table of letters here;
+- else it gets a node of its own, and stays an unknown word with what was said of it.
+
+Everything lives in memory: nothing is written to the base, and the live chat does not use it.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+
+from debilgi.language.marks import (
+    OPENINGS,
+    Clause,
+    LanguageMarks,
+    Telling,
+    scene,
+    telling_in_russian,
+    whole_clause,
+    words,
+)
+from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
+
+RUSSIAN = "ru"
+# a word is taken for a known name when it sounds like it this well (the mean log chance of its
+# letters), and better than like any other by the margin
+_SOUNDS = -1.0
+_AHEAD = 0.3
+_SAME = 4  # how much likelier a letter is to begin as itself
+_NAME_LETTERS = 4  # a shorter word sounds like too many others
+
+
+class Sounds:
+    """Which letters of one language stand for which of another, learned from words that name one
+    thing in both. Most such words are not alike at all; those the letters found so far make
+    alike teach the next round, so the few names («Лена» / «Lena») teach and the rest drop out."""
+
+    _STEPS = ((1, 1), (1, 0), (0, 1), (1, 2), (2, 1))
+
+    def __init__(self, pairs: Iterable[tuple[str, str]], rounds: int = 12) -> None:
+        pairs = sorted({(a, b) for a, b in pairs if len(a) > 2 and len(b) > 2})
+        self.stands: dict[tuple[str, str], float] = {}
+        self.itself = 0.0  # how often a letter both write stands for itself
+        if not pairs:
+            return
+        # at first only the place in the word is known: names begin and end together, and a
+        # letter both languages write rather stands for itself
+        near, whole = Counter(), Counter()
+        for a, b in pairs:
+            for i, x in enumerate(a):
+                for j, y in enumerate(b):
+                    weight = math.exp(-6 * abs((i + 0.5) / len(a) - (j + 0.5) / len(b)))
+                    near[x, y] += weight * (_SAME if x == y else 1)
+                    whole[x] += weight
+        self.stands = {(x, y): min(n / whole[x], 1.0) for (x, y), n in near.items()}
+        for _ in range(rounds):
+            alike = sorted((self._walk(a, b) for a, b in pairs), key=lambda w: -w[0])
+            seen, whole = Counter(), Counter()
+            for _, path in alike[:max(6, len(pairs) // 5)]:
+                for x, y in path:
+                    seen[x, y] += 1
+                    whole[x] += 1
+            self.stands = {(x, y): (n + 0.1) / (whole[x] + 1) for (x, y), n in seen.items()}
+        letters = {y for _, y in self.stands}
+        both = [x for x in {x for x, _ in self.stands} if len(x) == 1 and x in letters]
+        if both:
+            self.itself = sum(self.stands.get((x, x), 0.0) for x in both) / len(both)
+
+    def _walk(self, a: str, b: str) -> tuple[float, list[tuple[str, str]]]:
+        """The likeliest way to say ``a`` as ``b``, letter by letter, and how likely it is."""
+        best = {(0, 0): (0.0, None)}
+        for i in range(len(a) + 1):
+            for j in range(len(b) + 1):
+                for di, dj in self._STEPS:
+                    before = best.get((i - di, j - dj))
+                    if before is None:
+                        continue
+                    step = (a[i - di:i], b[j - dj:j])
+                    unseen = 0.004 if not di * dj else 0.002 if di + dj == 2 else 0.0005
+                    if step[0] == step[1]:
+                        unseen = max(unseen, self.itself)
+                    score = before[0] + math.log(self.stands.get(step, unseen))
+                    if (i, j) not in best or score > best[i, j][0]:
+                        best[i, j] = (score, step)
+        path, i, j = [], len(a), len(b)
+        while i or j:
+            step = best[i, j][1]
+            path.append(step)
+            i, j = i - len(step[0]), j - len(step[1])
+        return best[len(a), len(b)][0] / max(len(a), len(b), 1), path[::-1]
+
+    def alike(self, a: str, b: str) -> float:
+        return self._walk(a, b)[0] if self.stands else -math.inf
+
+
+@dataclass(frozen=True, slots=True)
+class Said:
+    """A line put into the web: what it says, and where it came from."""
+
+    thought: ClauseThought
+    language: str
+    line: str
+    senses: dict[str, frozenset[str]]  # each node of it → every node its word there may name
+    doubt: bool = False  # a word of it that is no name was taken for a known one by its sound
+
+
+class ConceptWeb:
+    """The nodes, their names in each language, and what was said of them."""
+
+    def __init__(self) -> None:
+        self.readers: dict[str, LanguageMarks] = {}
+        self.names: dict[str, dict[str, Counter]] = {}  # node → language → its words there
+        self.told: list[Said] = []
+        self.openings: dict[str, str] = {}  # the nodes a question leaves open → what each asks
+        self._nodes: dict[tuple[str, str], str] = {}  # (language, word) → node
+        self._sounds: dict[tuple[str, str], Sounds] = {}
+        self._by_sound: set[tuple[str, str]] = set()  # (language, word) known by sound alone
+        self._plain: set[str] = set()  # the nodes met with a small first letter: no names
+        self._made = 0
+
+    # nodes and their names
+
+    def node(self, language: str, word: str) -> str | None:
+        return self._nodes.get((language, word.casefold()))
+
+    def _new(self) -> str:
+        self._made += 1
+        node = f"c{self._made}"
+        self.names[node] = {}
+        return node
+
+    def name(self, node: str, language: str, word: str) -> None:
+        """One more word for a node."""
+        word = word.casefold()
+        self._nodes.setdefault((language, word), node)
+        self.names[node].setdefault(language, Counter())[word] += 1
+
+    def word(self, node: str, language: str) -> str | None:
+        """How a node is called in a language: its shortest word there, the one with the least
+        put on its end; ``None`` where the language has no word for it yet."""
+        heard = self.names.get(node, {}).get(language)
+        return min(heard, key=lambda w: (len(w), -heard[w], w)) if heard else None
+
+    def _sound(self, language: str, other: str) -> Sounds:
+        if (language, other) not in self._sounds:
+            self._sounds[language, other] = Sounds(
+                (self.word(node, language), self.word(node, other))
+                for node, names in self.names.items()
+                if language in names and other in names and node not in self.openings)
+        return self._sounds[language, other]
+
+    def _heard_as(self, language: str, forms: set[str]) -> str | None:
+        """The node whose name in another language sounds like this word, if one does and no
+        other nearly as well."""
+        scores = {}
+        for node, names in self.names.items():
+            if language in names or node in self.openings:
+                continue  # it has a word of its own here
+            scores[node] = max((self._sound(other, language).alike(self.word(node, other), form)
+                                for other in names for form in forms
+                                if len(form) >= _NAME_LETTERS), default=-math.inf)
+        best = sorted(scores, key=scores.get, reverse=True)[:2]
+        if not best or scores[best[0]] < _SOUNDS or (
+                len(best) > 1 and scores[best[0]] - scores[best[1]] < _AHEAD):
+            return None
+        return best[0]
+
+    def _of(self, language: str, word: str, role: str) -> str:
+        """The node a word names; a new one where nothing says which."""
+        reader = self.readers.get(language)
+        node = reader.concept(word, role) if reader else None
+        root = reader.root(word, role) if reader else word.casefold()
+        node = node or self.node(language, root) or self.node(language, word)
+        if node is None:
+            node = self._heard_as(language, {root, word.casefold()})
+            if node is None:
+                node = self._new()
+            elif word == word.casefold() or node in self._plain:
+                # «магазин» is no «magazine»: only names keep both the sound and the meaning
+                self._by_sound.add((language, root))
+            self.name(node, language, root)
+        return node
+
+    # languages
+
+    def learn_language(self, language: str, pairs: Iterable[tuple[str, str]],
+                       teacher: str = RUSSIAN, heard: Iterable[str] = ()) -> None:
+        """``pairs``: a line of the new language and the same said in ``teacher``, a language
+        the web reads already; ``heard``: lines of the new language with nothing told."""
+        pairs = list(pairs)
+        lesson = [(line, telling) for line, known in pairs
+                  if (telling := self._telling(known, teacher)) is not None]
+        for _, known in pairs:
+            self._note_plain(known, teacher)
+        reader = LanguageMarks.learn(lesson, heard, openings=self.openings)
+        for form, node in reader.means.items():
+            self.name(node, language, form)
+        self.readers[language] = reader
+        self._sounds.clear()
+
+    def forget_language(self, language: str) -> None:
+        """Take every word of a language away; the nodes stay, with what was said of them."""
+        for names in self.names.values():
+            names.pop(language, None)
+        self._nodes = {key: node for key, node in self._nodes.items() if key[0] != language}
+        self.readers.pop(language, None)
+        self._sounds.clear()
+
+    def _telling(self, line: str, language: str) -> Telling | None:
+        """What a line says, in nodes: what a lesson of another language starts from."""
+        if language == RUSSIAN:
+            told = telling_in_russian(line)
+            return Telling(tuple(
+                (self._russian(lemma, role), role) for lemma, role in told.words),
+                told.negated, told.tense, told.asked)
+        clause = self._clause(line, language)
+        if clause is None:
+            return None
+        asked = None
+        said = [(self._of(language, clause.doing, "doing"), "doing")]
+        for word, role in clause.said:
+            node = self._of(language, word, role)
+            said.append((node, role))
+            if clause.asking and node in self.openings:
+                asked = role
+        return Telling(tuple(said), clause.negated, clause.tense, asked)
+
+    def _russian(self, lemma: str, role: str | None) -> str:
+        known = self.node(RUSSIAN, lemma)
+        node = known or self._of(RUSSIAN, lemma, role or "small")
+        if known is None and lemma in OPENINGS:
+            self.openings[node] = OPENINGS[lemma]
+        return node
+
+    # reading
+
+    def _note_plain(self, line: str, language: str) -> None:
+        """Which of the words of a line, all known by now, are no names."""
+        spoken = [w for w in words(line) if w[:1].isalnum()]
+        said = ([lemma for lemma, _ in telling_in_russian(line).words]
+                if language == RUSSIAN else spoken)
+        reader = self.readers.get(language)
+        for word, name in zip(spoken, said, strict=False):
+            node = (reader and reader.concept(name)) or self.node(language, name)
+            if node and word[:1].islower():
+                self._plain.add(node)
+
+    def _clause(self, line: str, language: str) -> Clause | None:
+        if language != RUSSIAN:
+            reader = self.readers.get(language)
+            return reader.clause(line) if reader else None
+        told = telling_in_russian(line)
+        said = [(lemma, role) for lemma, role in told.words if role != "small"]
+        doings = [lemma for lemma, role in said if role == "doing"]
+        if len(doings) != 1 or any(role is None for _, role in said):
+            return None
+        return whole_clause(Clause(
+            doings[0], tuple((lemma, role) for lemma, role in said if role != "doing"),
+            told.negated, told.tense, "?" in words(line)))
+
+    def read(self, line: str, language: str) -> Said | None:
+        """A line as a thought made of nodes and roles, with no language in it."""
+        clause = self._clause(line, language)
+        if clause is None:
+            return None
+
+        reader, senses = self.readers.get(language), {}
+
+        def lexeme(word: str, role: str) -> ConceptLexeme:
+            node = (self._russian(word, role) if reader is None
+                    else self._of(language, word, role))
+            senses[node] = frozenset({node} | (reader.senses(word) if reader else set()))
+            return ConceptLexeme(node, node, _PART.get(role, "noun"))
+
+        thought = scene(clause, lexeme, self.openings, _place)
+        self._note_plain(line, language)
+        return thought and Said(thought, language, line, senses, any(
+            word in self.names[node].get(language, ()) for node in senses
+            for spoken, word in self._by_sound if spoken == language))
+
+    def tell(self, line: str, language: str) -> Said | None:
+        """Take a line as said; nothing where it is not read."""
+        said = self.read(line, language)
+        if said is not None and said.thought.clause_kind != "question":
+            self.told.append(said)
+        return said
+
+    # thinking
+
+    def ask(self, line: str, language: str) -> Answer | None:
+        """A question answered from what was told, in whatever language it was told."""
+        from debilgi.language.semantic_graph import install_binding, moves_on_records
+
+        asked = self.read(line, language)
+        if asked is None or asked.thought.clause_kind != "question":
+            return None
+        sure = () if asked.doubt else tuple(s.thought for s in self.told if not s.doubt)
+        before = install_binding(_Nodes())
+        try:
+            for guess, facts in ((False, sure), (True, tuple(s.thought for s in self.told)), (
+                    # a word of one language may stand for two nodes, and the fact or the
+                    # question took the other one
+                    True, tuple(bent for s in self.told if (bent := _bent(s, asked))))):
+                made = next((thought for kind, thought in moves_on_records(asked.thought, facts)
+                             if kind == "answer"), None)
+                if made is not None:
+                    return Answer(made, next((
+                        d.argument.head.lemma for d in made.dependencies
+                        if d.role == asked.thought.focus_role), None), guess)
+        finally:
+            install_binding(before)
+        return None
+
+    def say(self, answer: Answer, language: str) -> str | None:
+        """An answer in a language: a whole phrase in Russian, which the agent can speak, where
+        it has every word of it; else the word asked for, as it was heard there or, where it
+        never was, in any language that has it. Yes and no have no word yet: ``None``."""
+        from debilgi.language.productive_nlg import realize_thought
+
+        thought = answer.thought
+        if language == RUSSIAN and not any(
+                d.argument.modifiers or d.argument.postmodifiers for d in thought.dependencies):
+            roles = {name: role for role, name in _PLACE.items()}
+            clause = Clause(thought.predicate.lemma, tuple(
+                (d.argument.head.lemma, roles.get(d.role, d.role)) for d in thought.dependencies),
+                thought.negated, thought.semantic_time.tense)
+            if all(self.word(node, RUSSIAN) for node in (
+                    clause.doing, *(node for node, _ in clause.said))):
+                said = realize_thought(scene(clause, lambda node, role: ConceptLexeme(
+                    word := self.word(node, RUSSIAN), word, _PART.get(role, "noun")), {}))
+                if said:
+                    return said[0].text
+        if answer.node is None:
+            return None
+        return self.word(answer.node, language) or next(
+            (self.word(answer.node, other) for other in self.names[answer.node]), None)
+
+
+def _bent(said: Said, asked: Said) -> ClauseThought | None:
+    """What was told, with each word that may name what the question names in that place taken
+    so; ``None`` where that changes nothing."""
+    wanted = {d.role: d.argument.head for d in asked.thought.dependencies
+              if d.role != asked.thought.focus_role}
+
+    def taken(own: ConceptLexeme, other: ConceptLexeme | None) -> ConceptLexeme:
+        if other is None or not said.senses.get(own.lemma, frozenset()) & (
+                asked.senses.get(other.lemma, frozenset())):
+            return own
+        return replace(own, lemma=other.lemma, surface=other.surface)
+
+    fact = said.thought
+    bent = replace(fact, predicate=taken(fact.predicate, asked.thought.predicate),
+                   dependencies=tuple(replace(d, argument=replace(d.argument, head=taken(
+                       d.argument.head, wanted.get(d.role)))) for d in fact.dependencies))
+    return None if bent == fact else bent
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    thought: ClauseThought
+    node: str | None  # what fills the asked place; ``None`` for yes and no
+    guess: bool = False  # it rests on a word of two senses, or one known by its sound alone
+
+
+class _Nodes:
+    """Between thinking and the web: a node is only itself, and says no inner primitive."""
+
+    def same_family(self, a: str, b: str) -> bool:
+        return a == b
+
+    def kindred(self, a: str, b: str) -> bool:
+        return False
+
+    def means(self, concept: str, primitive: str) -> bool:
+        return False
+
+
+_PART = {"doing": "verb", "kind": "adjective", "how": "adverb"}
+_PLACE = {"who": "subject", "what": "direct_object", "how": "manner"}
+
+
+def _place(role: str, has_what: bool, lexeme: ConceptLexeme) -> tuple[str, ConceptArgument]:
+    """A role named as itself: no preposition and no case of any language."""
+    return _PLACE.get(role, role), ConceptArgument(lexeme)
+
+
+__all__ = ["RUSSIAN", "Answer", "ConceptWeb", "Said", "Sounds"]
