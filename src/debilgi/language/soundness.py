@@ -48,7 +48,8 @@ def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
     from debilgi.language.time_spans import without_time
     from debilgi.language.unread_parts import sentences_of, without_marks
 
-    found = [*_by_form(thought), *_by_doing(thought), *_by_who(thought), *_by_words(thought)]
+    found = [*_by_form(thought), *_by_doing(thought), *_by_who(thought), *_by_words(
+        thought, _written_as_names(text))]
     sentences = sentences_of(text)
     word = thought.predicate.surface.casefold()
     for sentence in sentences:
@@ -106,7 +107,7 @@ def _by_form(thought):
         kinds = {"noun", "pronoun"} | (
             {"adjective", "participle"} if d.role == "predicate_complement" else set())
         short = d.role == "predicate_complement" and any(
-            r.part_of_speech in {"adjective", "participle"} and not r.case
+            r.part_of_speech in {"adjective", "participle"} and not r.case and r.is_known
             for r in _readings(head))  # «рад», «прав»: a short form has no case
         if (needed and not argument.preposition and not short and head.part_of_speech in kinds
                 and head.surface.isalpha() and (
@@ -135,6 +136,13 @@ def _by_form(thought):
             if word.part_of_speech in {"adjective", "participle"} and own and fits and (
                     not own & fits) and not counted:
                 yield "describer_form"
+        for word in argument.modifiers:
+            if word.part_of_speech in {"adjective", "participle"} and not counted:
+                if head.lemma in {"я", "ты", "мы", "вы"} and word.lemma not in {"сам", "весь"}:
+                    yield "describes_no_one"  # «первый и последний раз я …»
+                elif head.part_of_speech == "noun" and head.surface.isalpha() and not (
+                        _may_agree(head, word)):
+                    yield "describer_form"  # «Коломойский деньги»
         for word in argument.postmodifiers:
             if word.part_of_speech == "mark" and word.surface.islower() and any(
                     r.is_known for r in _readings(word)):
@@ -162,7 +170,7 @@ def _by_who(thought):
     subject = _roles(thought).get("subject")
     if subject is None:
         return
-    if not subject.head.surface.isupper() and any(
+    if not subject.head.surface.isupper() and len(subject.head.surface) < 3 and any(
             "Abbr" in r.grammemes for r in _readings(subject.head)[:1]):
         yield "shortened"  # «мб лежал в подвале»
     if subject.head.lemma in _SPANS and any(
@@ -188,16 +196,26 @@ def _strange(word) -> bool:
     return not any(r.is_known for r in _readings(word))
 
 
-def _by_words(thought):
+def _written_as_names(text: str) -> frozenset[str]:
+    """The words with a capital that do not open a sentence."""
+    from debilgi.language.unread_parts import sentences_of
+
+    return frozenset(w.casefold() for sentence in sentences_of(text)
+                     for w in _WORDS.findall(sentence)[1:] if w[:1].isupper())
+
+
+def _by_words(thought, names):
     """How far the words themselves can be trusted: a new word may be the one who does or what is
     done to in a plain line, but it does not get a place the line shows only by its form."""
     for d in thought.dependencies:
         head, argument = d.argument.head, d.argument
         if d.role in _HEARD:
             continue
-        if any(_strange(w) for w in (*argument.modifiers, *argument.postmodifiers)) or (
-                _strange(head) and (d.role not in {"subject", "direct_object",
-                                                   "predicate_complement"})):
+        if any(_strange(w) and w.surface.casefold() not in names
+               for w in (*argument.modifiers, *argument.postmodifiers)) or (
+                _strange(head) and head.surface.casefold() not in names
+                and not argument.preposition and d.role not in {
+                    "subject", "direct_object", "predicate_complement"}):
             yield f"strange:{d.role}"
         if d.role == "indirect_object" and not argument.preposition and (
                 head.part_of_speech == "noun") and not _named(head) and not (
@@ -211,6 +229,15 @@ def _by_words(thought):
             for d in thought.dependencies if d.role not in _HEARD):
         yield "asks"  # «в них белка знаешь сколько!»
     subject, told = (_roles(thought).get(x) for x in ("subject", "predicate_complement"))
+    if subject is not None and thought.predicate.lemma == "быть" and dict(
+            thought.predicate.features).get("tense", "present") == "present" and (
+            subject.head.part_of_speech == "noun") and (
+            any(r.part_of_speech == "verb" for r in _readings(subject.head)[:2])
+            or _strange(subject.head) and told is not None
+            and told.head.part_of_speech == "participle"
+            or not any(r.is_known for r in _readings(subject.head)) and any(
+                r.part_of_speech == "verb" for r in _readings(subject.head))):
+        yield "may_be_a_doing"  # «вали в Китай», «покекала с вашего»
     if subject is not None and told is not None and thought.predicate.lemma == "быть" and (
             subject.head.part_of_speech == "noun") and told.head.part_of_speech in {
                 "adjective", "participle"} and not told.preposition and not _may_agree(
@@ -382,6 +409,10 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
                 t.surface[:1].isalnum() and t.part_of_speech not in {
                     "interjection", "particle", "conjunction"} for t in pieces_of[i - 1]):
             yield "opens_another"  # «не уверена, что …», «недовольны тем, что …»
+        elif i and thought.clause_kind == "question" and "?" not in structure.text and (
+                first.lemma in {"где", "когда", "кто", "какой", "который", "куда", "откуда",
+                                "как", "почему", "зачем", "чей"}):
+            yield "tells_which"  # «документ, где стоит ввоз»
     if thought.predicate.lemma == "быть" and thought.clause_kind == "statement" and any(
             t.surface.casefold() == "как" for t in near) and not any(
             t.lemma == "быть" for t in tokens):
@@ -471,8 +502,9 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
             if a is None or a.preposition:
                 continue
             if before.surface.casefold() == a.head.surface.casefold() and (
-                    before.part_of_speech == a.head.part_of_speech == "adjective"
-                    and after.part_of_speech == "noun"):
+                    after.part_of_speech == "noun") and _readings(a.head)[:1] and (
+                    _readings(a.head)[0].part_of_speech == "adjective"
+                    and _readings(a.head)[0].is_known):
                 yield "torn"  # «любой рукой»
             if after.surface.casefold() == a.head.surface.casefold() and _strange(a.head) and (
                     before.part_of_speech == "noun"):
@@ -495,6 +527,20 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
             and after.surface.casefold() == told.head.surface.casefold()
             for t, after in zip(tokens, tokens[1:], strict=False)):
         yield "one_name"  # «был Альберт Эйнштейн»
+    if thing is None and "action_complement" in roles and _twin(subject) and _takes(
+            roles["action_complement"].head) and thought.clause_kind != "question":
+        yield "doer_may_be_the_thing"  # «факт отрицать не стоит»
+    if thing is not None and thing.head.lemma == "что" and _twin(subject) and dict(
+            thought.predicate.features).get("number") == "plural":
+        yield "which_is_which"  # «а что ключи уже отменили?»
+    if thing is not None and thing.head.lemma in {"это", "этот"} and any(
+            t.surface.casefold() == thing.head.surface.casefold()
+            and after.surface.casefold() == subject.head.surface.casefold()
+            for t, after in zip(tokens, tokens[1:], strict=False)):
+        yield "points"  # «это он пишет»
+    if thought.predicate.lemma == "быть" and "predicate_complement" not in roles and any(
+            "COMP" in t.grammemes and t.surface.casefold() not in held for t in near):
+        yield "nothing_told"  # «приоритет у них ниже»
     if "action_complement" in roles and _twin(subject):
         acted_on = roles["action_complement"].head.surface.casefold()
         after = [t.surface.casefold() for t in tokens]

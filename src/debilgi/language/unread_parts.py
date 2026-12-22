@@ -188,7 +188,10 @@ def nothing_lost(thoughts, text: str, say_back, perspective: str) -> tuple:
             said = piece  # a mark keeps its letters as they were written
         lost.setdefault(id(min(told, key=lambda t: abs(at[id(t)] - found.start()))), []).append(
             said)
-    return tuple(_holding(t, lost[id(t)]) if id(t) in lost else t for t in thoughts)
+    # one piece not read stays with a thought; two leave too little of it read
+    return tuple(_holding(t, lost[id(t)]) if id(t) in lost else t for t in thoughts
+                 if id(t) not in lost or len(lost[id(t)]) == 1 and not any(
+                     d.role == UNREAD for d in t.dependencies))
 
 
 def without_marks_kept(text: str) -> str:
