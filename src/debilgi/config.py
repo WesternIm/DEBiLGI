@@ -369,6 +369,14 @@ def thought_whole_line_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_heard_enabled() -> bool:
+    """``DEBILGI_THOUGHT_HEARD=1``: what a book of real talk taught about forms is used in reading
+    («тож» is «тоже», «походу» is no thing), and a reading its neighbours speak against is not
+    kept. Needs the book ``book.forms.json.gz``; off or without it nothing changes."""
+    return os.environ.get("DEBILGI_THOUGHT_HEARD", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_parts_enabled() -> bool:
     """``DEBILGI_THOUGHT_PARTS=1``: a line with a piece the reader has no place for is read
     without it, and the piece stays with the thought word for word («договор № 42-П», «в течение
@@ -520,7 +528,7 @@ def alternatives_enabled() -> bool:
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
     "AMEND", "ANSWER", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS",
-    "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HOLDING",
+    "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
@@ -536,6 +544,7 @@ THOUGHT_NEEDS = {
     "FRAGMENTS": ("LANGUAGE",),
     "GROUNDS": ("RECORD",),
     "GUESSES": ("LANGUAGE",),
+    "HEARD": ("LANGUAGE", "PARTS"),
     "IMAGE": ("LANGUAGE",),
     "INFERENCE": ("LANGUAGE",),
     "NIGHT": ("LANGUAGE",),

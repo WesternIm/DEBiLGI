@@ -134,7 +134,28 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
     "за": frozenset({"accusative", "instrumental"}),
     "через": frozenset({"accusative"}),
     "про": frozenset({"accusative"}),
+    **dict.fromkeys(("ввиду", "внутри", "после", "возле", "вместо", "против", "среди", "ради",
+                     "кроме", "напротив", "вдоль", "мимо", "из-за", "из-под"),
+                    frozenset({"genitive"})),
 }
+
+
+def _likelier_doing(readings: tuple[MorphologicalReading, ...]):
+    """(``DEBILGI_THOUGHT_HEARD``) «спорю» is of «спорить» and of «спороть»: the doing people do
+    talk of comes first."""
+    from debilgi.config import thought_heard_enabled
+
+    if len(readings) < 2 or readings[0].part_of_speech != "verb" or not readings[0].is_known or (
+            not thought_heard_enabled()):
+        return readings
+    from debilgi.language.heard_forms import form_key, heard
+
+    book = heard()
+    if book is None or form_key(readings[0].lemma) in book.common:
+        return readings
+    better = [r for r in readings if r.part_of_speech == "verb" and r.is_known
+              and form_key(r.lemma) in book.common]
+    return (*better, *(r for r in readings if r not in better))
 
 
 def _keep_unknown_word_lemma(
@@ -292,8 +313,12 @@ class RussianMorphology:
         """Is this very form in the dictionary (no correction of its spelling)?"""
         return self._analyzer is not None and self._analyzer.word_is_known(normalize_word(word))
 
-    @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
+        # what the book of talk says is not cached with the dictionary: it may be read anew
+        return _likelier_doing(self._parse_word(word))
+
+    @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
+    def _parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
         normalized = normalize_word(word)
         if not normalized or self._analyzer is None:
             return ()
