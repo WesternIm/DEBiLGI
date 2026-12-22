@@ -97,3 +97,12 @@ def test_the_letter_of_a_number_is_not_a_preposition():
     line = "Приказ № 14-К отменяет договор № 42-П."
     assert "preposition_case_mismatch" not in evaluate_surface(line).hard_issues
     assert "preposition_case_mismatch" in evaluate_surface("Он пришёл к договор.").hard_issues
+
+
+def test_sentences_of_a_chat_line_and_of_a_document():
+    from debilgi.language.unread_parts import sentences_of
+
+    assert sentences_of("я читаю книгу. я пишу письмо.") == ("я читаю книгу.", "я пишу письмо.")
+    assert sentences_of("Мне 25. я живу тут") == ("Мне 25.", "я живу тут")
+    assert sentences_of("3. Иванов А.С. подписал акт. 4. Счёт согласует юрист.") == (
+        "Иванов А.С. подписал акт.", "Счёт согласует юрист.")

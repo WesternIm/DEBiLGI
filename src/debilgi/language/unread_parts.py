@@ -26,7 +26,11 @@ _MARK = re.compile(
 _THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)")
 _SHORTENED = re.compile(r"\b[^\W\d_]*[А-ЯЁA-Z]{2}[^\W\d_]*\b")
 _NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
-_SENTENCE = re.compile(r"(?<=[^\W\d_]{2}[.!?…])\s+(?=[«\"(]?[А-ЯЁA-Z])")
+# A sentence ends at «!» and «?», and at a full stop after a word or a number inside the line:
+# «А.С.» and the «3.» that opens a point of a list end none.
+_SENTENCE = re.compile(
+    r"(?:(?<=[!?…])|(?<=[^\W\d_]{2}[.])|(?<=[^\W_]\s\d[.])|(?<=[^\W_]\s\d\d[.])"
+    r"|(?<=[^\W_]\s\d{4}[.]))\s+")
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
                     "participle", "adverb"})
