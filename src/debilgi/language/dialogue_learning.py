@@ -5751,13 +5751,16 @@ class DialogueStructureLearning:
             self._asked = {key: known}
         return known
 
-    async def word_islands(self, event: Event) -> WordIslands | None:
+    async def word_islands(self, event: Event, *, hearing: bool = False) -> WordIslands | None:
         """(``DEBILGI_THOUGHT_ISLANDS``) How people of this server use each verb: the slots,
         by preposition and case, they were heard to fill or ask with it (``verb_slots``), from
-        the human lines of the exchanges the agent learned its replies from. None when off."""
-        from debilgi.config import thought_islands_enabled
+        the human lines of the exchanges the agent learned its replies from. None when off.
+        ``hearing``: asked for reading a turn (``DEBILGI_THOUGHT_EARS``), which needs the same
+        record but not the reply-slot filter ISLANDS turns on."""
+        from debilgi.config import thought_ears_enabled, thought_islands_enabled
 
-        if not thought_islands_enabled() or event.guild_id is None:
+        wanted = thought_ears_enabled() if hearing else thought_islands_enabled()
+        if not wanted or event.guild_id is None:
             return None
         rows = await self._cached_rows("island_lines", event,
             """SELECT d.content FROM language_observed_exchanges x
@@ -6739,8 +6742,13 @@ def _slot_of(token, preposition) -> tuple | None:
         # «на Мане была»: a word that never changes its ending shows no case at all, so the
         # case the reader gave it says nothing of how people use the verb
         return None
+    from debilgi.config import thought_ears_enabled
+
     if token.lemma in {"кто", "что"}:
         animate = token.lemma == "кто"
+    elif token.lemma in _PERSONAL and thought_ears_enabled():
+        # (ears) «меня», «его» are people, as «я», «он» are where they do the verb
+        animate = True
     else:
         animate = dict(token.grammatical_features).get("animacy") == "animate"
     return (preposition, case, animate)

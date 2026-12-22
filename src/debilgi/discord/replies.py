@@ -360,10 +360,35 @@ class SafeMentionReplyService:
             details=details,
         )
 
+    async def _hearing(self, event: Event):
+        """(``DEBILGI_THOUGHT_EARS``) the turn is read with how this server uses its verbs."""
+        from debilgi.config import thought_ears_enabled
+        from debilgi.language.semantic_graph import HEARD_ISLANDS
+
+        islands = None
+        if thought_ears_enabled() and self._semantic_assimilation is not None:
+            try:
+                islands = await self._semantic_assimilation.dialogue_learning.word_islands(
+                    event, hearing=True)
+            except Exception:  # hearing only enriches reading; the reply goes on without it
+                islands = None
+        return HEARD_ISLANDS.set(islands)
+
     async def prepare_guaranteed_reply(
         self, event: Event, *, upstream_failure: str | None = None
     ) -> PreparedReply | None:
         """Guarantee a user-facing response for every direct, enabled mention."""
+        from debilgi.language.semantic_graph import HEARD_ISLANDS
+
+        token = await self._hearing(event)
+        try:
+            return await self._prepare_guaranteed_reply(event, upstream_failure=upstream_failure)
+        finally:
+            HEARD_ISLANDS.reset(token)
+
+    async def _prepare_guaranteed_reply(
+        self, event: Event, *, upstream_failure: str | None = None
+    ) -> PreparedReply | None:
         if not self.enabled:
             await self._trace_begin(event)
             await self._trace_step(
@@ -427,6 +452,15 @@ class SafeMentionReplyService:
         return await self._prepare_data_exploration(event)
 
     async def prepare_reply(self, event: Event) -> PreparedReply | None:
+        from debilgi.language.semantic_graph import HEARD_ISLANDS
+
+        token = await self._hearing(event)
+        try:
+            return await self._prepare_reply(event)
+        finally:
+            HEARD_ISLANDS.reset(token)
+
+    async def _prepare_reply(self, event: Event) -> PreparedReply | None:
         if (
             not self.enabled
             or event.payload.get("bot_mentioned") is not True
@@ -2749,6 +2783,18 @@ class SafeMentionReplyService:
             self._candidate_sources.popitem(last=False)
 
     async def replay_sleep_episode(
+        self, event: Event, *, variation: dict | None = None
+    ) -> tuple[dict, ...]:
+        """The night's replay of a hole, read with how this server uses its verbs."""
+        from debilgi.language.semantic_graph import HEARD_ISLANDS
+
+        token = await self._hearing(event)
+        try:
+            return await self._replay_sleep_episode(event, variation=variation)
+        finally:
+            HEARD_ISLANDS.reset(token)
+
+    async def _replay_sleep_episode(
         self, event: Event, *, variation: dict | None = None
     ) -> tuple[dict, ...]:
         """Cross local episode plans and observed forms, without running a reply.

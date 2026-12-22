@@ -537,6 +537,70 @@ def embedded_question(text: str) -> str | None:
     return None
 
 
+# (``DEBILGI_THOUGHT_EARS``) how the people of the server being heard use each verb
+# (``dialogue_learning.WordIslands``), set around the reading of one turn by the reply service
+HEARD_ISLANDS: ContextVar = ContextVar("heard_islands", default=None)
+
+
+def _verb_takes(islands, verb: str, case: str, animate: bool) -> float:
+    """The share of the words people put in ``case`` of ``verb`` that are (in)animate like this
+    one; ``-1.0`` when no one was heard to fill that place."""
+    alike = total = 0
+    for slot, count in islands.fillers.items():
+        if (len(slot) < 4 or slot[0] != verb or slot[1] is not None
+                or not str(slot[2]).startswith(case)):
+            continue
+        total += count
+        alike += count if bool(slot[3]) == animate else 0
+    return alike / total if total else -1.0
+
+
+def _heard_by_experience(thought: ClauseThought) -> ClauseThought:
+    """«Что V N?» with N the same in its doer's and its object's form: the roles go the way the
+    people of this server fill the verb (``DEBILGI_THOUGHT_EARS``); otherwise as read."""
+    islands = HEARD_ISLANDS.get()
+    if islands is None or thought.clause_kind != "question":
+        return thought
+    roles = {d.role: d for d in thought.dependencies}
+    subject, obj = roles.get("subject"), roles.get("direct_object")
+    if subject is None or obj is None:
+        return thought
+    asked = {"что"}
+    if subject.argument.head.lemma in asked:
+        word, word_role = obj, "direct_object"
+    elif obj.argument.head.lemma in asked:
+        word, word_role = subject, "subject"
+    else:
+        return thought
+    head = word.argument.head
+    if head.part_of_speech != "noun" or word.argument.preposition:
+        return thought
+    forms = {r.case for r in _morphology().parse_word(head.surface.casefold())
+             if r.lemma == head.lemma}
+    if not {"nominative", "accusative"} <= forms:
+        return thought  # the form of the word settles who is who
+    animate = dict(head.features).get("animacy") == "animate"
+    as_doer = _verb_takes(islands, thought.predicate.lemma, "nominative", animate)
+    as_object = _verb_takes(islands, thought.predicate.lemma, "accusative", animate)
+    if as_doer < 0 or as_object < 0 or as_doer == as_object:
+        return thought
+    wanted = "direct_object" if as_object > as_doer else "subject"
+    if wanted == word_role:
+        return thought
+    swap = {"subject": "direct_object", "direct_object": "subject"}
+    return replace(thought, dependencies=tuple(
+        replace(d, role=swap[d.role]) if d in (subject, obj) else d
+        for d in thought.dependencies),
+        focus_role=swap.get(thought.focus_role, thought.focus_role),
+        evidence=tuple(dict.fromkeys((*thought.evidence, "heard_by_experience"))))
+
+
+def _morphology():
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return DEFAULT_MORPHOLOGY
+
+
 def read_thoughts(
     text: str | StructuredUtterance, *, perspective: str = "user",
     heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
@@ -572,6 +636,10 @@ def read_thoughts(
         thoughts = tuple(t for t in thoughts if not (_implied_past(t, text) and any(
             dict(o.features).get("gender") in {None, dict(t.predicate.features).get("gender")}
             for o in others)))
+    from debilgi.config import thought_ears_enabled
+
+    if thoughts and thought_ears_enabled():
+        thoughts = tuple(_heard_by_experience(t) for t in thoughts)
     return thoughts
 
 
