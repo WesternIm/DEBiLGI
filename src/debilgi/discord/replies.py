@@ -2262,7 +2262,9 @@ class SafeMentionReplyService:
             ):
                 expression_confidences.append(surface.confidence)
                 text = (
-                    answer_option[:1].upper() + answer_option[1:] if answer_option else surface.text
+                    answer_option[:1].upper() + answer_option[1:]
+                    if answer_option and not _either_said_whole(context.response_options)
+                    else surface.text
                 )
                 if unrequested_definition(text, context.prompt, context.reference_definitions):
                     continue
@@ -3171,3 +3173,12 @@ def _stable_response_seed(
     material = "\n".join((scope, normalized_prompt, *normalized_chain, *normalized_facts))
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
 
+
+def _either_said_whole(options) -> bool:
+    """(``DEBILGI_THOUGHT_EITHER``) the chosen offered thing is said in its whole statement
+    («Маша пьёт кофе.»), not as the bare word («Кофе»), which the reader takes for a fragment.
+    A «да или нет» choice is still answered with the word itself."""
+    from debilgi.config import thought_either_enabled
+    from debilgi.language.request_focus import offers_things
+
+    return thought_either_enabled() and offers_things(options)

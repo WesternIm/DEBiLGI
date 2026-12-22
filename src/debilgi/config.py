@@ -249,6 +249,15 @@ def thought_ears_enabled() -> bool:
         "DEBILGI_THOUGHT_EARS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_either_enabled() -> bool:
+    """``DEBILGI_THOUGHT_EITHER=1`` (with ``DEBILGI_THOUGHT_ANSWER``): a question that offers two
+    things («Маша пьёт кофе или чай?») is answered on what the asker told here, like a question
+    of one: with the thing the records hold («Маша пьёт кофе.»), or both when both hold. When
+    the records hold neither, the agent does not know, as before. Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_EITHER", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_fillers_enabled() -> bool:
     """``DEBILGI_THOUGHT_FILLERS=1``: the agent opens its composed lines with the talk words the
     people of the server open theirs with («ну», «типо», «короче», «кстати»), as often and in the

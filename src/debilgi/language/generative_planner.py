@@ -2277,11 +2277,22 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return ()
     asked = [t for t in read_thoughts(context.written_prompt or context.prompt,
                                       perspective="user") if t.clause_kind == "question"]
-    if len(asked) != 1 or _about(asked[0], _ME) or _about(asked[0], _YOU):
+    from debilgi.config import thought_either_enabled
+
+    offered = (thought_either_enabled() and len(asked) == 2
+               and all("alternative" in t.evidence for t in asked))
+    if offered:
+        asked = [replace(t, evidence=tuple(e for e in t.evidence if e != "alternative"))
+                 for t in asked]
+    elif len(asked) != 1:
+        return ()
+    if any(_about(t, _ME) or _about(t, _YOU) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
     if not held:
         return ()
+    if offered:
+        return _either_on_records(asked, held, goal)
     rules = tuple(context.learned_rules) if thought_rules_enabled() else ()
     vectors = context.word_vectors
     from debilgi.language.distributional import SOFT_MATCH
@@ -2326,6 +2337,62 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         for r, t in held if repr(proposition_key(t)) in used)
     return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
                         "infer_on_records", premises, goal.question_word),)
+
+
+def _either_on_records(asked, held, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_EITHER``) «X или Y?» on the asker's records: the offered things the
+    records say yes to, as statements (both joined when both hold); none, and the turn goes on
+    as before (the agent does not know)."""
+    from debilgi.language.semantic_graph import moves_on_records, proposition_key
+
+    facts = tuple(t for _, t in held)
+
+    def roles(thought):
+        return {(d.role, d.argument.head.lemma) for d in thought.dependencies}
+
+    said = []
+    for question in asked:
+        kind, thought = moves_on_records(question, facts)[0]
+        # only a yes to this offered thing: «Маша пьёт кофе» answers «кофе?», not «чай?»;
+        # a record that corrects the offer («чёрный чай» to «зелёный чай?») is no yes to it
+        if (kind == "answer" and not thought.negated and thought.response_polarity is not False
+                and "correction" not in thought.evidence
+                and roles(thought) == roles(question)
+                and all(roles(thought) != roles(other) for other in said)):
+            said.append(replace(thought, clause_kind="statement", response_polarity=None))
+    if not said:
+        return ()
+    used = {e[len("answer_on:"):] for t in said for e in t.evidence
+            if e.startswith("answer_on:")}
+    premises = tuple(
+        SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+            r.source_event_id,)))
+        for r, t in held if repr(proposition_key(t)) in used)
+    if len(said) == 2:
+        joined = _joined(said[0], said[1], "и")
+        if joined is not None:
+            said = [joined]  # «Оля любит чай и кофе», not the clause said twice
+    plan = MessagePlan(goal, said[0], additional_claims=tuple(said[1:]))
+    return (DerivedPlan(plan, "infer_on_records", premises, goal.question_word),)
+
+
+def _joined(one, other, word):
+    """Two thoughts that differ in one participant, as one thought naming both with ``word``."""
+    differ = [i for i, (a, b) in enumerate(zip(one.dependencies, other.dependencies, strict=False))
+              if a.argument.head.lemma != b.argument.head.lemma or a.role != b.role]
+    if len(one.dependencies) != len(other.dependencies) or len(differ) != 1:
+        return None
+    at = differ[0]
+    first, second = one.dependencies[at], other.dependencies[at]
+    if first.role != second.role or first.argument.preposition != second.argument.preposition:
+        return None
+    joined = replace(first, argument=replace(first.argument, postmodifiers=(
+        *first.argument.postmodifiers, ConceptLexeme(word, word, "conjunction"),
+        second.argument.head)))
+    dependencies = list(one.dependencies)
+    dependencies[at] = joined
+    return replace(one, dependencies=tuple(dependencies),
+                   evidence=tuple(dict.fromkeys((*one.evidence, *other.evidence))))
 
 
 def _said_as_theirs(question, held, kind, moves, goal) -> DerivedPlan | None:
