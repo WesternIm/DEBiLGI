@@ -405,9 +405,12 @@ def _by_line(thought, structure, clause, among_others: bool, beside):
     if own_piece is not None and "content" not in roles:
         i, piece = own_piece
         first = next((t for t in piece if t.part_of_speech != "particle"), piece[0])
-        if first.surface.casefold() == "чтобы" or i and first.surface.casefold() == "что" and any(
+        before = pieces_of[i - 1] if i else structure.tokens[:start] if (
+            start and structure.tokens[start - 1].surface == ",") and not any(
+                t.part_of_speech == "verb" for t in structure.tokens[:start]) else ()
+        if first.surface.casefold() == "чтобы" or first.surface.casefold() == "что" and any(
                 t.surface[:1].isalnum() and t.part_of_speech not in {
-                    "interjection", "particle", "conjunction"} for t in pieces_of[i - 1]):
+                    "interjection", "particle", "conjunction"} for t in before):
             yield "opens_another"  # «не уверена, что …», «недовольны тем, что …»
         elif i and thought.clause_kind == "question" and "?" not in structure.text and (
                 first.lemma in {"где", "когда", "кто", "какой", "который", "куда", "откуда",
