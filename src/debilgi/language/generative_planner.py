@@ -2272,13 +2272,16 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         _ME,
         _YOU,
         _about,
+        conditional,
         hedged,
         moves_on_records,
         read_thoughts,
     )
 
-    if not thought_answer_enabled() or (
-            context.claim_result is not None and context.claim_result.status == "Known"):
+    known = context.claim_result is not None and context.claim_result.status == "Known"
+    if not thought_answer_enabled() or known and not any(
+            conditional(t) for r in context.meaning_records if r.kind == "fact"
+            for t in r.conclusions):
         return ()
     asked = [t for t in read_thoughts(context.written_prompt or context.prompt,
                                       perspective="user") if t.clause_kind == "question"]
@@ -2317,6 +2320,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                              alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
+    if known and not (kind == "answer" and conditional(thought)):
+        return ()  # what is known is said as before, unless it was told to have an exception
     if kind not in {"answer", "guess"} and context.word_weights is not None:
         felt = _felt_on_records(asked[0], held, context.word_weights)
         if felt is not None:

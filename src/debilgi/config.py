@@ -515,6 +515,59 @@ def alternatives_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+# --- one switch for the mind -------------------------------------------------------------------
+
+# every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
+THOUGHT_FLAGS = (
+    "AMEND", "ANSWER", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS",
+    "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HOLDING",
+    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
+    "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
+    "SATIATION", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
+    "WHOLE_LINE", "WIDE",
+)
+# a flag → the flags it does nothing without
+THOUGHT_NEEDS = {
+    "ANSWER": ("LANGUAGE", "INFERENCE"),
+    "CONDITIONS": ("LANGUAGE", "BELIEFS"),
+    "DISPUTE": ("LANGUAGE", "FRAGMENTS"),
+    "EAR": ("LANGUAGE",),
+    "EARS": ("LANGUAGE",),
+    "FRAGMENTS": ("LANGUAGE",),
+    "GROUNDS": ("RECORD",),
+    "GUESSES": ("LANGUAGE",),
+    "IMAGE": ("LANGUAGE",),
+    "INFERENCE": ("LANGUAGE",),
+    "NIGHT": ("LANGUAGE",),
+    "ORDER": ("LANGUAGE",),
+    "PARTS": ("LANGUAGE",),
+    "RULES": ("LANGUAGE", "INFERENCE"),
+    "WHOLE_LINE": ("LANGUAGE",),
+    "WIDE": ("LANGUAGE",),
+}
+_ON = frozenset({"1", "true", "yes", "on"})
+
+
+def apply_thought_profile() -> None:
+    """``DEBILGI_THOUGHT=all`` turns every flag of thought on; one set by hand stays as it was
+    set, so a single part can still be turned off beside it (``DEBILGI_THOUGHT_WEIGHT=0``)."""
+    if os.environ.get("DEBILGI_THOUGHT", "").strip().lower() != "all":
+        return
+    for name in ("DEBILGI_THINKING", "DEBILGI_THINKING_GENERALIZE",
+                 *(f"DEBILGI_THOUGHT_{flag}" for flag in THOUGHT_FLAGS)):
+        os.environ.setdefault(name, "1")
+
+
+def idle_thought_flags() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """The flags that are on and do nothing, each with those it lacks."""
+    def on(flag: str) -> bool:
+        return os.environ.get(f"DEBILGI_THOUGHT_{flag}", "").strip().lower() in _ON
+
+    return tuple((f"DEBILGI_THOUGHT_{flag}", lacks) for flag, needs in THOUGHT_NEEDS.items()
+                 if on(flag) and (lacks := tuple(
+                     f"DEBILGI_THOUGHT_{need}" for need in needs if not on(need))))
+
+
 def _path_from_env(name: str, default: str, root: Path) -> Path:
     value = Path(os.getenv(name, default)).expanduser()
     return value if value.is_absolute() else root / value
@@ -664,6 +717,7 @@ class Settings:
         for name, value in dotenv_values(root / ".env.local").items():
             if name not in external_environment and value is not None:
                 os.environ[name] = value
+        apply_thought_profile()
 
         raw_guild_id = os.getenv("DEBILGI_DEV_GUILD_ID")
         try:

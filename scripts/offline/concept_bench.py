@@ -123,6 +123,13 @@ def _keys(thoughts):
 
 def _strings_back(value, bindings: Bindings):
     """Concept numbers inside plain values (sets of names, dict keys) back to words."""
+    if isinstance(value, str) and value.startswith("⟨"):  # an event as a node
+        from debilgi.language.semantic_graph import _frame
+
+        verb, _, rest = value[1:-1].partition("|")
+        return _frame(_strings_back(verb, bindings), sorted(
+            (role, _strings_back(head, bindings)) for role, _, head in (
+                part.partition("=") for part in rest.split(";"))))
     if isinstance(value, str):
         return bindings.word.get(value, value)
     if isinstance(value, (tuple, list, set, frozenset)):

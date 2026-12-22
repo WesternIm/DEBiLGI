@@ -810,6 +810,33 @@ def _on_condition(question: ClauseThought, told) -> tuple:
     return tuple(("answer", a) for a in answers.values())
 
 
+def _but_if(answer: ClauseThought, used, told) -> ClauseThought:
+    """An answer by one record, with what was told to turn it over: «Петя ходит в школу, но если
+    идёт дождь, не ходит»."""
+    if len(used) != 1 or conditional(answer):
+        return answer
+    against = []
+    for fact in told:
+        if not conditional(fact) or fact.negated == used[0].negated:
+            continue
+        under = next(d for d in fact.dependencies if d.role == CONDITION_ROLE)
+        bare = replace(fact, clause_kind="statement", dependencies=tuple(
+            d for d in fact.dependencies if d is not under))
+        if proposition_key(bare, signed=False) == proposition_key(used[0], signed=False):
+            doing = f"{'не ' if fact.negated else ''}{fact.predicate.surface}"
+            said = f"{under.argument.head.surface}, {doing}"
+            if all(said.casefold() != other.casefold() for _, other, _ in against):
+                against.append((under, said, fact))  # (one told line may be kept twice)
+    if len(against) != 1 or not used[0].predicate.surface:
+        return answer
+    under, said, fact = against[0]
+    said = f"но {said}"
+    return replace(answer, dependencies=(*answer.dependencies, replace(
+        under, argument=replace(under.argument, head=replace(
+            under.argument.head, surface=said, lemma=said.casefold())))), evidence=(
+                *answer.evidence, f"answer_on:{proposition_key(fact)!r}"))
+
+
 _PEOPLE_IN_TALK = frozenset({"я", "ты", "мы", "вы"})
 
 
@@ -2310,7 +2337,7 @@ def _moves_on_records(
         return (*moves, *dict.fromkeys(m for _, used in answers.values() for m in steps(used)))
     if answers:
         answer, used = next(iter(answers.values()))
-        return ("answer", answer), *steps(used)
+        return ("answer", _but_if(answer, used, with_held)), *steps(used)
     if corrections:
         answer, used = corrections[0]
         return ("answer", answer), *steps(used)

@@ -100,3 +100,21 @@ def test_a_doer_the_line_shows_to_be_something_else_is_doubted():
 
 def test_a_bare_calendar_word_that_is_the_thing_itself_is_no_time():
     assert not time_spans("Петя любит май.")
+
+
+@pytest.mark.parametrize(("told", "said"), [
+    (("Петя ходит в школу.", "Если идёт дождь, Петя не ходит в школу."),
+     "Петя ходит в школу, но если идёт дождь, не ходит."),
+    (("Петя не ходит в школу.", "Если идёт дождь, Петя ходит в школу."),
+     "Петя не ходит в школу, но если идёт дождь, ходит."),
+    (("Петя ходит в школу.", "Если идёт дождь, Петя ходит в школу."), "Петя ходит в школу."),
+    (("Петя ходит в школу.", "Если идёт дождь, Оля не ходит в школу."), "Петя ходит в школу."),
+])
+def test_what_turns_an_answer_over_is_said_with_it(monkeypatch, told, said):
+    monkeypatch.setenv("DEBILGI_THOUGHT_BELIEFS", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_CONDITIONS", "1")
+    facts = tuple(t for line in told for r in extract_meanings(line, "e", perspective="user")
+                  if r.kind == "fact" for t in r.conclusions)
+    asked, = read_thoughts("Петя ходит в школу?", perspective="user")
+    assert [realize_thought(t)[0].text for k, t in moves_on_records(asked, facts * 2)
+            if k == "answer"] == [said]

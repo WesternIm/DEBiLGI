@@ -6,7 +6,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from debilgi.config import ConfigurationError, Settings
+from debilgi.config import ConfigurationError, Settings, idle_thought_flags
 from debilgi.discord.bot import create_bot
 from debilgi.events.repository import EventRepository
 from debilgi.language import grammarian
@@ -23,6 +23,9 @@ async def run() -> None:
     prepare_runtime_secrets(Path(__file__).resolve().parents[2])
     settings = Settings.from_env()
     configure_logging(settings.log_level, settings.database_path.parent)
+    for flag, lacks in idle_thought_flags():
+        logger.warning("%s is on but does nothing without %s; DEBILGI_THOUGHT=all turns "
+                       "everything on together", flag, ", ".join(lacks))
     token = settings.require_discord_token()
     instance_lock = SingleInstanceLock.for_database(settings.database_path)
 
