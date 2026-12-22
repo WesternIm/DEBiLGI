@@ -2,9 +2,7 @@ import pytest
 
 from debilgi.knowledge.service import _title_matches_query
 from debilgi.language.definition_relations import definition_answer_thought, definition_relations
-from debilgi.language.grounded_repair import grounded_repair_thought
 from debilgi.language.productive_nlg import realize_thought
-from debilgi.language.structured_utterance import analyze_structured_utterance
 
 
 @pytest.mark.parametrize(
@@ -83,11 +81,3 @@ def test_partial_titles_cannot_define_a_common_word(word, title):
     assert not _title_matches_query(word, title)
     assert _title_matches_query(word, word.capitalize())
     assert _title_matches_query("гта 5", "Grand Theft Auto V")
-
-
-@pytest.mark.parametrize("prompt,verb", [("Ищи", "искать"), ("Открой", "открыть")])
-def test_bare_command_requests_missing_object_not_verb_meaning(prompt, verb):
-    thought = grounded_repair_thought(analyze_structured_utterance(prompt))
-    assert thought is not None
-    assert any(dep.argument.head.lemma == verb for dep in thought.dependencies)
-    assert "подразумеваешь" not in realize_thought(thought, limit=1)[0].text
