@@ -22,8 +22,6 @@ _DIAGNOSTIC_LOGGERS = {
     "debilgi.morphology_disambiguation": "morphology-disambiguation.log",
     "debilgi.spelling_correction": "spelling-correction.log",
     "debilgi.structured_utterance": "structured-utterance.log",
-    "debilgi.sense_resolution": "sense-resolution.log",
-    "debilgi.meaning_plan": "meaning-plan.log",
     "debilgi.dialogue_state": "dialogue-state.log",
     "debilgi.semantic_reply_plan": "semantic-reply-plan.log",
     "debilgi.response_trace": "response-trace.log",

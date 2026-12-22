@@ -521,7 +521,7 @@ def _candidate_move(source: str, metadata: Mapping[str, object]) -> str:
         return "answer"
     if source == "position_reasoning":
         return "state_position"
-    if source in {"knowledge_retrieval", "lexical_reference", "meaning_plan", "semantic_synthesis"}:
+    if source in {"knowledge_retrieval", "lexical_reference", "semantic_synthesis"}:
         return "inform"
     if source in {"dialogue_context", "recovery", "fallback"}:
         return "clarify_reference"

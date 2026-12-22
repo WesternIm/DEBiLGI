@@ -281,7 +281,6 @@ DEFAULT_SOURCE_BIASES: Mapping[str, float] = MappingProxyType(
         "exact_archive": 0.25,
         "lexical_reference": 0.25,
         "knowledge_retrieval": 0.20,
-        "meaning_plan": 0.22,
         "dialogue_context": 0.24,
         "personal_action": 0.30,
         "semantic_reasoning": 0.23,
