@@ -101,12 +101,15 @@ _RUSSIAN_SAYS = {
 _RUSSIAN_SPELLINGS = {"во": "в", "ко": "к", "со": "с", "ото": "от", "изо": "из", "об": "о",
                       "обо": "о"}
 _RUSSIAN_ASKS = {"где": "at", "куда": "to", "откуда": "from", "когда": "how", "как": "how"}
+_BEING = "being"  # inside the table: what someone is; outside it is a doing like any other
+_VERBAL = ("doing", _BEING)
 # what one doing has at most one of; the doer first
 _ONCE = ("who", "what", "to", "at", "from", "with", "about")
 _NOBODY = 0.1
 _SHOWS = 0.2  # an ending on fewer of the words of a role than this does not show the role
 _CERTAIN = 0.9  # a match of a word and a concept surer than this is a sense the word has
 _OFTEN, _STEADY = 3, 0.5  # met so often and with one meaning in so few of the times: a helper
+_AGAIN = 1.5  # ... unless one meaning came back: then it has several («жақсы»)
 _HELPER = 3  # how many times more often than a doing its helper is heard
 # the concepts a question leaves open, and the role each asks
 OPENINGS = {**_RUSSIAN_ASKS, "кто": "who", "что": "what"}
@@ -347,8 +350,14 @@ class _Cues:
             # as a share of all lines with that answer, so a rare answer can have its marks
             lean = math.log((hits / answers[answer] + 0.02)
                             / ((whole - hits) / max(len(examples) - answers[answer], 1) + 0.02))
-            if hits >= 2 and lean > 0:
+            if hits >= (_OFTEN if m[0] == "begins" else 2) and lean > 0:
                 self.cues[m] = (lean, answer)
+
+    def strongest(self, marks: set) -> str | None:
+        """By the one mark that says most: «not» is said once, and all else of the line is as in
+        any other."""
+        met = [self.cues[m] for m in marks if m in self.cues]
+        return max(met)[1] if met else self.usual
 
     def say(self, marks: set) -> str | None:
         met: Counter = Counter()
@@ -375,7 +384,9 @@ class LanguageMarks:
         self._senses: dict[str, set[str]] = {}
         self.helpers: set[str] = set()  # words of the lesson with no meaning of their own
         self._deeds: set[str] = set()  # the concepts told as a doing
+        self._little: set[str] = set()  # the concepts that only help others («не»)
         self.states: set[str] = set()  # those of them that are no acts
+        self._describe: set[str] = set()  # what is only said of others («добрый»), no thing itself
         self.openings: dict[str, str] = OPENINGS
         # a word that asks → the roles it was met asking for in the lesson
         self._asks: dict[str, set[str]] = {}
@@ -404,8 +415,18 @@ class LanguageMarks:
         for line in lines:
             line.labels[:] = [("small", 1.0) if t.casefold() in self.helpers else label
                               for t, label in zip(line.tokens, line.labels, strict=True)]
+        for line, telling in zip(lines, tellings, strict=True):
+            if telling.state:  # being something is marked otherwise than doing it
+                line.labels[:] = [label and (_BEING if label[0] == "doing" else label[0], label[1])
+                                  for label in line.labels]
         self._deeds = {c for t in tellings for c, role in t.words if role == "doing"}
+        said_small = {c for t in tellings for c, role in t.words if role == "small"}
+        self._little = said_small - {c for t in tellings for c, role in t.words
+                                     if role != "small"}
         self.states = {c for t in tellings if t.state for c, role in t.words if role == "doing"}
+        self._describe = (self.states | {c for t in tellings for c, role in t.words
+                                         if role == "kind"}) - {
+            c for t in tellings for c, role in t.words if role in _ONCE or role == "whose"}
         asked: dict = defaultdict(set)
         for line in lines:
             for token, label in zip(line.tokens, line.labels, strict=True):
@@ -431,7 +452,7 @@ class LanguageMarks:
         met = Counter(t.casefold() for line in lines for t in line.tokens if _spoken(t))
         for form, concepts in votes.items():
             concept, best = concepts.most_common(1)[0]
-            if met[form] >= _OFTEN and best < _STEADY * met[form]:
+            if met[form] >= _OFTEN and best < _STEADY * met[form] and best < _AGAIN:
                 self.helpers.add(form)
             elif best > _MEANT * concepts.total():
                 self.means[form] = concept
@@ -538,25 +559,32 @@ class LanguageMarks:
             self._weight = np.maximum(0, self._weight + 0.1 * step / np.sqrt(moved))
             self._lean = self._lean + 0.1 * lean / np.sqrt(moved_lean)
 
-    def _whole_marks(self, tokens: list[str], doing: int | None) -> tuple[set, set]:
+    def _whole_marks(self, tokens: list[str], doing: int | None, state: bool = False
+                     ) -> tuple[set, set]:
         """The marks «not» and time can sit in: inside and at the end of the doing, and in the
         frequent words of the line."""
         small = {("word", t.casefold()) for t in tokens
                  if t.casefold() in self.frequent or t.casefold() in self.helpers}
+        # a helper keeps its sense in another form («değil», «değilsin»)
+        small |= {("word", helper) for t in tokens for helper in self.helpers
+                  if self._helping(t) and self.forms.shared(t.casefold(), helper) > 2}
         if doing is None:
             return small, small
         word = tokens[doing].casefold()
-        inside = {("in", word[a:a + size]) for size in (1, 2, 3)
-                  for a in range(2, len(word) - size + 1)}
-        return small | inside, small | {("end", word[-size:]) for size in (1, 2, 3, 4)
+        # «not» may be a word of its own («емес», «değil»): any word met only in such lines is
+        begins = {("begins", t.casefold()[:4]) for t in tokens if len(t) > 2}
+        # ... and in the doing itself, where it is one: what someone is holds no «not» in it
+        inside = set() if state else {("in", word[a:a + size]) for size in (1, 2, 3)
+                                      for a in range(2, len(word) - size + 1)}
+        return small | inside | begins, small | {("end", word[-size:]) for size in (1, 2, 3, 4)
                                         if len(word) > size + 1}
 
     def _fit_whole(self, lines, tellings) -> None:
         negation, time = [], []
         for line, telling in zip(lines, tellings, strict=True):
             doing = next((i for i, label in enumerate(line.labels)
-                          if label and label[0] == "doing"), None)
-            inside, end = self._whole_marks(line.tokens, doing)
+                          if label and label[0] in _VERBAL), None)
+            inside, end = self._whole_marks(line.tokens, doing, telling.state)
             negation.append((inside, "not" if telling.negated else "yes"))
             if telling.tense:
                 time.append((end, telling.tense))
@@ -576,7 +604,7 @@ class LanguageMarks:
     def _doings(self, tokens) -> list[bool]:
         place = [False] * len(tokens) if ("place", ("none", 0)) in self._seen else None
         found = [_spoken(t) and self.roles_known[int(self._shares(tokens, i, place).argmax())]
-                 == "doing" for i, t in enumerate(tokens)]
+                 in _VERBAL for i, t in enumerate(tokens)]
         # places are counted from the doing itself, not from its helper («does the cat eat»)
         doings = [t for t, yes in zip(tokens, found, strict=True) if yes]
         return [yes and not self._helps(t, doings) for t, yes in zip(tokens, found, strict=True)]
@@ -604,6 +632,10 @@ class LanguageMarks:
                 shares.append(share)
                 result.append(token)
         agreed = self._agreed(shares)
+        if _BEING in self.roles_known:
+            being, doing = (self.roles_known.index(r) for r in (_BEING, "doing"))
+            for share in agreed:
+                share[doing], share[being] = share[doing] + share[being], 0.0
         return [(token, self.roles_known[int(share.argmax())], float(share.max()))
                 for token, share in zip(result, agreed, strict=True)]
 
@@ -693,24 +725,54 @@ class LanguageMarks:
         """One simple clause taken apart: the doing and what takes part in it. Nothing where a
         word's role is not sure, or the line has no doing or no doer."""
         found = self.roles(line)
+        found = self._described(found)
         said = [(w, r) for w, r, _ in found if r != "small"]
         doings = [w for w, r in said if r == "doing"]
-        if not doings and len(said) > 1 and self.concept(said[-1][0], "doing") in self.states:
-            # nothing is done, and the last word says what someone may be («ол ақымақ емес»)
-            doings = [said[-1][0]]
-            said[-1] = (said[-1][0], "doing")
         doing = self._one_doing(doings)
         if doing is None or any(sure < _SURE for w, r, sure in found if r != "small" and (
                 r != "doing" or w == doing)):
             return None
         tokens = words(line)
-        inside, end = self._whole_marks(tokens, tokens.index(doing))
         state = self.concept(doing, "doing") in self.states
+        inside, end = self._whole_marks(tokens, tokens.index(doing), state)
         said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
             doing, said, state=state, kinds=kinds,
-            negated=self._not.say(inside) == "not", tense=None if state else self._time.say(end),
+            negated=self._not.strongest(inside) == "not", tense=None if state else self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))
+
+    def _helping(self, word: str) -> bool:
+        """A helper of the lesson, or another form of one («емес», «емессің»)."""
+        word = word.casefold()
+        return word in self.helpers or self.concept(word) in self._little or (
+            word not in self.means) and any(
+            self.forms.shared(word, helper) > 2 for helper in self.helpers)
+
+    def _described(self, found: list[tuple[str, str, float]]) -> list[tuple[str, str, float]]:
+        """The words that only describe others, by what stands after them: before the name of a
+        thing they are its kind («добрый врач»), and last in a line where nothing is done they
+        are what someone is («врач добрый», «ол ақымақ емес»)."""
+        found = [(word, "small", sure) if self._helping(word) else (word, role, sure)
+                 for word, role, sure in found]
+        known = [self.concept(word, role) for word, role, _ in found]
+        done = any(role == "doing" and concept in self._deeds - self.states
+                   for (_, role, _), concept in zip(found, known, strict=True))
+        after = None  # what stands after a word: «thing», «doing», or nothing yet
+        for at in range(len(found) - 1, -1, -1):
+            (word, role, sure), concept = found[at], known[at]
+            if concept in self._describe:
+                if after == "thing":
+                    found[at] = (word, "kind", max(sure, _SURE))
+                    continue
+                if after is None and not done:
+                    found = [(w, "small" if r == "doing" else r, s) for w, r, s in found]
+                    found[at] = (word, "doing", max(sure, _SURE))
+                    after = "doing"
+                    continue
+            if role != "small":
+                # a thing someone is said to be is described like any other («добрый человек»)
+                after = "doing" if role == "doing" and concept not in self.states else "thing"
+        return found
 
     def read(self, line: str) -> ClauseThought | None:
         """A simple clause as a thought, in the agent's own concepts where the lesson gave the
