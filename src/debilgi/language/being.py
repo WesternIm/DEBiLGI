@@ -122,11 +122,20 @@ def _word(lemma: str, part: str = "adverb") -> ConceptArgument:
 
 def _how_many(line: _Line, i: int, asks: bool):
     """«три кота», «5 окон», asked «сколько … котов» → (thing with its number, next)."""
+    from debilgi.language.whole_line import place_in
+
     word = line.word(i)
     if not asks and not word.isdigit() and line.reading(i, lambda r: "NUMR" in r.grammemes
                                                         and r.case == "nominative") is None:
         return None
-    at = i if asks else i + 1
+    at, qualities = i if asks else i + 1, []
+    while len(qualities) < 2 and (quality := line.reading(
+            at, lambda r: r.part_of_speech in {"adjective", "participle"} and r.is_known and (
+                r.number == "plural" and r.case in {"genitive", "nominative"}))) is not None and (
+                    quality is line.readings[at][0] or quality.score >= line.readings[at][0].score):
+        qualities.append(ConceptLexeme(quality.lemma, line.word(at), "adjective", quality.grammemes
+                                       and tuple(sorted(quality.features().items()))))
+        at += 1  # («3 красных яблока»)
     counted = line.reading(at, lambda r: r.part_of_speech == "noun" and r.is_known and (
         r.case == "genitive" or word.isdigit() and r.case == "nominative"))
     if counted is None and asks and at < len(line.readings) and line.readings[at] and all(
@@ -138,11 +147,19 @@ def _how_many(line: _Line, i: int, asks: bool):
     if counted is None or line.readings[at][0].part_of_speech != "noun" and (
             counted.score < line.readings[at][0].score):  # («20 пирожков»: as much a thing)
         return None
+    of = line.reading(at + 1, lambda r: r.part_of_speech == "noun" and r.is_known and (
+        r.case == "genitive"))  # («80 литров воды»)
+    if of is not None and (line.readings[at + 1][0].part_of_speech != "noun"
+                           or line.word(at + 1) in _HERE or place_in(line.readings[at + 1])):
+        of = None  # («2 кота дома»)
     return ConceptArgument(
         ConceptLexeme(counted.lemma, line.word(at), "noun", (
             *_AS_HEARD, *(() if asks else (("count", word),)))),
-        (ConceptLexeme("сколько" if asks else word, "сколько" if asks else word, "number"),),
-        grammatical_case="nominative"), at + 1
+        (ConceptLexeme("сколько" if asks else word, "сколько" if asks else word, "number"),
+         *qualities),
+        postmodifiers=() if of is None else (ConceptLexeme(
+            of.lemma, line.word(at + 1), "noun", tuple(sorted(of.features().items()))),),
+        grammatical_case="nominative"), at + 1 + (of is not None)
 
 
 def _place(line: _Line, i: int):

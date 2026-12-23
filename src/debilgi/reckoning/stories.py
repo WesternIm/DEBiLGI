@@ -313,6 +313,13 @@ class Stories:
 
     def answer(self, story, asked: Told) -> int:
         story, asked = _plainly(self._each_said(story), asked)
+        kinds = sorted({t.thing for t in story if t.thing and t.thing.startswith(f"{asked.thing} ")})
+        if kinds and self.together is not None and not asked.beside:
+            # («3 красных яблока, 2 зелёных. Сколько яблок?»: of every kind of them)
+            whole, *more = (self.answer(story, replace(asked, thing=kind)) for kind in kinds)
+            for one in more:
+                whole = self.together({"one": whole, "other": one})
+            return whole
         if len(asked.holders) == 2 and self.together is not None and not asked.beside:
             one, other = (self._heap_asked(story, replace(asked, holders=(h,)))
                           for h in asked.holders)
@@ -405,6 +412,8 @@ class Stories:
             other = self._not_priced(story, used, who, asked.thing)
         if other is not None:
             raise NotTold(f"{other.verb}: {other.thing}")
+        if (whence := self._out_of(story, who, asked.thing)) is not None:
+            raise NotTold(whence)
         known = self._settled(equations, moments)
         if effect == NOW:
             wanted = now
@@ -425,6 +434,29 @@ class Stories:
                 raise NotTold(place)
             wanted = turned.with_names({"now": now, "had": start})
         return self._value(wanted, known, f"{who}: {asked.thing}")
+
+    def _out_of(self, story, who: str, thing: str | None) -> str | None:
+        """«Садовник взял 25 литров»: out of whose heap, when he was told to have none? It may be
+        the one asked of. Of what does with the thing nobody knows what, it is not known either."""
+        had: set[str] = set()
+        for told in story:
+            if told.thing != thing or told.unit or told.beside:
+                continue
+            places = _places(told)
+            if who in {h for _, h in places}:
+                had |= {h for _, h in places}
+                continue
+            for where, holder in places:
+                does = self._effect(where, told)
+                if does is None:
+                    if not told.lasts:
+                        return where
+                elif len(places) == 1 and isinstance(does, Tree) and holder not in had and (
+                        left := does({"had": _PROBES[0], "n": 1})) is not None and (
+                            left < _PROBES[0]):
+                    return where
+            had |= {h for _, h in places}
+        return None
 
     def _beside(self, story, at: int, told: Told, who: str) -> int:
         """How many «на 6 больше» makes, by the heap it was told beside."""
@@ -506,6 +538,8 @@ class Stories:
                 if any((e := self.effects.get(f"{f.out[0]}/{p[4:]}")) and e != NOTHING
                        for a, b, t in f.ties for p in t if p.startswith("who:"))}
         return next((t for t in story if t.thing != thing and t not in used and not t.unit
+                     # (for tea he paid with no packets of salt)
+                     and (t.thing or "").split()[:1] != (thing or "").split()[:1]
                      and (t.verb, t.place) in ways and who in {h for _, h in t.holders} and not any(
                          o.doing == t.doing and o.thing == thing for o in story)), None)
 

@@ -69,7 +69,8 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
     if not lexical:
         issues.append("no_lexical_content")
     if (tokens and role(tokens[-1]) in {"preposition", "conjunction", "question"}
-            and not dialogue_act):
+            and not dialogue_act
+            and not (len(tokens) > 1 and tokens[-2] in {"=", "+", "-", "*", "/"})):  # («б = а - в»)
         issues.append("unfinished_ending")
 
     connector_counts = Counter(
@@ -350,7 +351,10 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
             readings = [DEFAULT_MORPHOLOGY.parse_word(token.surface) for token in structure.tokens[
                 complement.preposition_index + 1:max(heads[-1].index + 1,
                                                      complement.preposition_index + 2)]]
-            if (any(r.case for r in DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface))
+            # (a number in figures shows no case: «за 5000 рублей», «на 6 бусин»)
+            if (not any(token.surface.isdigit() for token in structure.tokens[
+                    complement.preposition_index + 1:heads[-1].index])
+                    and any(r.case for r in DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface))
                     and not any(r.case in expected for word in readings for r in word)):
                 issues.append("preposition_case_mismatch")
         if clause.predicate_index is None:

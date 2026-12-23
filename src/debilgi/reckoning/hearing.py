@@ -15,6 +15,8 @@ from debilgi.reckoning.stories import _ASKED, Told
 
 _COUNTED_PLACES = ("direct_object", "subject", "predicate_complement", "topic", "manner")
 _WHO_PLACES = frozenset({"subject", "indirect_object", "topic", "location"})
+# they say how much of a thing or point at it, not which sort it is of
+_NO_KIND = frozenset({"один", "весь", "каждый", "этот", "тот", "свой", "сам", "сколько"})
 MEASURE = "measure"  # «на 6 бусин больше»: what the amount is told beside
 
 
@@ -65,6 +67,40 @@ def _same_thing(thing: str, may_be: frozenset[str], known: dict[str, frozenset[s
         return met[0]
     known[thing] = may_be
     return thing
+
+
+def _kind(argument: ConceptArgument) -> tuple[str, ...]:
+    """Which of its things is meant: «красные» яблоки, литры «воды», пачка «чая»."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    def named(word: str) -> str | None:
+        return next((r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(word)
+                     if r.part_of_speech in {"adjective", "participle", "noun"}), None)
+
+    return tuple(sorted(
+        kind for w in (*argument.modifiers, *argument.postmodifiers)
+        if w.part_of_speech != "number" and w.surface.isalpha()
+        and (kind := named(w.surface.casefold())) is not None and kind not in _NO_KIND))
+
+
+def _of_kinds(told: list[Told], kinds: dict[tuple[int, str], tuple[str, ...]]) -> list[Told]:
+    """The story with its kinds held apart, where one thing is told of in more than one: litres of
+    milk are not added to litres of water. ``kinds``: by the doing and the word."""
+    many: dict[str, set[tuple[str, ...]]] = {}
+    for (_, word), kind in kinds.items():
+        many.setdefault(word, set()).add(kind)
+    apart = {word for word, of in many.items() if len(of - {()}) > 1}
+    if any(() == kind and word in apart and not told[-1].asks or (
+            () == kind and word in apart and doing != told[-1].doing)
+           for (doing, word), kind in kinds.items()):
+        return []  # (so many packets, where tea and salt were told of): of which, is not known
+
+    def named(doing: int, word: str | None) -> str | None:
+        return " ".join((word, *kinds[doing, word])) if word in apart and (
+            doing, word) in kinds else word
+
+    return [replace(t, thing=named(t.doing, t.thing), holders=tuple(
+        (place, named(t.doing, who)) for place, who in t.holders)) for t in told]
 
 
 def _per(when: str) -> str | None:
@@ -151,6 +187,7 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
     thing, before_it = None, []
     knows: dict[str, frozenset[str]] = {}
     known: dict[str, frozenset[str]] = {}
+    kinds: dict[tuple[int, str], tuple[str, ...]] = {}
     for doing, thought, one in (
             (i, t, one) for i, t in enumerate(thoughts) for one in tells(t, numbers)):
         one = replace(one, doing=doing)
@@ -158,6 +195,7 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
                      if d.argument.head.lemma == one.thing), None)
         if said is not None:
             one = replace(one, thing=_same_thing(one.thing, _may_be(said), known))
+            kinds[doing, one.thing] = _kind(said)
         before = told[-1] if told else None
         if one.asks and before is not None and before.asks and replace(
                 one, holders=before.holders, doing=before.doing) == before:
@@ -170,9 +208,13 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
         for _, h in one.holders:
             if h not in _INSTEAD and h in people:
                 named[h] = _same_thing(h, _may_be(people[h]), knows)
+                kinds[doing, named[h]] = _kind(people[h])
         one = replace(one, thing=one.thing or thing, holders=tuple(
             (place, who) for place, h in one.holders
             for who in (_meant(h, before_it) if h in _INSTEAD else (named.get(h, h),))))
+        if one.thing == thing is not None and said is None:  # («отдал Оле 2»)
+            kinds.setdefault((doing, thing), next(
+                (k for (_, w), k in reversed(kinds.items()) if w == thing), ()))
         if not told or told[-1].doing != doing:
             thing = one.thing or thing
         # whoever does the doing is spoken of next, before the others in it
@@ -181,7 +223,7 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
         before_it = [p for p in before_it if p[0] not in first] + [
             (h, _sex(people[k])) for h in first for k in named if named[k] == h]
         told.append(one)
-    return told
+    return _of_kinds(told, kinds)
 
 
 def _sex(person: ConceptArgument) -> str | None:

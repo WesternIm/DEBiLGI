@@ -15,7 +15,8 @@ from debilgi.reckoning.asked import lesson_path
 from debilgi.reckoning.signs import NotKnown, Signs
 
 WRITTEN = "written:"
-_PART = re.compile(r"\d+|(?<![^\W\d_])[^\W\d_](?![^\W\d_])|[^\w\s]")
+_PART = re.compile(r"\d+|[^\W\d_]+|\S")
+_OPENS, _ENDS = frozenset("«\"'„“"), frozenset("?!.,;:»\"'”…")
 
 
 def signs() -> Signs | None:
@@ -39,34 +40,50 @@ def _spelled(text: str) -> str:
     return re.sub(r"(?<=[\dxXхХ)])\s*[:](?=\s*\d)", " / ", text)
 
 
+class PastIt(Exception):
+    """A piece of what is written stands right by the signs and was not understood: what is left
+    without it is another sum («2.5 * 4» is not «5 * 4»)."""
+
+
 def lines_of_signs(text: str, known: Signs) -> list[tuple[str, tuple[int, int]]]:
     """The stretches of numbers, letters and known signs, each with a sign in it."""
     marks = {*known.means, known.same, "(", ")"}
-    found, run, end = [], [], None
+    found, run = [], []
 
-    def close() -> None:
-        if any(p in known.means or p == known.same for p, *_ in run) and len(run) > 2:
-            # («в x + 2»: a one-letter word before the line is no part of it)
-            while len(run) > 1 and run[0][0].isalpha() and run[1][0].isalnum():
-                run.pop(0)
-            while len(run) > 1 and run[-1][0].isalpha() and run[-2][0].isalnum():
-                run.pop()
-            while run and run[-1][0] in known.means:
-                run.pop()
-            if len(run) > 2 or run and run[-1][0] == known.same:
+    def glued(at: int, to: int) -> bool:
+        return at == to and at > 0
+
+    def close(by: str = "") -> None:
+        signs = [p for p, *_ in run if p in known.means or p == known.same]
+        if signs and any(p.isalnum() for p, *_ in run):
+            while run[-1][0] in known.means and by != "glued":
+                run.pop()  # («2 + 3 - это сколько?»)
+            if run[0][0] in known.means or by == "glued":
+                raise PastIt(run[0][0])
+            if len(run) > 2 or len(run) > 1 and run[-1][0] == known.same:
                 found.append((" ".join(p for p, *_ in run), (run[0][1], run[-1][2])))
         run.clear()
 
+    before = ("", 0, 0, False)
     for part in _PART.finditer(text):
         word, (start, stop) = part.group(), part.span()
-        if end is not None and text[end:start].strip():
-            close()
-        if word.isalnum() or word in marks:
+        ours = word in marks or word.isdecimal() or len(word) == 1 and word.isalpha()
+        touch = glued(before[2], start)
+        if ours and word.isalnum() and run and run[-1][0].isalnum():
+            if touch or word.isdecimal() and run[-1][0].isdecimal():
+                raise PastIt(word)  # («2x», «1 000»)
+            if word.isalpha() and not _small_word(word) and not text[stop:].lstrip().startswith(
+                    known.same):
+                raise PastIt(word)  # («t = 2 ч»)
+            close()  # («m = 5 и a = 10»)
+        if ours:
+            if touch and not before[3] and before[0] not in _OPENS:
+                raise PastIt(before[0])
             run.append((word, start, stop))
-            end = stop
         else:
-            close()
-            end = None
+            ends = word in _ENDS and (stop == len(text) or not text[stop].isalnum())
+            close("glued" if touch and before[3] and not ends else "")
+        before = (word, start, stop, ours)
     close()
     return found
 
@@ -76,29 +93,116 @@ def answered(text: str) -> str | None:
     if "?" not in text or (known := signs()) is None or not known.same:
         return None
     text = _spelled(text)
-    lines = lines_of_signs(text, known)
-    if len(lines) != 1:
-        return None
-    line, (start, stop) = lines[0]
-    apart = {w for w in re.findall(r"(?<!\w)[^\W\d_](?!\w)", text[:start] + " " + text[stop:])}
-    letters = {p for p in line.split() if p.isalpha()}
-    rest = re.findall(r"[^\W\d_]+", (text[:start] + " " + text[stop:]).casefold())
-    if re.fullmatch(r"\d+-\d+", text[start:stop]) and rest and not any(map(_asks, rest)):
-        return None  # («9-5 работаешь?»: from nine to five)
     try:
-        if len(letters) > 1:
-            asked = apart & letters
-            return known.turned(line, asked.pop()) if len(asked) == 1 else None
-        said = line.split(f" {known.same} ")[0] if not letters else line
-        found = known.reckon(said)  # («2 + 2 = 5?»: it is what it is)
+        lines = lines_of_signs(text, known)
+        for _, (start, stop) in lines if len(lines) > 1 else ():
+            if text[start:stop][-1:].isdecimal() and not _stands_alone(text[stop:], 0):
+                return None  # («v = 5 км, t = 30 минут»: numbers of things, not alone)
+    except PastIt:
+        return None
+    if not lines:
+        return None
+    around = _around(text, [at for _, at in lines])
+    told = {p for line, _ in lines for p in line.split() if p.isalpha()}
+    try:
+        if told:
+            return _of_letters(known, [line for line, _ in lines], told, around)
+        if len(lines) != 1 or re.search(r"\d", around):
+            return None
+        line, (start, stop) = lines[0]
+        rest = re.findall(r"[^\W\d_]+", around.casefold())
+        if re.fullmatch(r"\d+-\d+", text[start:stop]) and rest and not any(map(_asks, rest)):
+            return None  # («9-5 работаешь?»: from nine to five)
+        if not (_stands_alone(text[:start], -1) and _stands_alone(text[stop:], 0)):
+            return None
+        said = line.split(f" {known.same} ")[0]  # («2 + 2 = 5?»: it is what it is)
+        found = known.reckon(said)
     except NotKnown:
         return None
     if found is None:
         return None
-    if letters:
-        return f"{letters.pop()} {known.same} {found}"
     said = said.removesuffix(known.same).strip().replace("( ", "(").replace(" )", ")")
     return f"{said} {known.same} {found}"
+
+
+def _around(text: str, taken) -> str:
+    """The words of the turn outside its lines of signs."""
+    for start, stop in taken:
+        text = text[:start] + " " * (stop - start) + text[stop:]
+    return text
+
+
+def _stands_alone(side: str, at: int) -> bool:
+    """Whether the word next to a sum leaves it as it is: «сколько будет 5 + 8» does, «минус
+    5 + 8», «корень из 9 + 16» and «2 + 3 миллиона» are of something more."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    words = re.findall(r"[^\W\d_]+|[^\w\s]", side)
+    if not words or not words[at].isalpha():
+        return True
+    word = words[at].casefold()
+    readings = DEFAULT_MORPHOLOGY.parse_word(word)
+    if len(word) == 1 and readings[0].part_of_speech == "conjunction":
+        return True  # («m = 5 и a = 10»)
+    return _asks(word) or not (any(r.part_of_speech == "noun" for r in readings) or any(
+        r.part_of_speech in {"adjective", "number", "preposition"} for r in readings[:1]))
+
+
+def _small_word(letter: str) -> bool:
+    """«в», «и», «с»: a letter that is a word too."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return any(r.is_known and r.part_of_speech in {"preposition", "conjunction"}
+               for r in DEFAULT_MORPHOLOGY.parse_word(letter.casefold()))
+
+
+def _of_letters(known: Signs, lines: list[str], letters: set[str], around: str) -> str | None:
+    """What a letter is: turned out of the formula, or worked out where the others are given
+    («F = m * a. m = 5, a = 10»)."""
+    given: dict[str, int] = {}
+    formulas = []
+    for line in lines:
+        name, _, side = line.partition(f" {known.same} ")
+        if name.isalpha() and side and not re.search(r"[^\W\d_]", side) and len(lines) > 1:
+            if name in given or (many := known.reckon(side)) is None:
+                return None
+            given[name] = many
+        else:
+            formulas.append(line)
+    if len(formulas) != 1:
+        return None
+    line = formulas[0]
+    held = {p for p in line.split() if p.isalpha()}
+    asked = _asked_for(around, letters | held)
+    if len(held) == 1 and not given:
+        found = known.reckon(line)
+        return None if found is None else f"{held.pop()} {known.same} {found}"
+    if not set(given) <= held or asked and asked not in held:
+        return None
+    if not given:
+        if asked and line.startswith(f"{asked} {known.same} "):
+            return line
+        return known.turned(line, asked) if asked else None
+    asked = asked or next(iter(held - set(given))) if len(held - set(given)) == 1 else asked
+    if not asked or asked in given or held - set(given) != {asked}:
+        return None
+    found = known.reckon(" ".join(str(given.get(p, p)) for p in line.split()))
+    return None if found is None else f"{asked} {known.same} {found}"
+
+
+def _asked_for(around: str, letters: set[str]) -> str | None:
+    """The letter of the formula that the words ask for: «как найти б в этой формуле?»."""
+
+    def names(word: str) -> str | None:
+        if word in letters:
+            return word
+        alike = [x for x in letters if x.casefold() == word.casefold()]
+        return alike[0] if len(alike) == 1 else None
+
+    apart = {n for w in re.findall(r"(?<!\w)[^\W\d_](?!\w)", around) if (n := names(w))}
+    if len(apart) > 1:  # (a letter that is a word too is taken for the word)
+        apart = {n for n in apart if not _small_word(n)}
+    return apart.pop() if len(apart) == 1 else None
 
 
 def _asks(word: str) -> bool:

@@ -1905,7 +1905,9 @@ def plan_from_evidence(
             objective = replace(objective, topics=(bindings["topic"],))
             goal = replace(goal, topics=objective.topics)
     if written := _plan_in_signs(context, goal):
-        return PlanningResult(objective, written, written[0].premises, ())
+        # («Чему равно F?»: whatever its words look like, an amount is asked)
+        asked = replace(objective, kind="slot") if objective.kind == "respond" else objective
+        return PlanningResult(asked, written, written[0].premises, ())
     # Self content comes exclusively from the same canonical graph. Corpus and
     # personality may shape the realization, never fill an absent biography.
     from debilgi.language.canonical_claims import self_query
@@ -2428,6 +2430,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             return ()  # a part of the story went past: what is left of it gives a wrong number
     if known and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
+            or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
             or beside(thought) or _says_what_it_is(asked[0], thought)
             or _denies_only(asked[0], context.claim_result)))):
         # what is known is said as before, unless it was told to have an exception, of several
