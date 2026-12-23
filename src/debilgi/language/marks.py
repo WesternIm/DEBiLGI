@@ -38,7 +38,7 @@ from debilgi.language.productive_nlg import (
     ConceptLexeme,
     SemanticDependency,
 )
-from debilgi.language.same_marks import ON_LETTERS, bare, same_marks
+from debilgi.language.same_marks import ON_LETTERS, SIGNS, bare, same_marks
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
 from debilgi.language.whole_line import place_in
 
@@ -46,7 +46,9 @@ from debilgi.language.whole_line import place_in
 ROLES = ("doing", "who", "what", "to", "at", "from", "with", "about", "whose", "kind", "how",
          "small")
 _LETTER = rf"[^\W\d_][{ON_LETTERS}]*"
-_WORD = re.compile(rf"(?:{_LETTER})+(?:['’](?:{_LETTER})+)?|\d+|[^\w\s]", re.U)
+_WORD = re.compile(rf"(?:{_LETTER})+(?:['’](?:{_LETTER})+)?|\d+"
+                   rf"|[{SIGNS}][{SIGNS}{ON_LETTERS}]*|[^\w\s]", re.U)
+_SIGN = re.compile(f"[{SIGNS}]")
 _LETTERS = 3  # the longest ending looked at
 _FREQUENT = 60  # how many of the most heard words can be marks for their neighbours
 _NOTHING = "∅"  # what a word says when nothing in the other telling matches it
@@ -72,7 +74,7 @@ def _nothing_parts(pairs) -> bool:
 
 
 def _spoken(token: str) -> bool:
-    return token[:1].isalnum()
+    return token[:1].isalnum() or bool(_SIGN.match(token))
 
 
 @dataclass(frozen=True, slots=True)

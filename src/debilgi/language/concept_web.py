@@ -29,6 +29,7 @@ from debilgi.language.marks import (
     Clause,
     LanguageMarks,
     Telling,
+    _spoken,
     _thought_role,
     apart,
     falls,
@@ -389,7 +390,7 @@ class ConceptWeb:
     def _note_plain(self, line: str, language: str) -> None:
         """Which of the words of a line, all known by now, are no names."""
         reader = self.readers.get(language)
-        spoken = [w for w in (reader.words if reader else words)(line) if w[:1].isalnum()]
+        spoken = [w for w in (reader.words if reader else words)(line) if _spoken(w)]
         said = ([lemma for lemma, _ in telling_in_russian(line).words]
                 if language == RUSSIAN else spoken)
         for word, name in zip(spoken, said, strict=False):

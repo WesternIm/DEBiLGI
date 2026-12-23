@@ -25,14 +25,22 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 
-from debilgi.language.same_marks import ON_LETTERS, bare
+from debilgi.language.same_marks import ON_LETTERS, SIGNS, bare
 
-_WORD = re.compile(rf"(?:[^\W\d_][{ON_LETTERS}]*)+", re.U)
+_WORD = re.compile(rf"(?:[^\W\d_][{ON_LETTERS}]*)+|[{SIGNS}][{SIGNS}{ON_LETTERS}]*", re.U)
 # two groups are one language when talks across them are at least this share as alike as talks
 # within the looser one (checked at 0.4 and 0.5: the same languages either way)
 _ACROSS_LEAST = 0.4
 _UNPARTED = 5  # signs
+# how much further apart two groups are, in how letters stand by each other, than the same words
+# dealt out at random. Checked on real talks: two languages from 0.13, two close ones («es» and
+# «pt») 0.06 to 0.08, two topics of one language and two halves of one heap below 0.1
+_OTHER_LANGUAGE = 0.11
+_DEALS = 12
+_SAME_LETTERS = 0.9  # so many of the letters of the smaller group the larger one has to have
+_HEARD = 40  # words; what was heard less of may be a language, and may be a topic
 # talks less alike than this share nothing at all
 _NOTHING_ALIKE = 0.01
 # a language is told apart into two parts only where each part holds at least this share of
@@ -101,6 +109,11 @@ class Language:
     marks: tuple[str, ...] = ()
     # dialects or close languages inside it, found the same way, each with its own parts
     parts: Languages | None = None
+
+    @property
+    def sure(self) -> bool:
+        """Enough was heard of it to call it a language and not only something told apart."""
+        return self.words.total() >= _HEARD
 
 
 @dataclass
@@ -258,10 +271,56 @@ def learn_languages(conversations, readers=None) -> Languages:
     telling whether that dictionary of forms knows a word; a language is read by the one
     that knows at least half of its words."""
     groups, merged = _gather([_features(c) for c in conversations], stop=True)
+    groups = _topics_together(groups, conversations)
     said = [{w for line in c for w in words(line)} for c in conversations]
     tops = sorted(groups, key=lambda m: (-len(m), m[0]))
     return Languages([_language(f"LANG_{index}", members, conversations, said, merged, readers)
                       for index, members in enumerate(tops, 1)])
+
+
+def _topics_together(groups: list[list[int]], conversations) -> list[list[int]]:
+    """Talks of two topics share few words, and a little of each looks like two languages. What
+    holds in any topic is how letters stand by each other: where that is no further apart than
+    topics are, it is one language, of which there is only more to hear."""
+    said = [[w for line in talk for w in words(line)] for talk in conversations]
+    apart: list[tuple[list[int], list[str], Counter]] = []
+    for group in sorted(groups, key=lambda g: (-sum(len(said[i]) for i in g), g[0])):
+        own = [w for i in group for w in said[i]]
+        letters = Counter("".join(own))
+        near = [(_apartness(own, other), at) for at, (_, other, known) in enumerate(apart)
+                if sum(n for c, n in letters.items() if c in known) >= (
+                    _SAME_LETTERS * letters.total())] if own else []
+        least, at = min(near, default=(1.0, 0))
+        if least < _OTHER_LANGUAGE:
+            members, words_there, known = apart[at]
+            members += group
+            words_there += own
+            known.update(letters)
+        else:
+            apart.append((list(group), own, letters))
+    return [members for members, _, _ in apart]
+
+
+def _apartness(one: list[str], other: list[str]) -> float:
+    chance, both = random.Random(0), one + other
+    dealt = 0.0
+    for _ in range(_DEALS):
+        chance.shuffle(both)
+        dealt += _divergence(both[:len(one)], both[len(one):])
+    return _divergence(one, other) - dealt / _DEALS
+
+
+def _divergence(one: list[str], other: list[str]) -> float:
+    """How differently letters stand by each other in two heaps of words (Jensen–Shannon, bits)."""
+    a, b = (Counter(pair for word in heap for pair in pairwise(f"<{word}>"))
+            for heap in (one, other))
+    whole_a, whole_b, bits = a.total(), b.total(), 0.0
+    for pair in a.keys() | b.keys():
+        p, q = a[pair] / whole_a, b[pair] / whole_b
+        for share in (p, q):
+            if share:
+                bits += share * math.log2(2 * share / (p + q)) / 2
+    return bits
 
 
 def _language(name, members, conversations, said, merged, readers, marks=()) -> Language:

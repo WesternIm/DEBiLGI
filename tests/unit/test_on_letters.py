@@ -84,3 +84,35 @@ def test_with_signs_or_without_it_is_one_word(arabic, line, asked, said) -> None
     web, told = arabic
     web.tell(told(line), "ar")
     assert web.say(web.ask(asked, "ru"), "ru") == said
+
+
+@pytest.mark.parametrize("line, heard", [
+    ("𐇑𐇛𐇜 𐇧𐇷𐇛", ["𐇑𐇛𐇜", "𐇧𐇷𐇛"]),  # the Phaistos disc: no letters to Unicode, a line of writing
+    ("⠓⠑⠇⠇⠕", ["⠓⠑⠇⠇⠕"]),
+    ("ок 😂😂 ♥♥", ["ок", "😂", "😂", "♥", "♥"]),
+    ("🇰🇿🇷🇺", list("🇰🇿🇷🇺")),
+    ("5㎏→6㎏", ["5", "㎏", "→", "6", "㎏"]),
+])
+def test_what_is_written_in_lines_is_words_and_pictures_are_not(line, heard) -> None:
+    assert words(line) == heard
+
+
+@pytest.mark.usefixtures("_on")
+def test_a_writing_with_no_letters_is_learned_like_any_other() -> None:
+    signs = dict(zip("абвгдежзийклмнопрстуфхцчшщъыьэюя", map(chr, range(0x101D0, 0x101F0)),
+                     strict=True))
+
+    def disc(line):
+        return "".join(signs.get(c, c) for c in line)
+    who = {"капо": "Кот", "неру": "Пёс", "сиба": "Мальчик", "тодэ": "Учитель"}
+    does = {"гумы": "видит", "ледю": "ищет", "вохи": "берёт"}
+    what = {"рицо": "хлеб", "фана": "книгу", "чуше": "воду", "зяйо": "камень"}
+    lesson = [(disc(f"{w}ш {o}м {d}"), f"{who[w]} {does[d]} {what[o]}.")
+              for w in who for d in does for o in what]
+    random.Random(2).shuffle(lesson)
+    new, told = lesson[0]
+    web = ConceptWeb()
+    web.learn_language("disc", lesson[1:])
+    web.tell(new, "disc")
+    asked = f"Кто {' '.join(told.split()[1:])[:-1]}?"
+    assert web.say(web.ask(asked, "ru"), "ru") == told
