@@ -52,14 +52,17 @@ def _one(argument: ConceptArgument) -> tuple:
 def every_such(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
     """«Все синие добрые», «Каждый богатый щедрый», «Все животные живые»: two words and nothing
     between, the first names a kind, by what they are or by what they are like, the second tells
-    of all of it."""
+    of all of it. With a mark between, the second may be what they are: «Все хвойные —
+    деревья»."""
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
-    said = re.fullmatch(r"\s*([^\W\d_]+)\s+([^\W\d_]+)(?:\s*[-—–]\s*(?:это\s+)?|\s+)([^\W\d_]+)"
-                        r"\s*([.!?]?)\s*", text)
+    said = re.fullmatch(r"\s*([^\W\d_]+)\s+([^\W\d_]+)(\s*[-—–]\s*(?:это\s+)?|\s+(?:это\s+)?)"
+                        r"([^\W\d_]+)\s*([.!?]?)\s*", text)
     if said is None:
         return ()
-    every, kind, told = said[1].casefold(), said[2], said[3]
+    every, kind, told = said[1].casefold(), said[2], said[4]
+    is_such = said[3].strip() and not any(
+        r.part_of_speech == "noun" for r in DEFAULT_MORPHOLOGY.parse_word(kind.casefold()))
 
     def readings(word: str, *parts: str) -> list:
         return [r for r in DEFAULT_MORPHOLOGY.parse_word(word.casefold())
@@ -70,16 +73,20 @@ def every_such(text: str, perspective: str = "user") -> tuple[ClauseThought, ...
         return sum(r.score for r in DEFAULT_MORPHOLOGY.parse_word(told.casefold())
                    if r.part_of_speech == part)
 
-    if not readings(told, "adjective") or share("noun") > share("adjective"):
+    of = "adjective"
+    if is_such and share("noun") > share("adjective"):
+        of = "noun"
+    elif not readings(told, "adjective") or share("noun") > share("adjective"):
         return ()  # «все кошки — животные»: that is what they are
     alls = [r for r in DEFAULT_MORPHOLOGY.parse_word(every)
             if r.lemma in _EVERY and r.case == "nominative"]
     for whole in alls:
         # a thing where the word may be one («животные»), what it is like where it may not
         for is_ in (*readings(kind, "noun"), *readings(kind, "adjective")):
-            for so in readings(told, "adjective"):
+            for so in readings(told, of):
                 if not is_.number == so.number == whole.number or is_.number == "singular" and (
-                        so.gender != is_.gender or whole.gender != is_.gender):
+                        of == "adjective" and so.gender != is_.gender
+                        or whole.gender != is_.gender):
                     continue
 
                 def word(reading, surface: str) -> ConceptLexeme:
@@ -93,7 +100,7 @@ def every_such(text: str, perspective: str = "user") -> tuple[ClauseThought, ...
                      SemanticDependency("predicate_complement", ConceptArgument(
                          word(so, told), grammatical_case="nominative"))),
                     confidence=0.86, predicate_class="copular",
-                    clause_kind="question" if said[4] == "?" else "statement"),)
+                    clause_kind="question" if said[5] == "?" else "statement"),)
     return ()
 
 

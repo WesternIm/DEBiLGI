@@ -251,6 +251,16 @@ def to_the_point(text: str, query, claims: tuple) -> tuple | None:
     if not (thought_answer_enabled() and thought_parts_enabled()) or "?" not in text:
         return None
     asked = [t for t in read_thoughts(text, perspective="user") if t.clause_kind == "question"]
+    if not asked and claims:
+        # not understood, and it names one of whom nothing here speaks («Кто Роман для Юли?»)
+        from debilgi.language.generative_planner import analyze_structured_utterance
+
+        told = {lemma for _, lemma in query.arguments} | {
+            w.lemma for c in claims for d in c.thought.dependencies
+            for w in (d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)}
+        return () if any(
+            t.part_of_speech == "noun" and (t.semantic_role or "").startswith("complement:")
+            and t.lemma not in told for t in analyze_structured_utterance(text).tokens) else None
     if len(asked) != 1:
         return None
     places = _NAMED_PLACES if asked[0].focus_role else {"subject"}

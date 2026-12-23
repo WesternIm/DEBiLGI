@@ -475,7 +475,7 @@ def _out_of_step(doer, doing) -> bool:
     forms = [r for r in _readings(doer.head) if r.case == "nominative"]
     if ("written", "small") in doer.head.features:  # a thing, not one named so
         forms = [r for r in forms if not r.grammemes & {"Name", "Surn", "Patr"}]
-    if doing.lemma == "быть" and not said.get("gender"):
+    if doing.lemma == "быть" and not said.get("gender") and said.get("tense") != "past":
         return False  # «есть» is said of one and of many
     if doer.head.part_of_speech != "noun" or not forms or doer.preposition or any(
             w.part_of_speech in {"number", "noun", "mark"} or w.lemma in {"много", "мало"}
@@ -586,8 +586,10 @@ def _by_doing(thought, names=frozenset(), text=""):
     if acted is not None and doer is not None and never_of_one(thought.predicate.lemma, unsaid=(
             ("elided", "true") in doer.head.features or doer.head.lemma in _TALKERS)):
         yield "nobody_does_it"  # «я не понадоблюсь класть»: it is said of no one
-    if doer is not None and thought.predicate.lemma != "быть" and _out_of_step(
-            doer, thought.predicate):
+    if doer is not None and (thought.predicate.lemma != "быть" or (
+            # («мечтой были горы», «мама с папой были»: there it goes by another)
+            not {"predicate_complement", "topic"} & set(roles)
+            or "action_complement" in roles)) and _out_of_step(doer, thought.predicate):
         yield "disagree"  # «Вишневский деньги получил», «кошка копали»
     if doer is None or not takes:
         return
@@ -1295,6 +1297,13 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
         else:
             piece.append(t)
     pieces_of = [*pieces, piece]
+    for behind, what, thing in zip(tokens, tokens[1:], tokens[2:], strict=False):
+        if behind.part_of_speech == "preposition" and all(
+                r.is_known and r.case and r.part_of_speech in {"adjective", "participle"}
+                and "Apro" not in r.grammemes for r in _readings(what)) and all(
+                r.is_known and r.part_of_speech == "noun" for r in _readings(thing)) and not (
+                _may_agree(thing, what, _cases(thing))):
+            yield "disagree"  # «с перебитым хребтами»
     said_here = {t.surface.casefold() for t in tokens}
     # (what stands past a comma and is kept unread speaks for itself)
     heads = [d.argument.head for d in thought.dependencies if not (
@@ -1558,6 +1567,10 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             and _roles(t)["subject"].head.lemma == subject.head.lemma
             } >= {"masculine", "feminine"}:
         yield "who_did"  # «я спросил, а сестра не ответила»: no one is both
+    if subject.head.lemma in {"я", "ты"} and thought.predicate.lemma != "быть" and any(
+            d.role in {"direct_object", "indirect_object"} and not d.argument.preposition
+            and d.argument.head.lemma == subject.head.lemma for d in thought.dependencies):
+        yield "who_did"  # «мне кажусь странным»: to oneself is «себе»
     unnamed = ("elided", "true") in subject.head.features or subject.head.lemma in {
         "я", "ты"} and not any(t.surface.casefold() in {"я", "ты"} for t in tokens)
     if unnamed and past and (

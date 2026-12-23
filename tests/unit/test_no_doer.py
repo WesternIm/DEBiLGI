@@ -52,3 +52,12 @@ def test_an_unknown_name_in_front_does_the_doing(heard):
 def test_a_thing_told_of_apart_is_kept(heard):
     assert places("Книгу, которую нашёл в шкафу, читал.")[0][1]["direct_object"] == "книгу"
     assert places("Книгу, которые нашёл в шкафу, читал.") == []
+
+
+@pytest.mark.parametrize("line", [
+    "Мне кажусь странным.",  # to oneself is «себе»
+    "Пора были связываться с ним.",
+    "Собака ползла с перебитым хребтами.",
+])
+def test_broken_lines_do_not_go_through(heard, line):
+    assert read_thoughts(line, perspective="other") == ()

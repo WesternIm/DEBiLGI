@@ -396,10 +396,13 @@ def unknown_names(text: str, structure) -> dict[str, str]:
 def _left_to_do_it(reads, tokens, word) -> bool:
     """«Бильге живёт в Омске», «Где живёт Бумын?»: no dictionary holds the name, as it is guessed
     it could not do what is said, and nothing else in the line could: so it is the doer."""
-    if not reads or any(r.is_known and not r.corrected_form for r in reads) or any(
-            r.case == "nominative" and r.number == "singular" for r in reads):
+    if not reads or any(r.is_known and not r.corrected_form for r in reads):
         return False
-    unlike_any = not any(r.part_of_speech for r in reads)  # («Лок»: like no word there is)
+    one_form = all("Fixd" in r.grammemes for r in reads)  # («Дарси»: any case may be meant)
+    if not one_form and any(r.case == "nominative" and r.number == "singular" for r in reads):
+        return False
+    # («Лок»: like no word there is)
+    unlike_any = one_form or not any(r.part_of_speech for r in reads)
     others = [t for t in tokens if t.index != word.index and t.surface.isalpha()]
     said = [t for t in others if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
     if len(said) != 1 or any(t.index == word.index - 1 and t.part_of_speech == "preposition"
@@ -408,6 +411,8 @@ def _left_to_do_it(reads, tokens, word) -> bool:
     how = dict(said[0].grammatical_features)
     # (of what was, «я» may be left out: «Сабаке купил корм», «Вчера звонил Бильге»)
     past = how.get("tense") == "past" and unlike_any and not _small_talk(word.surface) and (
+        # («Вчера купил Дарси хлеб»: for whom it was, maybe)
+        not one_form or word.index < said[0].index) and (
         how.get("gender") in {"masculine", "feminine"})
     return how.get("number") == "singular" and (past or how.get("tense") != "past" and (
         how.get("person") == "third")) and not said[0].lemma.endswith("ся") and not any(

@@ -30,6 +30,12 @@ def answer(story, question):
     ("Лена положила зонт в шкаф.", "Где зонт?", "зонт в шкафу"),
     ("Лена взяла зонт.", "Где зонт?", "зонт у лены"),
     ("Лена взяла зонт.|Лена отдала зонт Диме.", "У кого зонт?", "зонт у димы"),
+    ("Лена взяла зонт.|Лена пошла в парк.|Лена оставила зонт в парке.|Лена пошла домой.",
+     "Где зонт?", "зонт в парке"),
+    ("Денис взял мяч.|Денис пошёл в сад.", "Где мяч?", "мяч в саду"),
+    ("Денис взял мяч.|Денис пошёл в сад.", "У кого мяч?", "мяч у дениса"),
+    ("Денис взял мяч.|Денис пошёл в сад.|Денис пошёл в школу.", "Где мяч?", "мяч в школе"),
+    ("Лена поставила чашку на стол.", "Где чашка?", "чашка на столе"),
 ])
 def test_a_thing_is_where_the_last_doing_left_it(story, question, said):
     assert answer(story, question) == ("answer", said)
@@ -39,6 +45,7 @@ def test_a_thing_is_where_the_last_doing_left_it(story, question, said):
     ("Денис постучал в окно.", "Где Денис?"),  # said alike, and leaves him nowhere
     ("Денис дома.|Денис ушёл.", "Где Денис?"),
     ("Лена взяла зонт.|Лена потеряла зонт.", "У кого зонт?"),
+    ("Лена взяла зонт.|Лена оставила зонт в парке.", "У кого зонт?"),
     ("Денис не пошёл в сад.", "Где Денис?"),
     ("Денис пойдёт в сад.", "Где Денис?"),
 ])
@@ -49,6 +56,23 @@ def test_what_is_not_left_is_not_told(story, question):
 def test_a_way_of_telling_that_always_goes_one_way_speaks_for_a_new_doing():
     kind, said = answer("Лена сунула зонт в шкаф.", "Где зонт?")
     assert (kind, said) == ("guess", "зонт в шкафу")
+
+
+@pytest.mark.parametrize("story, question, said", [
+    # what «продать» leaves was never told, so whose it is is no more sure
+    ("Лена взяла зонт.|Лена продала зонт.", "У кого зонт?", "зонт у лены"),
+    ("Зонт у Лены.|Лена продала зонт.", "У кого зонт?", "зонт у лены"),
+    # it was with her there, and there she may have lost it
+    ("Лена взяла зонт.|Лена пошла в парк.|Лена потеряла зонт.|Лена пошла домой.", "Где зонт?",
+     "зонт в парке"),
+])
+def test_what_may_be_no_more_is_only_a_guess(story, question, said):
+    assert answer(story, question) == ("guess", said)
+
+
+def test_a_doing_known_to_leave_nothing_keeps_what_was():
+    assert answer("Лена взяла книгу.|Лена прочитала книгу.", "У кого книга?") == (
+        "answer", "книга у лены")
 
 
 def test_with_no_lesson_nothing_follows(monkeypatch, tmp_path):
@@ -98,3 +122,22 @@ def test_what_is_so_of_all_such_is_so_of_one(story, question, said):
 
 def test_an_answer_beside_the_question_is_none():
     assert answer("Олег умный.", "Олег врач?")[0] != "answer"
+
+
+@pytest.mark.parametrize("preposition, word, said", [
+    ("в", "дворе", "во"), ("в", "саду", "в"), ("в", "снегу", "в"), ("в", "Франции", "во"),
+    ("с", "стола", "со"), ("с", "сада", "с"), ("к", "мне", "ко"), ("о", "облаке", "об"),
+])
+def test_a_small_word_before_a_cluster(preposition, word, said):
+    from debilgi.language.productive_nlg import preposition_allomorph
+
+    assert preposition_allomorph(preposition, word) == said
+
+
+def test_what_is_of_a_quality_is_of_its_kind():
+    told = "Все сосны — хвойные.|Все хвойные — деревья.|Кедр — сосна."
+    assert answer(told, "Кедр — дерево?") == ("answer", "кедр дерево")
+
+def test_a_name_of_one_form_is_the_one_who_does():
+    (told,) = read_thoughts("Дарси притянула сына к себе.", perspective="other")
+    assert {d.role: d.argument.head.surface for d in told.dependencies}["subject"] == "Дарси"

@@ -26,6 +26,7 @@ _ENOUGH = 3  # so many different doings that all go one way speak for a new one
 _BESIDES = frozenset({"manner", "time", "frequency", "degree", "topic", "indirect_object"})
 _NOTHING = None
 FOLLOWS = "follows"
+ALONG = "along"  # it is there only because the one who has it is
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,10 @@ def _ways(doing: ClauseThought) -> list[tuple]:
             found += [{**f, role: on} for f in found for on in {
                 a.preposition or "", a.head.lemma, *([""] if role in _BESIDES else [])}]
     ways = [_way(doing, f) for f in sorted(found, key=len, reverse=True)]
+    if "location" in _said_of(doing) and "direct_object" in _said_of(doing):
+        # «нашла ключ в саду»: where it was done may be told besides
+        ways += _ways(replace(doing, dependencies=tuple(
+            d for d in doing.dependencies if d.role != "location")))
     return list(dict.fromkeys(ways))
 
 
@@ -127,9 +132,12 @@ def _ways(doing: ClauseThought) -> list[tuple]:
 class Lesson:
     known: dict  # way of telling → doing → what follows
     shared: dict  # way of telling → what follows whatever the doing, where all went one way
+    # ties by which a thing is where another is («мяч у Пети», «Петя в саду»: the ball too)
+    along: frozenset = frozenset()
 
-    def after(self, doing: ClauseThought, alike=None) -> tuple[After, bool] | None:
-        """What follows of a doing, and whether that is only a guess."""
+    def after(self, doing: ClauseThought, alike=None) -> tuple[After | None, bool] | None:
+        """What follows of a doing (``None`` in it: nothing does), and whether that is only a
+        guess; ``None`` where no such doing was met."""
         guess = None
         for way in _ways(doing):
             by = self.known.get(way)
@@ -137,7 +145,7 @@ class Lesson:
                 continue
             if doing.predicate.lemma in by:
                 follows = by[doing.predicate.lemma]
-                return None if follows is _NOTHING else (follows, False)
+                return follows, False
             if guess is None and (all_so := self.shared.get(way)) is not None:
                 guess = all_so
             if guess is None and alike is not None:
@@ -152,7 +160,7 @@ def learn(cases) -> Lesson:
     met: dict = defaultdict(lambda: defaultdict(set))
     for story, state, so in cases:
         *before, doing = story
-        if (seen := _seen(doing, state, before)) is not None:
+        if _tells_of(doing, state) and (seen := _seen(doing, state, before)) is not None:
             way, follows = seen
             met[way][doing.predicate.lemma].add(follows if so else _NOTHING)
     known = {way: {verb: next(iter(f)) for verb, f in by.items() if len(f) == 1}
@@ -162,7 +170,41 @@ def learn(cases) -> Lesson:
         every = set(by.values())
         if len(every) == 1 and len(by) >= _ENOUGH and None not in every:
             shared[way] = next(iter(every))
-    return Lesson(known, shared)
+    found = Lesson(known, shared)
+    ties: dict = defaultdict(set)
+    for story, state, so in cases:
+        for tie in _gone_along(story, state, found):
+            ties[tie].add(so)
+    return replace(found, along=frozenset(t for t, went in ties.items() if went == {True}))
+
+
+def _tells_of(doing: ClauseThought, state: ClauseThought) -> bool:
+    thing = _said_of(state).get("subject")
+    return thing is not None and any(_one_word(a, thing) for a in _said_of(doing).values())
+
+
+def _gone_along(story, state: ClauseThought, known: Lesson) -> list[tuple]:
+    """By what tie the thing of ``state`` got its place from another: it is not of the last line,
+    it was tied to one that has that very place."""
+    thing, place = _parts(state)
+    if state.negated or place is None or _tells_of(story[-1], state):
+        return []
+    stood = [t for t in lived_through(tuple(story), known=known)
+             if _whereabouts(t) and not t.negated]
+    return [_tie(t) for t in stood if _one_word(_parts(t)[0], thing) for other in stood
+            if _one_word(_parts(t)[1], _parts(other)[0])
+            and _one_word(_parts(other)[1], place)
+            and _parts(other)[1].preposition == place.preposition]
+
+
+def _parts(state: ClauseThought) -> tuple:
+    """(the thing, its place or keeper) of a state."""
+    had = _said_of(state)
+    return had.get("subject"), next((a for r, a in had.items() if r != "subject"), None)
+
+
+def _tie(state: ClauseThought) -> tuple:
+    return next((r, a.preposition) for r, a in _said_of(state).items() if r != "subject")
 
 
 def lesson() -> Lesson | None:
@@ -193,11 +235,12 @@ def _learnt(path: Path, _changed: int) -> Lesson:
     return learn(cases)
 
 
-def lived_through(facts: tuple[ClauseThought, ...], alike=None) -> tuple[ClauseThought, ...]:
+def lived_through(facts: tuple[ClauseThought, ...], alike=None,
+                  known: Lesson | None = None) -> tuple[ClauseThought, ...]:
     """The facts, in the order told, each doing with what is so after it."""
     from debilgi.language.semantic_graph import proposition_key
 
-    known = lesson()
+    known = known or lesson()
     if known is None:
         return facts
     out: list[ClauseThought] = []
@@ -209,15 +252,26 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None) -> tuple[ClauseT
         if (fact.clause_kind != "statement" or fact.negated or fact.predicate.lemma == "быть"
                 or "guess" in fact.evidence or any(
                     d.role in {"condition", "unread"} for d in fact.dependencies)
-                or (found := known.after(fact, alike)) is None):
+                or (found := known.after(fact, alike)) is None and not _done_to(fact, out)):
             continue
-        after, guess = found
+        after, guess = found or (_NOTHING, True)
+        if after is _NOTHING:
+            if guess:  # what such a doing leaves is not known: what was so of it may be no more
+                out = [replace(t, evidence=(*t.evidence, "guess")) if t is not fact
+                       and "guess" not in t.evidence and _done_to(fact, (t,)) else t for t in out]
+            continue
         marks = (FOLLOWS, "rule:applied", *(("guess",) if guess else ()),
                  f"answer_on:{proposition_key(fact)!r}")
         if after.undoes:
             thing = _said_of(fact).get(after.undoes)
             stood = {}
+            ties = {_tie(t)[0] for t in out[:-1] if thing and _whereabouts(t) == thing.head.lemma
+                    and not t.negated}
             for t in out[:-1]:
+                if ALONG in t.evidence and len(ties) > 1 and _whereabouts(t) == thing.head.lemma:
+                    out[out.index(t)] = replace(t, evidence=(*dict.fromkeys(  # left there, maybe
+                        (*t.evidence, "guess")),))
+                    continue
                 if thing and _whereabouts(t) == thing.head.lemma:
                     stood[proposition_key(replace(t, negated=False))] = t
             out += [replace(t, negated=True, evidence=marks) for t in stood.values()
@@ -226,7 +280,45 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None) -> tuple[ClauseT
             if not state.negated and (thing := _whereabouts(state)):
                 out = [t for t in out if _whereabouts(t) != thing or t.negated]
             out.append(replace(state, evidence=marks, confidence=fact.confidence))
+        out = _with_those_along(out, known, marks)
     return tuple(out)
+
+
+def _done_to(doing: ClauseThought, states) -> bool:
+    """Whether it was done to a thing whose place or keeper is known."""
+    had = _said_of(doing).get("direct_object")
+    return had is not None and any(_whereabouts(t) == had.head.lemma for t in states)
+
+
+def _with_those_along(facts: list[ClauseThought], known: Lesson, marks) -> list[ClauseThought]:
+    """What is tied to a thing goes where the thing went: the ball is where the one is who has it.
+    The place it came to so stays its own when the tie is no more."""
+    from debilgi.language.semantic_graph import proposition_key
+
+    stood: dict = {}
+    for t in facts:
+        if _whereabouts(t):
+            at = (_whereabouts(t), _tie(t)[0])
+            if not t.negated:
+                stood[at] = t
+            elif at in stood and proposition_key(stood[at]) == proposition_key(
+                    replace(t, negated=False)):
+                del stood[at]
+    for (thing, role), state in list(stood.items()):
+        if _tie(state) not in known.along:
+            continue
+        with_whom = stood.get((_parts(state)[1].head.lemma, "location"))
+        had = stood.get((thing, "location"))
+        if with_whom is None or role == "location" or had is not None and (
+                _parts(had)[1] == _parts(with_whom)[1]):
+            continue
+        facts = [t for t in facts if t is not had]
+        facts.append(replace(with_whom, dependencies=tuple(
+            replace(d, argument=_parts(state)[0]) if d.role == "subject" else d
+            for d in with_whom.dependencies), evidence=tuple(dict.fromkeys((
+                *marks, ALONG, *(m for t in (state, with_whom) for m in t.evidence
+                          if m == "guess" or m.startswith("answer_on:")))))))
+    return facts
 
 
 def _whereabouts(thought: ClauseThought) -> str | None:
@@ -263,8 +355,9 @@ def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
         said = DEFAULT_MORPHOLOGY.inflect(word.lemma, case=case, number=number)
         if case == "prepositional" and preposition in {"в", "во", "на"}:  # «в саду», not «в саде»
             other = DEFAULT_MORPHOLOGY.inflect(word.lemma, case="dative", number=number)
-            if other and any("loc2" in r.grammemes and r.lemma == word.lemma
-                             for r in DEFAULT_MORPHOLOGY.parse_word(other)):
+            may = [r for r in DEFAULT_MORPHOLOGY.parse_word(other or "") if r.lemma == word.lemma]
+            here = [r.score for r in may if "loc2" in r.grammemes]
+            if here and max(here) >= max(r.score for r in may):  # yet «на столе», not «на столу»
                 said = other
         return replace(word, surface=said or word.surface, features=tuple(sorted(
             {**dict(word.features), "case": case}.items())))

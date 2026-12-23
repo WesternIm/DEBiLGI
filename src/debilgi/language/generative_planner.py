@@ -532,6 +532,11 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     )
     if prep:
         role = "topic"
+    if role == "subject" and wh and wh.lemma in {"кто", "что"} and (
+            question.predicate_class == "copular") and not any(
+            d.role == "predicate_complement" or d.argument.head.lemma == wh.lemma
+            for d in question.dependencies):
+        role = "predicate_complement"  # «Кто Роман для Юли?»: who does it is named
     if read_whole:
         role = question.focus_role  # the thought reader already holds the asked word in its place
     if goal.question_word and role and not any(d.role == role for d in question.dependencies):
@@ -2318,6 +2323,33 @@ def plan_from_evidence(
     return PlanningResult(objective, tuple(unique.values()), tuple(records), unresolved)
 
 
+def as_it_stands(context: ReplyContext) -> ReplyContext:
+    """(``DEBILGI_THOUGHT_APPLY``) What was told and is so no more after what was done since
+    («Ключ у Димы.» … «Дима потерял ключ.») is not known any longer."""
+    from debilgi.config import thought_apply_enabled
+    from debilgi.language.semantic_graph import proposition_key, standing_facts
+
+    known = context.claim_result
+    if not thought_apply_enabled() or known is None or known.status != "Known" or not all(
+            c.thought.predicate.lemma == "быть" for c in known.claims):
+        return context
+    from debilgi.language.aftermath import lived_through
+    from debilgi.language.canonical_claims import Unknown
+
+    told = tuple(t for _, t in sorted(
+        ((r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions),
+        key=lambda item: (_told_order((item[0].told_last or (item[0].source_event_id,))[0]),
+                          (item[0].told_last or (0, 0))[1])))
+    were, are = ({proposition_key(t) for t in standing_facts(facts)}
+                 for facts in (told, lived_through(told)))
+    stand = tuple(c for c in known.claims if (k := proposition_key(c.thought)) not in were
+                  or k in are)
+    if len(stand) == len(known.claims):
+        return context
+    return replace(context, claim_result=replace(known, claims=stand) if stand else Unknown(
+        known.query, reports=known.reports))
+
+
 def _denies_only(question: ClauseThought, known) -> bool:
     """Whether, asked who or what, all that is known is of those of whom it is not so."""
     return question.focus_role is not None and all(
@@ -2453,7 +2485,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 
         if unheard(asked[0], own_lines, tuple((r.source_event_id, t) for r, t in held)):
             return ()  # a part of the story went past: what is left of it gives a wrong number
-    if known and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
+    if known and "outlived" not in thought.evidence and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
             or beside(thought) or _says_what_it_is(asked[0], thought)

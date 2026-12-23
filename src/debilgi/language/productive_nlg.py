@@ -1313,8 +1313,19 @@ def _degree_kept(word: ConceptLexeme) -> str:
     return word.surface.casefold() if ("degree", "superlative") in word.features else word.lemma
 
 
+_HARD_START = r"двор|дн[оуа]|сне$|сну$|снах$|рт[уае]|льд|лб[уеа]|мн[еоу]|вс[её]|вся"
+_BEFORE_A_CLUSTER = {
+    "в": re.compile(rf"[вф][^\Wаеёиоуыэюя]|{_HARD_START}"),
+    "с": re.compile(rf"[сзшжщ][^\Wаеёиоуыэюя]|{_HARD_START}"),
+    "к": re.compile(r"мне$|мног|вс[её]|дну$|сну$|льду$"),
+}
+
+
 def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:
     """«о» stands as «об» before a vowel (shared by every realizer)."""
+    if preposition in _BEFORE_A_CLUSTER and _BEFORE_A_CLUSTER[preposition].match(
+            next_word.casefold()):
+        return preposition + "о"  # «во дворе», «со стола», «ко мне»
     if preposition == "о" and next_word[:1].casefold() in "аэиоуы":
         return "об"
     return preposition

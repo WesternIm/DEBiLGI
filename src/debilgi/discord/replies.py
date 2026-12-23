@@ -1362,6 +1362,9 @@ class SafeMentionReplyService:
                 # (surprise) how the agent's own guesses with this person came out
                 context = replace(context, reasoning_record=(
                     await self._semantic_assimilation.dialogue_learning.reasoning_record(event)))
+            from debilgi.language.generative_planner import as_it_stands
+
+            context = as_it_stands(context)
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)
         planning = plan_from_evidence(

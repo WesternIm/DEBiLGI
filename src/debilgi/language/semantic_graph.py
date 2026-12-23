@@ -3215,13 +3215,16 @@ def _moves_on_records(
 
     from debilgi.config import thought_apply_enabled
 
-    told = facts
+    told, outlived = facts, ()
     if single is not None:
         # facts in told order: what a later word said the other way of no longer stands
         if thought_apply_enabled():
             from debilgi.language.aftermath import lived_through
 
             facts = lived_through(facts, alike)  # («пошла в сад»: so she is there)
+            stands = standing_facts(facts)
+            outlived = tuple(f for f in standing_facts(told) if f not in stands
+                             and _answered_by(question, f) is not None)
         facts = standing_facts(facts)
         from debilgi.config import thought_being_enabled
 
@@ -3271,6 +3274,8 @@ def _moves_on_records(
             frontier = reached
         return answers, corrections, asks
 
+    if outlived:  # it was told so, and something was done since
+        question = replace(question, evidence=(*question.evidence, "outlived"))
     answers, corrections, asks = search(facts)
     from debilgi.config import thought_scales_enabled
 
