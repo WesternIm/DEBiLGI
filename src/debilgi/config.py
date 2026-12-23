@@ -414,6 +414,14 @@ def thought_heard_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_apart_enabled() -> bool:
+    """``DEBILGI_THOUGHT_APART=1``: words written with nothing between them («приветкакдела») are
+    set apart where the line says something then. Needs a book of forms that counted its words
+    (``scripts/offline/forms_book.py``); off or without it nothing changes."""
+    return os.environ.get("DEBILGI_THOUGHT_APART", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_parts_enabled() -> bool:
     """``DEBILGI_THOUGHT_PARTS=1``: a line with a piece the reader has no place for is read
     without it, and the piece stays with the thought word for word («договор № 42-П», «в течение
@@ -567,7 +575,7 @@ def alternatives_enabled() -> bool:
 
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
-    "AMEND", "ANSWER", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
+    "AMEND", "ANSWER", "APART", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
     "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS",
     "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER",
@@ -578,6 +586,7 @@ THOUGHT_FLAGS = (
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
+    "APART": ("LANGUAGE", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
     "BEING": ("LANGUAGE", "PARTS"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),

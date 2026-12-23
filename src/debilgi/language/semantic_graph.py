@@ -671,6 +671,16 @@ def _in_full(text, *, spelled: bool = True):
         text, StructuredUtterance) else full
 
 
+def _apart(text):
+    """(``DEBILGI_THOUGHT_APART``) The line with words written together set apart."""
+    from debilgi.language.run_together import apart
+
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    put = apart(line)
+    return text if put == line else analyze_structured_utterance(put) if isinstance(
+        text, StructuredUtterance) else put
+
+
 def _with_commas(text):
     from debilgi.language.left_out import with_commas
 
@@ -698,6 +708,7 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    text = _apart(text)
     if (full := _in_full(text)) is not text:
         # what people mostly write for another word («ток» for «только») may be the word itself:
         # where the line says nothing with the other one, it is read as it is written

@@ -367,6 +367,8 @@ class HeardForms:
     lines: int = 0
     built_at: str = ""
     degrees: frozenset[str] = frozenset()    # words that say how far a quality goes («очень»)
+    said: dict[str, int] = field(default_factory=dict)  # how many times a word was said
+    said_hardly: int = 0                     # and how many words were said once or twice
 
     def put_right(self, text: str) -> str:
         """The line with the forms written for another word written in full. A form that is a word
@@ -497,6 +499,7 @@ class HeardForms:
                 "seen": dict(sorted(self.seen.items())), "odd": sorted(self.odd),
                 "common": sorted(self.common), "alone": sorted(self.alone),
                 "asides": sorted(self.asides), "degrees": sorted(self.degrees), "chain": chain,
+                "said": dict(sorted(self.said.items())), "said_hardly": self.said_hardly,
                 "lines": self.lines, "built_at": self.built_at}
         temporary = path.with_name(path.name + ".tmp")
         with gzip.open(temporary, "wt", encoding="utf-8") as out:
@@ -519,7 +522,8 @@ class HeardForms:
         return cls(data["written_for"], frozenset(data["small"]), data["seen"],
                    frozenset(data["odd"]), frozenset(data["common"]),
                    frozenset(data.get("alone", ())), frozenset(data.get("asides", ())),
-                   chain, data["lines"], data["built_at"], frozenset(data.get("degrees", ())))
+                   chain, data["lines"], data["built_at"], frozenset(data.get("degrees", ())),
+                   data.get("said", {}), data.get("said_hardly", 0))
 
 
 _OFTEN, _HARDLY = 40, 0.006
@@ -636,7 +640,15 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
                       said_alone(lines, {w for w in words if sorts[w][1]}),
                       said_aside(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
                       datetime.now(UTC).isoformat(),
-                      said_of_quality(lines, {w for w in words if sorts[w][1]}))
+                      said_of_quality(lines, {w for w in words if sorts[w][1]}),
+                      *counts(met))
+
+
+def counts(met: Mapping[str, int]) -> tuple[dict[str, int], int]:
+    """How often each word was said, and how many words too seldom to be told one by one."""
+    words = {w: n for w, n in met.items() if w[0].isalpha()}
+    often = {w: n for w, n in words.items() if n > 2}
+    return often, len(words) - len(often)
 
 
 # --- where the book lives ---------------------------------------------------------------------
