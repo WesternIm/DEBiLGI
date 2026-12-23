@@ -508,7 +508,12 @@ def _alive_in_russian(lemma: str) -> bool | None:
     reading = DEFAULT_MORPHOLOGY.best(lemma)
     if reading is None or reading.part_of_speech != "noun":
         return True if lemma in {"он", "она", "они", "кто"} else None
-    return "anim" in reading.grammemes
+    readings = [r for r in DEFAULT_MORPHOLOGY.parse_word(lemma) if r.part_of_speech == "noun"
+                and r.lemma == reading.lemma and r.case == "nominative" and r.number == "singular"
+                and r.score >= reading.score / 2]
+    alive = {"anim" in r.grammemes for r in readings or [reading]}
+    # «каган» stands in the dictionary both as someone and as a thing: its doings tell
+    return alive.pop() if len(alive) == 1 else None
 
 
 _PART = {"doing": "verb", "kind": "adjective", "how": "adverb"}

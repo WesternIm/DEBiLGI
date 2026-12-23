@@ -280,7 +280,7 @@ def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
     found = []
     for tokens, asked in _parts(structure.tokens):
         line = _Line(tokens, perspective, asked, structure, large)
-        read = _most(line) or _offered(line) or _asked_measure(line) or _compared(
+        read = _meant(line) or _most(line) or _offered(line) or _asked_measure(line) or _compared(
             line) or _counted(line)
         if not read and found and line.compared(0) is not None:
             read = _compared(line, _places(found[-1])["subject"])
@@ -329,6 +329,51 @@ def _may_compare(text: str) -> bool:
 
     return any("COMP" in r.grammemes for w in re.findall(r"[^\W\d_]+", text)
                for r in DEFAULT_MORPHOLOGY.parse_word(w))
+
+
+def _meant(line: _Line) -> tuple[ClauseThought, ...]:
+    """«Выше — это больше», «ниже значит меньше?»: which way a quality runs along the numbers."""
+    one, i = line.compared(0), 1
+    i += line.word(i) in _DASHES
+    i += line.word(i) in {"это", "значит"}
+    other = line.compared(i)
+    if one is None or other is None or i == 1 or i + 1 != len(line.tokens):
+        return ()
+    return (line.told(ConceptLexeme("быть", "—", "verb", (("tense", "present"),)), (
+        SemanticDependency("subject", ConceptArgument(one, grammatical_case="nominative")),
+        SemanticDependency("predicate_complement", ConceptArgument(
+            other, grammatical_case="nominative")))),)
+
+
+def _along_numbers(quality: str, facts) -> int:
+    """1 when more of the quality is a greater number, -1 when a lesser one, 0 when not known.
+
+    Known by name only of «больше» and «меньше»; of any other quality it is learned, by being told
+    («выше — это больше») or from what was told both ways («120 градусов» and «выше 100»).
+    """
+    if quality in _WAY:
+        return _WAY[quality]
+    told, shown = set(), set()
+    for fact in facts:
+        if fact.clause_kind != "statement" or fact.negated or "guess" in fact.evidence:
+            continue
+        held = _places(fact)
+        one, other = held.get("subject"), held.get("predicate_complement")
+        if one is not None and other is not None and COMPARATIVE in one.head.features and (
+                COMPARATIVE in other.head.features):
+            for a, b in ((one, other), (other, one)):
+                if a.head.lemma == quality and b.head.lemma in _WAY:
+                    told.add(_WAY[b.head.lemma])
+            continue
+        scale = _scale(fact)
+        if scale is None or scale[1] != quality or not {"subject", "comparison"} <= set(held) or (
+                limit := _number(held["comparison"])) is None:
+            continue
+        for value, _ in _told_values(held["subject"], fact, held["comparison"], facts):
+            if value != limit:
+                shown.add(1 if value > limit else -1)
+    found = told or shown
+    return found.pop() if len(found) == 1 else 0
 
 
 def _most(line: _Line) -> tuple[ClauseThought, ...]:
@@ -528,6 +573,8 @@ def _scale(thought: ClauseThought):
     held = _places(thought)
     if thought.predicate.lemma == "стать" and "comparison" not in held:
         return None  # «вода стала теплее»: than it was (``together``)
+    if "subject" in held and COMPARATIVE in held["subject"].head.features:
+        return None  # «выше — это больше»: a word about words
     for role in ("predicate_complement", "manner"):
         a = held.get(role)
         if a is None:
@@ -597,24 +644,30 @@ def _number(argument: ConceptArgument) -> Fraction | None:
         argument.modifiers) == 1 else None
 
 
+def _told_values(who: ConceptArgument, shape: ClauseThought, limit: ConceptArgument, facts):
+    """(number, fact) told of a thing by the same doing and in the same units, the last first."""
+    for fact in reversed(facts):
+        theirs = _places(fact)
+        told = theirs.get("predicate_complement" if shape.predicate_class == "copular"
+                          else "direct_object")
+        if (told is None or fact.clause_kind != "statement" or fact.negated or set(theirs) - {
+                "subject"} != {r for r, a in theirs.items() if a is told}
+                or fact.predicate.lemma != shape.predicate.lemma
+                or told.head.lemma != limit.head.lemma or "subject" not in theirs
+                or _who(theirs["subject"]) != _who(who)
+                or (value := _number(told)) is None):
+            continue
+        yield value, fact
+
+
 def _against_amount(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
     """«Сумма больше 1000 рублей?» by the number told last of the same thing."""
     held, scale = _places(question), _scale(question)
     limit = held["comparison"]
-    if scale[1] not in _WAY or "subject" not in held:
+    if "subject" not in held or not (way := _along_numbers(scale[1], facts)):
         return ()
-    for fact in reversed(facts):
-        theirs = _places(fact)
-        told = theirs.get("predicate_complement" if question.predicate_class == "copular"
-                          else "direct_object")
-        if (told is None or fact.clause_kind != "statement" or fact.negated or set(theirs) - {
-                "subject"} != {r for r, a in theirs.items() if a is told}
-                or fact.predicate.lemma != question.predicate.lemma
-                or told.head.lemma != limit.head.lemma or "subject" not in theirs
-                or _who(theirs["subject"]) != _who(held["subject"])
-                or (value := _number(told)) is None):
-            continue
-        over = (value - _number(limit)) * _WAY[scale[1]] > 0
+    for value, fact in _told_values(held["subject"], question, limit, facts):
+        over = (value - _number(limit)) * way > 0
         return (_made(question, held["subject"], limit, not over, (fact,), False),)
     return ()
 

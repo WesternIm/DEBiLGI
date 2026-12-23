@@ -39,7 +39,7 @@ from debilgi.language.structured_utterance import (
     TokenInterpretation,
     analyze_structured_utterance,
 )
-from debilgi.language.time_spans import TIME, told_apart
+from debilgi.language.time_spans import TIME, asked_time, of_the_kind, told_apart
 from debilgi.language.tokenizer import tokenize
 
 _UNSUPPORTED = {
@@ -830,6 +830,46 @@ def _halves_with_marks(line: str) -> tuple[str, ...]:
 
 def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought, ...]:
     """``read_thoughts`` of a line whose words are written in full."""
+    from debilgi.config import thought_parts_enabled
+
+    if not thought_parts_enabled():
+        return _read_whole(text, perspective=perspective, heard=heard, before=before)
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    if asked := asked_time(line):
+        # «С какого времени работает завод?» asks «когда» in words of its own
+        if when := _read_whole(f"Когда {asked[0]}", perspective=perspective, heard=heard,
+                               before=before):
+            return tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
+                d.argument, head=replace(d.argument.head, surface=asked[1])))
+                if d.argument.head.lemma == "когда" else d for d in t.dependencies))
+                for t in when)
+    thoughts = () if heard or before else _by_sentences(line, perspective)
+    thoughts = thoughts or _read_whole(text, perspective=perspective, heard=heard, before=before)
+    if len(thoughts) > 1:
+        from debilgi.language.left_out import whose_it_was
+
+        return whose_it_was(line, thoughts)
+    return thoughts
+
+
+def _by_sentences(line: str, perspective: str) -> tuple[ClauseThought, ...]:
+    """What each sentence of a line says by itself, where every one of them says something:
+    «Вася выше Пети. Коля спит.»"""
+    from debilgi.language.unread_parts import sentences_of
+
+    sentences = [s for s in sentences_of(line) if s.strip()]
+    if len(sentences) < 2:
+        return ()
+    found: dict = {}
+    for sentence in sentences:
+        said = _read_whole(sentence, perspective=perspective, heard=(), before=())
+        if not said:
+            return ()  # what it leaves out may stand in the others
+        found |= {(proposition_key(t), t.clause_kind): t for t in said}
+    return tuple(found.values())
+
+
+def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought, ...]:
     line = text.text if isinstance(text, StructuredUtterance) else text
     if price := _for_how_much(line, perspective):
         return price
@@ -943,8 +983,13 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
             # what was read speaks against the line: its heart alone may still be told
             from debilgi.language.unread_parts import _each_of_several, read_heart
 
+            def by_heart(said: str) -> tuple:
+                return conditioned(said) or read_heart(
+                    said, *aloud, _said_to_speaker, perspective)
+
             kept = weighed(_each_of_several(line, *aloud)) or weighed(
-                read_heart(line, *aloud, _said_to_speaker, perspective))
+                read_heart(line, *aloud, _said_to_speaker, perspective)) or weighed(
+                _each_of_several(line, by_heart, analyze_structured_utterance))
         if kept and not recalled and (every := weighed(of_several(line, kept, *aloud))):
             kept = every  # «разводит кур, собак и свиней»: of each on the list
         if not recalled:
@@ -2228,7 +2273,8 @@ _BECAUSE = frozenset({"из-за", "благодаря", "вследствие"}
 
 def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
     """The question with its asked place where this record holds what it asks for."""
-    question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
+    question = _asks_when(question, held[TIME]) if TIME in held else (
+        _asks_how_many(question, held))
     question = _asks_the_number(question, held)
     place = None
     if question.focus_role == "cause" and "cause" not in held:
@@ -2245,8 +2291,13 @@ def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
         replace(d, role=place) if d.role == asks else d for d in question.dependencies))
 
 
-def _asks_when(question: ClauseThought) -> ClauseThought:
-    """«Когда» asks for the time where a record tells one apart (``time_spans``)."""
+def _asks_when(question: ClauseThought, told: ConceptArgument) -> ClauseThought:
+    """«Когда» asks for the time where a record tells one apart (``time_spans``), and of the
+    kind the question names («в каком году» is not answered by «во вторник»)."""
+    if any(d.argument.head.lemma == "когда" != d.argument.head.surface.casefold()
+           and not of_the_kind(d.argument.head.surface, told.head.surface)
+           for d in question.dependencies):
+        return question
     return replace(question, focus_role=TIME, dependencies=tuple(
         replace(d, role=TIME) if d.role == question.focus_role else d
         for d in question.dependencies)) if question.focus_role == "manner" and any(
@@ -2315,6 +2366,9 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
                        dependencies=told)
+    if _says_what_it_is(question, fact):
+        # «Что такое физика?» asks for all that was said it is: «наука о природе»
+        told += tuple(d for d in fact.dependencies if d.role not in {t.role for t in told})
     from debilgi.config import thought_scales_enabled
 
     if thought_scales_enabled() and _COMPARED in held[question.focus_role].head.features and all(
@@ -2324,6 +2378,21 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     return replace(question, clause_kind="statement", focus_role=None, dependencies=tuple(
         replace(d, argument=held[d.role]) if d.role == question.focus_role else d
         for d in told))
+
+
+def _says_what_it_is(question: ClauseThought, told: ClauseThought) -> bool:
+    """The question asks «что (кто) такое X?» and what was told names the thing it is, and not a
+    property of it («наука», not «связана с математикой»)."""
+    from debilgi.config import thought_being_enabled
+
+    if (not thought_being_enabled() or question.focus_role != "predicate_complement"
+            or question.predicate_class != "copular" or told.negated):
+        return False
+    asked = {d.role: d.argument for d in question.dependencies}
+    said = next((d.argument for d in told.dependencies if d.role == "predicate_complement"), None)
+    return (set(asked) == {"subject", "predicate_complement"} and said is not None
+            and asked["predicate_complement"].head.lemma in {"что", "кто"}
+            and said.head.part_of_speech == "noun" and not said.preposition)
 
 
 def _had_one(thought: ClauseThought) -> ClauseThought:
@@ -2358,7 +2427,8 @@ def _chain(argument: ConceptArgument) -> tuple[str, ...]:
 def _as_possessor(argument: ConceptArgument) -> tuple[ConceptLexeme, ...]:
     """A thing as the possessor of another («Оля» in «брат Оли»): its words in the genitive."""
     head = argument.head
-    surface = DEFAULT_MORPHOLOGY.inflect(head.lemma, case="genitive") or head.surface
+    many = {"number": "plural"} if dict(head.features).get("number") == "plural" else {}
+    surface = DEFAULT_MORPHOLOGY.inflect(head.lemma, case="genitive", **many) or head.surface
     features = {**dict(head.features), "case": "genitive"}
     return (replace(head, surface=surface, features=tuple(features.items())),
             *argument.postmodifiers)
@@ -3007,6 +3077,9 @@ def _moves_on_records(
         if taken := applied(question, with_held if single is None else (
                 *facts, *(f for f in with_held if f.clause_kind == CONTENT_ROLE))):
             answers, corrections, asks = search((*facts, *taken))
+    if len(answers) > 1 and (named := {
+            k: v for k, v in answers.items() if _says_what_it_is(question, v[0])}):
+        answers = named  # what it is comes before what it is like
     guesses: dict = {}
     if rules or any(_guessed(f) for _, used in answers.values() for f in used) or any(
             _guessed(f) for f in facts):
@@ -5205,6 +5278,17 @@ def extract_meanings(
                              if t.clause_kind == "statement")
                 if told:
                     results.append(_record(source_event_id, sentence, "fact", (), told))
+    facts = [r for r in results if r.kind == "fact"]
+    if parts and len(facts) > 1:
+        # («Олег продал гараж. Его сестра купила машину.»: the sentence before says whose)
+        from debilgi.language.left_out import whose_it_was
+
+        told = tuple(t for r in facts for t in r.conclusions)
+        if (whose := whose_it_was(text, told)) != told:
+            left = iter(whose)
+            results = [r if r.kind != "fact" else _record(
+                source_event_id, r.text, "fact", (), tuple(next(left) for _ in r.conclusions))
+                for r in results]
     return tuple(results)
 
 

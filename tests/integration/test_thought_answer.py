@@ -132,3 +132,13 @@ async def test_people_of_the_server_teach_a_rule_and_their_word_for_not_sure(ans
     assert await memory.server_hedges(asking) == (("наверное", 1),)
     other = Event("e:x", GUILD + 1, CHANNEL, ASKER, None, EventType.MESSAGE_CREATED, NOW, {}, "d")
     assert await memory.server_rules(other) == ()
+
+
+async def test_a_new_server_still_hears_a_guess_as_a_guess(answering, db, monkeypatch):
+    """Nobody there has said «наверное» yet: the guess is not kept back for want of the word."""
+    memory, asking = PropositionMemory(db), message("q", "Петя дома?", ASKER, timedelta(0))
+    monkeypatch.setenv("DEBILGI_THOUGHT_RULES", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_PARTS", "1")
+    assert await memory.server_hedges(asking) == (("наверное", 1),)
+    monkeypatch.delenv("DEBILGI_THOUGHT_PARTS")
+    assert await memory.server_hedges(asking) == ()

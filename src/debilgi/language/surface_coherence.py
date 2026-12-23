@@ -375,8 +375,9 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
             reading for reading in DEFAULT_MORPHOLOGY.parse_word(subject.surface)
             if reading.case == "nominative" and reading.part_of_speech in {"noun", "pronoun"}
         )
-        if not subjects:
-            continue
+        if not subjects or not any(
+                r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(subject.surface)):
+            continue  # «Ковальски плавает»: how many a name no dictionary has names is a guess
         for feature in ("number", "person", "gender"):
             def compatible(s, v, feature=feature):
                 if feature == "person" and v.tense == "past":

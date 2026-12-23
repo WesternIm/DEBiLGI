@@ -158,6 +158,13 @@ def _span(tokens, at: int, step: int):
             thing = i
             if step > 0:
                 return at, i + 1, i
+        elif step > 0 and part == "preposition" and i > at and i + 2 < len(tokens) and tokens[
+                i + 1].part_of_speech == "pronoun" and tokens[
+                    i - 1].part_of_speech in {"adjective", "participle"}:
+            i += 1  # «образованные из них вещества»
+        elif step > 0 and part == "pronoun" and i > at and i + 1 < len(tokens) and tokens[
+                i - 1].part_of_speech == "participle":
+            pass  # «вызванные ими болезни»
         elif part not in {"adjective", "participle", "number"}:
             break
         i += step

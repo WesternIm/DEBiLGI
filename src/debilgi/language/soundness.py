@@ -109,7 +109,12 @@ def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
         found += _by_use(thought, text, book)
     sentences = sentences_of(text)
     word = thought.predicate.surface.casefold()
-    for sentence in sentences:
+    # one doing may be told of in two sentences («Марина живёт … Её брат живёт …»): the one
+    # that holds most of the thought's words is the one it was read from
+    own = {w for x in (thought.predicate, *(d.argument.head for d in thought.dependencies))
+           for w in _WORDS.findall(x.surface.casefold())}
+    for sentence in sorted(sentences, key=lambda s: -len(
+            own & {w.casefold() for w in _WORDS.findall(s)})):
         plain = without_marks(sentence)[0]
         told = without_time(plain)
         structure = analyze_structured_utterance(told[0] if told else plain)

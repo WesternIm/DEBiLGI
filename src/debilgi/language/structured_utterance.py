@@ -1662,6 +1662,7 @@ def _clause_ranges(
                 cards[index].lemma in _COORDINATION_RELATIONS
                 and _has_clause_core(cards, sentence_start, index)
                 and _has_clause_core(cards, index + 1, sentence_end)
+                and not _too_is_its_doer(cards, sentence_start, index, sentence_end)
             ):
                 boundaries.append((index, index + 1))
                 continue
@@ -1738,6 +1739,43 @@ def _clause_ranges(
         if any(item[:1].isalnum() for item in tokens[clause_start:sentence_end]):
             ranges.append((clause_start, sentence_end))
     return tuple(ranges)
+
+
+def _too_is_its_doer(cards: tuple[TokenInterpretation, ...], start: int, at: int,
+                     end: int) -> bool:
+    """«Появилась и секундная стрелка»: no two clauses, the «и» says "too" of the doer.
+
+    So where the doing before it has no doer yet, and what follows does nothing itself and is one
+    thing that agrees with that doing.
+    """
+
+    def form(card, name):
+        return dict(card.grammatical_features).get(name)
+
+    doings = [c for c in cards[start:at]
+              if c.part_of_speech == "verb" and "INFN" not in c.grammemes]
+    after = [c for c in cards[at + 1:end] if c.surface[:1].isalnum()]
+    if not doings or _has_finite_predicate(cards, at + 1, end) or any(
+            form(c, "case") == "nominative" for c in cards[start:at]
+            if c.part_of_speech in {"noun", "pronoun"}):
+        return False
+    doing = doings[-1]
+    if any(r.part_of_speech == "noun" and r.case == "nominative"
+           and r.number == form(doing, "number") and form(doing, "gender") in {None, r.gender}
+           for c in cards[start:at] if c.part_of_speech == "noun"
+           for r in DEFAULT_MORPHOLOGY.parse_word(c.surface)):
+        return False  # «смутила похожесть профиля и стреловидность»: the doer may be named
+    thing = next((n for n, c in enumerate(after) if c.part_of_speech == "noun"), None)
+    if thing is None or any(c.part_of_speech not in {"adjective", "participle"}
+                            for c in after[:thing]) or any(
+            c.part_of_speech in {"adjective", "participle", "predicate"} and form(
+                c, "case") == "nominative" for c in after[thing + 1:]):
+        return False
+    doer = after[thing]
+    genders = form(doer, "gender"), form(doing, "gender")
+    return form(doer, "case") == "nominative" and form(doer, "number") == form(
+        doing, "number") and (None in genders or genders[0] == genders[1]) and form(
+            doing, "person") in {None, "third"}
 
 
 def _range_has_question_terminal(tokens: tuple[str, ...], end: int) -> bool:

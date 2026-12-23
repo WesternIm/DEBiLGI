@@ -122,20 +122,26 @@ def _became(line: _Line) -> ClauseThought | None:
                 grammatical_case="nominative")),
             SemanticDependency("topic", replace(with_what[0], preposition="с"))),
             kind="lexical"), focus_role="subject")
-    found = line.thing(0, "nominative")
-    if found is None or not _agrees(line, found):
-        found = _amount_of(line, 0, line.compared(len(line.tokens) - 1))
+    # «(Не) стала ли сила больше?»: what is asked about stands first, the rest as in telling
+    negated = line.asked and line.word(0) == "не"
+    turned = line.asked and line.word(negated + 1) == "ли"
+    start, doing = (negated + 2, int(negated)) if turned else (0, None)
+    found = line.thing(start, "nominative")
+    if found is None or not (turned or _agrees(line, found)):
+        found = _amount_of(line, start, line.compared(len(line.tokens) - 1))
     if found is None:
         return None
     thing, i = found
-    negated = line.word(i) == "не"
-    i += negated
-    verb = line.reading(i, lambda r: r.lemma == _BECOME and "VERB" in r.grammemes)
-    if verb is None or line.compared(i + 1) is None or i + 2 != len(line.tokens):
+    if doing is None:
+        negated = line.word(i) == "не"
+        doing = i + negated
+        i = doing + 1
+    verb = line.reading(doing, lambda r: r.lemma == _BECOME and "VERB" in r.grammemes)
+    if verb is None or line.compared(i) is None or i + 1 != len(line.tokens):
         return None
-    return line.told(line.lexeme(i, verb), (
+    return line.told(line.lexeme(doing, verb), (
         SemanticDependency("subject", thing), SemanticDependency(
-            "predicate_complement", ConceptArgument(line.compared(i + 1),
+            "predicate_complement", ConceptArgument(line.compared(i),
                                                     grammatical_case="nominative"))), negated)
 
 

@@ -200,3 +200,27 @@ def test_new_names_and_a_word_in_other_letters_are_no_foreign_line(web):
                            ("Bauyrzhan balığı yiyor", "tr"), ("Bauyrzhan eats fish", "en")):
         said = web.tell(line, language)
         assert said is not None and not said.doubt, line
+
+
+def test_not_is_known_from_one_line_and_a_word_of_two_minds_by_its_doings(bench):
+    from marks_bench import rows
+
+    from debilgi.language.concept_web import _alive_in_russian
+
+    web = ConceptWeb()
+    head, *lines = rows("phrases.tsv")
+    second, *states = rows("states.tsv")
+    pairs = [(line[head.index("kk")], line[head.index("ru")]) for line in lines]
+    said = [(line[second.index("kk")], line[second.index("ru")]) for line in states]
+    denied = [pair for pair in said if " не " in pair[1]]
+    web.learn_language("kk", [*pairs, *(p for p in said if p not in denied), denied[0]])
+    web.weigh("ru", {"плохой": -0.9, "добрый": 0.9}.get)
+    signs = {line: [land.sign for land in web.landings(line, "kk")] for line in (
+        "Сен жамансың", "Сен жаман емессің", "Сен мейірімді емессің")}
+    assert signs == {"Сен жамансың": [-0.9], "Сен жаман емессің": [0.9],
+                     "Сен мейірімді емессің": [-0.9]}
+    # a name that ends as «to someone» does is still the one who does it, first in its line
+    roles = {w: (role, sure) for w, role, sure in web.readers["kk"].roles("Білге хатты жазды")}
+    assert roles["Білге"][0] == "who" and roles["Білге"][1] > 0.7
+    # the dictionary holds «каган» both as someone and as a thing
+    assert _alive_in_russian("каган") is None and _alive_in_russian("враг") is True

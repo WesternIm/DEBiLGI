@@ -21,6 +21,8 @@ _DAYS = frozenset({"понедельник", "вторник", "среда", "ч
 _PARTS_OF_DAY = frozenset({"утро", "вечер", "ночь", "полдень", "полночь"})
 _SEASONS = frozenset({"зима", "весна", "осень"})
 _CALENDAR = _UNITS | _MONTHS | _DAYS | _PARTS_OF_DAY | _SEASONS
+# what a stretch of time has parts by: «с начала XIX века», «в конце мая»
+_PARTS_OF_SPAN = frozenset({"начало", "середина", "конец", "половина"})
 # the closed class of words that say when all by themselves
 _ADVERBS = frozenset({
     "вчера", "сегодня", "завтра", "позавчера", "послезавтра", "сейчас", "теперь", "тогда",
@@ -52,6 +54,7 @@ _COUNTED_BACK = frozenset({"тому", "назад", "спустя", "подря
 _WORD = re.compile(r"\d+(?:[:.,]\d+)*|[^\W\d_]+(?:-[^\W\d_]+)*|[^\w\s]")
 _CLOCK = re.compile(r"[0-2]?\d:[0-5]\d")
 _YEAR = re.compile(r"(?:1[5-9]|20)\d\d")
+_ROMAN = re.compile(r"[IVXLХ]+")  # «XIX век», the Russian letter «Х» among them
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,9 +80,9 @@ class _Word:
 
     @property
     def describes(self) -> bool:
-        return bool(self.readings) and (self.readings[0].part_of_speech in {
-            "adjective", "participle"} or "Apro" in self.readings[0].grammemes) and (
-            self.readings[0].case is not None)
+        return bool(_ROMAN.fullmatch(self.text)) or bool(self.readings) and (
+            self.readings[0].part_of_speech in {"adjective", "participle"}
+            or "Apro" in self.readings[0].grammemes) and self.readings[0].case is not None
 
 
 def _words(text: str) -> list[_Word]:
@@ -137,8 +140,12 @@ def _phrase(words, i, cases, among=_CALENDAR) -> tuple[int, bool] | None:
     """The words that describe or count a word of the calendar, and the word: where it ends and
     whether anything is said of it."""
     at = i
-    while at < len(words) and (words[at].counts or words[at].describes) and not (
-            words[at].as_noun(among) and not words[at].describes):
+    while at < len(words) and (words[at].counts or words[at].describes or (
+            # «прошлого века»: before a word of the calendar it is no thing of its own
+            at + 1 < len(words) and words[at + 1].as_noun(among) and any(
+                r.part_of_speech == "adjective" and r.case in {
+                    n.case for n in words[at + 1].as_noun(among)} for r in words[at].readings))
+            ) and not (words[at].as_noun(among) and not words[at].describes):
         at += 1
     if at >= len(words):
         return None
@@ -147,6 +154,12 @@ def _phrase(words, i, cases, among=_CALENDAR) -> tuple[int, bool] | None:
              if r.case in (cases | {"genitive"} if counted else cases)]
     if not named:
         return None
+    if not counted and at > i and not any(
+            r.case == n.case and r.number == n.number and (
+                n.number == "plural" or r.gender in {None, n.gender})
+            for n in named for r in words[at - 1].readings) and words[at - 1].text.isalpha() and (
+                not _ROMAN.fullmatch(words[at - 1].text)):
+        return None  # «Больной неделю не спал»: the ill one is no week
     if at == i and any(r.part_of_speech == "noun" and r.lemma not in among and r.case in cases
                        and r.score >= named[0].score for r in word.readings):
         return None  # «на часы», «в марта»: the word is another one as likely
@@ -183,6 +196,13 @@ def _with_preposition(words, i) -> int | None:
         return at + 2 if at + 1 < len(words) and words[at + 1].as_noun({"год"}) else at + 1
     while at < len(words) and words[at].low in _NEARLY:
         at += 1
+    part = at  # «в самом конце мая», «во второй половине дня»
+    while part < len(words) and words[part].describes:
+        part += 1
+    if part + 1 < len(words) and any(
+            r.case in cases for r in words[part].as_noun(_PARTS_OF_SPAN)) and (
+            of := _phrase(words, part + 1, {"genitive"})):
+        return of[0]
     phrase = _phrase(words, at, cases)
     if phrase is None:
         # «в 10 утра», «к 8 вечера»
@@ -245,6 +265,44 @@ def without_time(text: str) -> tuple[str, str] | None:
     if spans[0][0] == len(text) - len(text.lstrip()):
         said = said[:1].lower() + said[1:]
     return rest, said
+
+
+_ANY_TIME = frozenset({"время", "пора", "число"})
+# what a told time is to name, asked of by the kind of it
+_SORTS = {"месяц": _MONTHS, "день": _DAYS | _MONTHS, "число": _MONTHS}
+
+
+def asked_time(text: str) -> tuple[str, str] | None:
+    """«С какого времени работает завод?», «В каком году родился Пушкин?» ask «когда» and name
+    the kind of time wanted: the question without that piece, and the piece."""
+    if not text.rstrip().endswith("?"):
+        return None
+    words = _words(text)
+    for i, word in enumerate(words[:-1]):
+        if not any(r.lemma == "какой" for r in word.readings) or not (
+                words[i + 1].as_noun(_CALENDAR | _ANY_TIME)):
+            continue
+        start = i - 1 if i and _SPELLED.get(words[i - 1].low, words[i - 1].low) in _WITH else i
+        rest = (text[:words[start].start] + text[words[i + 1].end:]).strip()
+        return re.sub(r"\s+", " ", rest), text[words[start].start:words[i + 1].end].casefold()
+    return None
+
+
+def of_the_kind(asked: str, told: str) -> bool:
+    """Whether a told time is of the kind a question wants («до какого числа» — «до 5 мая»)."""
+    wanted, said = _words(asked), _words(told)
+    first = _SPELLED.get(wanted[0].low, wanted[0].low)
+    if first in {"с", "до", "после", "к", "через"} and (
+            _SPELLED.get(said[0].low, said[0].low) != first):
+        return False
+    kind = next((r.lemma for r in wanted[-1].as_noun(_CALENDAR | _ANY_TIME)), None)
+    if kind in {"время", "пора"}:
+        return True
+    if kind == "год" and any(_YEAR.fullmatch(w.text) for w in said):
+        return True
+    if kind == "час" and any(_CLOCK.fullmatch(w.text) for w in said):
+        return True
+    return any(w.as_noun(_SORTS.get(kind, frozenset({kind}))) for w in said)
 
 
 def told_apart(read):

@@ -236,6 +236,41 @@ _CLAIM_PLACES = frozenset({"subject", "direct_object", "indirect_object",
                            "predicate_complement", "action_complement"})
 
 
+_NAMED_PLACES = frozenset({"subject", "direct_object", "indirect_object", "location"})
+
+
+def to_the_point(text: str, query, claims: tuple) -> tuple | None:
+    """(``DEBILGI_THOUGHT_PARTS``) Of the claims a query brought, those that speak of what the
+    question names, by the thought it was understood as. The query is made of the words alone and
+    may have lost one («Кто живёт в Омске?» the place, «Ковальски плавает?» a name no dictionary
+    has), and then whoever lives or swims anywhere came. ``None``: the question tells nothing
+    more. Asked yes or no, another place is an answer («нет, в Туле»), another one is not."""
+    from debilgi.config import thought_answer_enabled, thought_parts_enabled
+    from debilgi.language.semantic_graph import read_thoughts
+
+    if not (thought_answer_enabled() and thought_parts_enabled()) or "?" not in text:
+        return None
+    asked = [t for t in read_thoughts(text, perspective="user") if t.clause_kind == "question"]
+    if len(asked) != 1:
+        return None
+    places = _NAMED_PLACES if asked[0].focus_role else {"subject"}
+    known = {role for role, _ in query.arguments}
+    named = {d.role: d.argument for d in asked[0].dependencies
+             if d.role in places - known - {asked[0].focus_role}
+             and d.argument.head.part_of_speech == "noun"
+             and d.argument.head.participant_ref is None}
+    if not named:
+        return None
+
+    def other(d) -> bool:
+        head = d.argument.head
+        return (d.role in named and head.part_of_speech == "noun" and head.participant_ref is None
+                and head.lemma != named[d.role].head.lemma)
+
+    return tuple(c for c in claims if c.thought.predicate.lemma != asked[0].predicate.lemma
+                 or not any(map(other, c.thought.dependencies)))
+
+
 def query_from_event(
     event: Event,
     text: str | None = None,
