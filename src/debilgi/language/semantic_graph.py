@@ -671,6 +671,36 @@ def _in_full(text, *, spelled: bool = True):
         text, StructuredUtterance) else full
 
 
+def _without_slips(text):
+    """(``DEBILGI_THOUGHT_HEARD``) The line with slips of the finger put right («кортошку»).
+    What people say is known from the book alone: without it «Бильге» would be a slip as well."""
+    from debilgi.language.heard_forms import heard
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if heard() is None:
+        return text
+    line = text.text if isinstance(text, StructuredUtterance) else text
+
+    def right(match):
+        meant = DEFAULT_MORPHOLOGY.slip_of(match[0])
+        return match[0] if meant is None else (
+            meant.capitalize() if match[0][:1].isupper() else meant)
+    put = re.sub(r"[^\W\d_]{5,}", right, line)
+    return text if put == line else analyze_structured_utterance(put) if isinstance(
+        text, StructuredUtterance) else put
+
+
+def _apart(text):
+    """(``DEBILGI_THOUGHT_APART``) The line with words written together set apart."""
+    from debilgi.language.run_together import apart
+    from debilgi.language.same_marks import without_accents
+
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    put = apart(without_accents(line))
+    return text if put == line else analyze_structured_utterance(put) if isinstance(
+        text, StructuredUtterance) else put
+
+
 def _with_commas(text):
     from debilgi.language.left_out import with_commas
 
@@ -698,6 +728,15 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    text = _apart(text)
+    found = _read_full(text, perspective=perspective, heard=heard, before=before)
+    if not found and (put := _without_slips(text)) is not text:
+        # a word nobody knows may be a word of its own, so the line is read as written first
+        found = _read_full(put, perspective=perspective, heard=heard, before=before)
+    return found
+
+
+def _read_full(text, *, perspective, heard, before) -> tuple[ClauseThought, ...]:
     if (full := _in_full(text)) is not text:
         # what people mostly write for another word («ток» for «только») may be the word itself:
         # where the line says nothing with the other one, it is read as it is written
@@ -5222,6 +5261,10 @@ def extract_meanings(
 ) -> tuple[MeaningRecord, ...]:
     if isinstance(text, StructuredUtterance):
         structure, text = text, text.text
+    from debilgi.language.same_marks import without_accents
+
+    if (put := without_accents(text)) != text:
+        structure, text = None, put
     from debilgi.config import thought_parts_enabled, thought_scales_enabled
     from debilgi.language.being import state_alone
     from debilgi.language.left_out import SAID_THROUGH

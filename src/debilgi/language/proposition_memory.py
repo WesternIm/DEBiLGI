@@ -1031,6 +1031,9 @@ class PropositionMemory:
         bot_id = event.payload.get("bot_user_id")
         if isinstance(bot_id, int):
             text = text.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
+        from debilgi.language.run_together import apart
+
+        text = apart(text)
         await self._observe_relations(event, text)
         await self._observe_dialogue(event)
         await self._observe_meanings(event, text)

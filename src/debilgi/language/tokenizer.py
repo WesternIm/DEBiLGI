@@ -7,7 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
-_WORD_RE = re.compile(r"^[^\W_]+(?:[-'][^\W_]+)*$", re.UNICODE)
+from debilgi.language.same_marks import ON_LETTERS
+
+_WORD_RE = re.compile(
+    rf"^[^\W_](?:[^\W_]|[{ON_LETTERS}])*(?:[-'][^\W_](?:[^\W_]|[{ON_LETTERS}])*)*$", re.UNICODE)
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _ROLE_RE = re.compile(r"<@&\d+>")
 _USER_RE = re.compile(r"<@!?\d+>")
@@ -17,7 +20,7 @@ _TOKEN_RE = re.compile(
     r"<(?:url|user|role|channel|emoji:[A-Za-z0-9_]+)>"
     r"|(?:[A-Za-zА-Яа-яЁё]\.){2,}[A-Za-zА-Яа-яЁё]?\.?"
     r"|\d+(?:(?:\.\d+)+|,\d+)?(?:[%‰])?"
-    r"|[\w]+(?:['’\-][\w]+)*"
+    rf"|\w[\w{ON_LETTERS}]*(?:['’\-]\w[\w{ON_LETTERS}]*)*"
     r"|[^\s\w]",
     re.UNICODE,
 )

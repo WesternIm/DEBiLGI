@@ -58,3 +58,56 @@ def test_a_line_walks_down_to_its_part_when_its_words_tell():
     path = languages.path_of_line("el perro mira la mesa y el pan")
     assert [g.language for g in path] == [close.name, by_kind["A"]]
     assert [g.language for g in languages.path_of_line("кот ест хлеб")][-1] is not None
+
+
+RU = {"plants": ["Корень этого растения толстый и белый.", "Листья у него длинные, а цветок синий.",
+                 "Семена собирают осенью, когда они сухие.", "Это трава растёт у воды в тени.",
+                 "Стебель тонкий, на нём много мелких листьев.",
+                 "Из корня делают отвар, он горький.",
+                 "Цветы открываются утром и закрываются к вечеру.",
+                 "Плод круглый и красный, его едят птицы."],
+      "baths": ["Женщины сидят в тёплой воде.", "Вода течёт из трубы в большой бассейн.",
+                "После бани все пьют чай и отдыхают.", "Пар поднимается, и в комнате жарко.",
+                "Она моет руки и вытирает лицо полотенцем.", "В купальне было шумно, но весело.",
+                "Мы пришли рано, и вода была ещё холодная.", "Дети прыгают в бассейн и смеются."]}
+
+
+def test_two_topics_are_no_two_languages() -> None:
+    talks = [[line] for lines in RU.values() for line in lines]
+    found = learn_languages(talks).languages
+    assert len(found[0].conversations) >= 14
+    assert len(learn_languages([a + b for a, b in zip(talks[::2], talks[1::2], strict=True)])
+               .languages) == 1
+
+
+def test_topics_that_repeat_their_words_are_not_called_languages_for_sure() -> None:
+    herbs = ["The root of the herb is white.", "The leaf of the herb is green.",
+             "The flower of the herb is red.", "The root is bitter.",
+             "The leaf is long and green.", "The herb grows near water.",
+             "The juice of the root is bitter.", "The juice of the leaf is white."]
+    baths = ["Women sit in warm water.", "Women bathe in a pool.",
+             "Warm water flows into a pool.", "A pipe carries water.",
+             "Women wash in warm water.", "Steam comes from a pipe.",
+             "Water comes from a hot pipe.", "Women rest by a pool."]
+    found = learn_languages([[line] for line in herbs + baths]).languages
+    assert not any(language.sure for language in found)
+
+
+def test_a_language_of_which_little_was_heard_is_not_swallowed() -> None:
+    talks = [[line] for lines in RU.values() for line in lines]
+    found = learn_languages([*talks, ["The women sit in the warm water."],
+                             ["The root of the plant is in the water."]]).languages
+    apart = [language for language in found if set(language.conversations) & {16, 17}]
+    assert all(set(language.conversations) <= {16, 17} and not language.sure for language in apart)
+
+
+def test_one_way_of_speaking_is_seldom_parted_by_chance() -> None:
+    parted = 0
+    for seed in range(20):
+        rng = random.Random(100 + seed)
+        talks = [_talk(rng, kind)[:3] for kind in "A" * 14 + "R" * 6]
+        found = [language for language in learn_languages(talks).languages
+                 if min(language.conversations) < 14]
+        assert len(found) == 1
+        parted += found[0].parts is not None
+    assert parted <= 2
