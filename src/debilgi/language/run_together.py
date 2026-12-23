@@ -167,7 +167,7 @@ def _apart(_stamp: str, line: str) -> str:
     spaced = len(line.split()) > 1  # by one who does write spaces
     line = _numbers_apart(heard(), line)
     found = cuts(heard(), line, CONSIDERED)
-    if found[0][1] == line and len(found) == 1:
+    if not found or found[0][1] == line and len(found) == 1:
         return line
     runs = _RUN.findall(line)
     costs = _SPACED if spaced else _GLUED
@@ -182,7 +182,9 @@ def _apart(_stamp: str, line: str) -> str:
     best, said, says = told[0]
     # another cut, as likely, that says something else: it is not known what was said
     unclear = any(best - score < _CLEAR and other and other != says for score, _, other in told[1:])
-    return line if unclear else said
+    if unclear or said != line and not says and any(way[1] == line and way[2] for way in told):
+        return line
+    return said
 
 
 def _opened(runs: list[str], said: str) -> int:
@@ -227,8 +229,10 @@ def _of_new(stamp: str, lines: int) -> list[tuple[str, float]]:
     from debilgi.language.heard_forms import heard
 
     book = heard()
-    kinds = sorted(book.chain.open_kinds.items(), key=lambda kind: -kind[1])[:MOST_NEW]
-    return [(kind, math.log(min(max(v, 1e-9) * book.said_hardly, 0.5))) for kind, v in kinds]
+    kinds = sorted(book.chain.open_kinds.items(), key=lambda kind: -kind[1])[:MOST_NEW] or [
+        (kind, 0.0) for kind in book.chain.kinds if kind[0] in "NH"][:MOST_NEW]
+    new = max(book.said_hardly, 1)
+    return [(kind, math.log(min(max(v, 1e-6) * new, 0.5))) for kind, v in kinds]
 
 
 class Letters:

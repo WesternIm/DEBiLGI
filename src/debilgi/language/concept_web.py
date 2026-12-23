@@ -336,10 +336,10 @@ class ConceptWeb:
 
     def _note_plain(self, line: str, language: str) -> None:
         """Which of the words of a line, all known by now, are no names."""
-        spoken = [w for w in words(line) if w[:1].isalnum()]
+        reader = self.readers.get(language)
+        spoken = [w for w in (reader.words if reader else words)(line) if w[:1].isalnum()]
         said = ([lemma for lemma, _ in telling_in_russian(line).words]
                 if language == RUSSIAN else spoken)
-        reader = self.readers.get(language)
         for word, name in zip(spoken, said, strict=False):
             node = (reader and reader.concept(name)) or self.node(language, name)
             if node and word[:1].islower():
@@ -394,7 +394,7 @@ class ConceptWeb:
         ending the language marks a place with: one known word does not make it that language's,
         so what it tells is only likely."""
         parts = reader.described(line)
-        written = {w.casefold() for w in words(line) if w[:1].isupper()}
+        written = {w.casefold() for w in reader.words(line) if w[:1].isupper()}
         strange = [w for w, role, _ in parts if role != "small" and w.casefold() not in written
                    and not reader.heard[w.casefold()] and reader.concept(w) is None
                    and self.node(language, w) is None
