@@ -35,6 +35,7 @@ from debilgi.language.productive_nlg import (
     ConceptLexeme,
     SemanticDependency,
 )
+from debilgi.language.same_marks import same_marks
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
 from debilgi.language.whole_line import place_in
 
@@ -54,7 +55,7 @@ _SURE = 0.4  # a word read with less than this is not read, and neither is its l
 
 
 def words(line: str) -> list[str]:
-    return _WORD.findall(line)
+    return _WORD.findall(same_marks(line))
 
 
 def _spoken(token: str) -> bool:

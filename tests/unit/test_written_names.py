@@ -1,0 +1,44 @@
+"""Formulas told with names longer than a letter, in any script's marks, and one after another."""
+
+from __future__ import annotations
+
+import pytest
+
+from debilgi.language.marks import words
+from debilgi.language.same_marks import same_marks
+from debilgi.reckoning.written import answered
+
+
+def test_the_marks_of_any_script_are_the_same_marks() -> None:
+    assert same_marks("什么？a，b。（1＋2）＝3；؟ ،") == "什么?a,b.(1+2)=3;? ,"
+    assert same_marks("x² «да» — … ¿ × 😀") == "x² «да» — … ¿ × 😀"
+    assert words("谁 发现 了 感应 ？")[-1] == "?"
+
+
+@pytest.mark.parametrize("asked, said", [
+    ("price = 100. count = 3. total = price * count. Чему равно total?", "total = 300"),
+    ("user_count = 7. limit = user_count * 2. Чему равно limit?", "limit = 14"),
+    ("x1 = 5. x2 = x1 + 2. Чему равно x2?", "x2 = 7"),
+    ("a = 4. b = a * 3. c = b + 2. Чему равно c?", "c = 14"),
+    ("c = b + 2. b = a * 3. a = 4. Чему равно c?", "c = 14"),
+    ("скорость = путь / время. путь = 100, время = 5. Чему равна скорость?", "скорость = 20"),
+    ("скорость = путь / время. Как найти время?", "время = путь / скорость"),
+    ("已知 S = v * t，求 t？", "t = S / v"),
+    ("已知F＝m*a。m＝5，a＝10。求F？", "F = 50"),
+    ("计算（12＋8）*5？", "(12 + 8) * 5 = 100"),
+])
+def test_a_formula_is_read_by_its_own_names(asked, said) -> None:
+    assert answered(asked) == said
+
+
+@pytest.mark.parametrize("asked", [
+    # here «=» would be a step and not a sameness, and that is not learnt yet
+    "x = 5. x = x + 1. Чему равно x?", "x = 5. x = 6. Чему равно x?", "x = 5. x += 3. Чему равно x?",
+    # a sign that was not taught, a name nothing was told of, words that are no names
+    "2 ** 3 = ?", "Сколько будет 10 // 3?", "a > 5. a = 3. Чему равно a?",
+    "a = 2. b = a + 1. c = 7. Чему равно d?", "a = 2. b = a + 1. Чему равно a?",
+    "x² + 1 = 5, чему равен x?", "Петя = дурак?", "кто-то = дурак?", "2 яблока + 3 яблока = ?",
+    "Цена = 5 рублей. Сумма = цена * 3. Чему равна сумма?",
+])
+def test_what_is_not_all_understood_is_left(asked) -> None:
+    assert answered(asked) is None

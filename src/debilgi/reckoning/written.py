@@ -8,14 +8,17 @@ the lesson (``reckoning_signs.txt``), and what is asked by what the line leaves 
 from __future__ import annotations
 
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
 from debilgi.reckoning.asked import lesson_path
+from debilgi.language.same_marks import same_marks
 from debilgi.reckoning.heaps import Tree
 from debilgi.reckoning.signs import NotKnown, Signs
 
 WRITTEN = "written:"
+_NAMES = 0x13000  # where the letters that stand for longer names begin
 _ANY = "n"  # a row of any length is so long
 _PART = re.compile(r"\d+|[^\W\d_]+|\S")
 _OPENS, _ENDS = frozenset("«\"'„“"), frozenset("?!.,;:»\"'”…")
@@ -37,9 +40,56 @@ def _learnt(path: Path, _changed: int) -> Signs:
 
 def _spelled(text: str) -> str:
     """Signs people write in more ways than one, as the lesson writes them."""
+    # («求t», «计算(12»: where words are not set apart, a script with no capitals ends by itself)
+    text = "".join(f" {b}" if _bare(a) != _bare(b) and not a.isspace() else b
+                   for a, b in zip(" " + text, text, strict=False))
     for said, sign in {"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-"}.items():
         text = text.replace(said, sign)
     return re.sub(r"(?<=[\dxXхХ)])\s*[:](?=\s*\d)", " / ", text)
+
+
+def _cased(letter: str) -> bool:
+    return letter.lower() != letter.upper()
+
+
+def _bare(sign: str) -> bool:
+    return sign.isalpha() and not _cased(sign)
+
+
+def _named_by_letters(text: str, known: Signs) -> tuple[str, dict[str, str]]:
+    """«total = price * count»: a name longer than a letter is one letter to all that follows.
+    A word is a name where it stands right by a sign of a line that says what is the same."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    sign = "|".join(map(re.escape, [*known.means, known.same, "(", ")"]))
+    names: dict[str, str] = {}
+    for line in re.split(r"[.,;?!\n](?!\d)", text):
+        if known.same not in line:
+            continue
+        for word in re.finditer(r"[^\W\d]\w*", line):
+            left, right = line[:word.start()], line[word.end():]
+            beside = re.search(rf"(?:{sign})\s*$", left) or re.match(rf"\s*(?:{sign})", right)
+            hyphened = re.search(r"\w-$", left) or re.match(r"-\w", right)
+            plain = all(c.isalpha() or c.isdecimal() or c == "_" for c in word[0])  # (no «x²»)
+            if len(word[0]) > 1 and plain and beside and not hyphened and not any(
+                    r.is_known and r.part_of_speech == "verb"
+                    for r in DEFAULT_MORPHOLOGY.parse_word(word[0])[:1]):
+                names.setdefault(word[0], chr(_NAMES + len(names)))
+    if not names:
+        return text, {}
+    lemmas = {_lemma(name): letter for name, letter in names.items()}
+
+    def letter(word: re.Match) -> str:
+        return names.get(word[0]) or lemmas.get(_lemma(word[0])) or word[0]
+
+    return re.sub(r"[^\W\d]\w*", letter, text), {b: a for a, b in names.items()}
+
+
+def _lemma(word: str) -> str:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    readings = DEFAULT_MORPHOLOGY.parse_word(word.casefold())
+    return readings[0].lemma if readings else word.casefold()
 
 
 class PastIt(Exception):
@@ -74,29 +124,45 @@ def lines_of_signs(text: str, known: Signs) -> list[tuple[str, tuple[int, int]]]
         if ours and word.isalnum() and run and run[-1][0].isalnum():
             if touch or word.isdecimal() and run[-1][0].isdecimal():
                 raise PastIt(word)  # («2x», «1 000»)
-            if word.isalpha() and not _small_word(word) and not text[stop:].lstrip().startswith(
+            formula = any(not p.isalnum() for p, *_ in run)  # (a letter by itself is none)
+            if formula and word.isalpha() and not _small_word(word) and not text[stop:].lstrip().startswith(
                     known.same):
                 raise PastIt(word)  # («t = 2 ч»)
             close()  # («m = 5 и a = 10»)
         if ours:
-            if touch and not before[3] and before[0] not in _OPENS:
+            if touch and not before[3] and before[0] not in _OPENS and not _ends(text, before[1]):
                 raise PastIt(before[0])
             run.append((word, start, stop))
+        elif unicodedata.category(word[0]) == "Sm":
+            raise PastIt(word)  # («a > 5»: a sign that was not taught)
         else:
-            ends = word in _ENDS and (stop == len(text) or not text[stop].isalnum())
+            ends = _ends(text, start)
             close("glued" if touch and before[3] and not ends else "")
         before = (word, start, stop, ours)
     close()
     return found
 
 
+def _ends(text: str, at: int) -> bool:
+    """Whether what stands here closes what was said, and is no part of a number («2,5»)."""
+    return text[at] in _ENDS and not (
+        text[at - 1:at].isdecimal() and text[at + 1:at + 2].isdecimal())
+
+
 def answered(text: str) -> str | None:
     """What a line of signs in the turn leaves open, in signs."""
+    text = same_marks(text)
     if "?" not in text or (known := signs()) is None or not known.same:
         return None
     text = _spelled(text)
     if (row := long_row(text, known)) is not None:
         return row or None
+    text, names = _named_by_letters(text, known)
+    said = _worked_out(text, known)
+    return said and "".join(names.get(sign, sign) for sign in said)
+
+
+def _worked_out(text: str, known: Signs) -> str | None:
     try:
         lines = lines_of_signs(text, known)
         for _, (start, stop) in lines if len(lines) > 1 else ():
@@ -251,35 +317,41 @@ def _small_word(letter: str) -> bool:
 def _of_letters(known: Signs, lines: list[str], letters: set[str], around: str) -> str | None:
     """What a letter is: turned out of the formula, or worked out where the others are given
     («F = m * a. m = 5, a = 10»)."""
-    given: dict[str, int] = {}
-    formulas = []
-    for line in lines:
-        name, _, side = line.partition(f" {known.same} ")
-        if name.isalpha() and side and not re.search(r"[^\W\d_]", side) and len(lines) > 1:
-            if name in given or (many := known.reckon(side)) is None:
-                return None
-            given[name] = many
-        else:
-            formulas.append(line)
-    if len(formulas) != 1:
-        return None
-    line = formulas[0]
-    held = {p for p in line.split() if p.isalpha()}
-    asked = _asked_for(around, letters | held)
-    if len(held) == 1 and not given:
-        found = known.reckon(line)
-        return None if found is None else f"{held.pop()} {known.same} {found}"
-    if not set(given) <= held or asked and asked not in held:
-        return None
-    if not given:
+    if len(lines) == 1:
+        line, held = lines[0], {p for p in lines[0].split() if p.isalpha()}
+        if len(held) == 1:
+            found = known.reckon(line)
+            return None if found is None else f"{held.pop()} {known.same} {found}"
+        asked = _asked_for(around, letters)
         if asked and line.startswith(f"{asked} {known.same} "):
             return line
         return known.turned(line, asked) if asked else None
-    asked = asked or next(iter(held - set(given))) if len(held - set(given)) == 1 else asked
-    if not asked or asked in given or held - set(given) != {asked}:
-        return None
-    found = known.reckon(" ".join(str(given.get(p, p)) for p in line.split()))
-    return None if found is None else f"{asked} {known.same} {found}"
+    asked = _asked_for(around, letters)
+    given: dict[str, int] = {}
+    told, left = set(), list(lines)
+    while left:
+        # one that has all but one of its letters told gives that one, and so on down the line
+        for line in left:
+            free = {p for p in line.split() if p.isalpha() and p not in given}
+            if len(free) < 2:
+                break
+        else:
+            break
+        left.remove(line)
+        whole = " ".join(str(given.get(p, p)) for p in line.split())
+        if not free:
+            one, _, other = whole.partition(f" {known.same} ")
+            if not other or known.reckon(one) != known.reckon(other):
+                return None  # («x = 5. x = 6»: it cannot be both)
+            continue
+        if (many := known.reckon(whole)) is None:
+            return None
+        given[name := free.pop()] = many
+        if line == whole and line.startswith(f"{name} {known.same} "):
+            told.add(name)
+    worked = set(given) - told
+    asked = asked or (next(iter(worked)) if len(worked) == 1 else None)
+    return f"{asked} {known.same} {given[asked]}" if asked in worked else None
 
 
 def _asked_for(around: str, letters: set[str]) -> str | None:
@@ -294,6 +366,9 @@ def _asked_for(around: str, letters: set[str]) -> str | None:
     apart = {n for w in re.findall(r"(?<!\w)[^\W\d_](?!\w)", around) if (n := names(w))}
     if len(apart) > 1:  # (a letter that is a word too is taken for the word)
         apart = {n for n in apart if not _small_word(n)}
+    if not apart and any(_cased(w) and not _small_word(w)
+                         for w in re.findall(r"(?<!\w)[^\W\d_](?!\w)", around)):
+        raise NotKnown(around)  # («чему равно d?»: of that one nothing was told)
     return apart.pop() if len(apart) == 1 else None
 
 
