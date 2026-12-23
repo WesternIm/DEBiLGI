@@ -39,3 +39,17 @@ def test_what_one_goes_into_is_a_place() -> None:
 def test_known_words_are_no_strange_names() -> None:
     assert not [w for w in ("дети", "люди", "часы", "ножницы", "волосы", "каган", "марина",
                             "петров", "отюкен") if _strange_name(w)]
+
+
+@pytest.mark.parametrize("line, doer", [
+    ("Бильге живёт в Омске.", "бильге"), ("Бумын живёт в Омске.", "бумын"),
+    ("Где живёт Бумын?", "бумын"), ("Вчера звонил Бильге.", "я"),
+    # a slip in a known word is no name
+    ("Сабаке купил корм.", None), ("Сабаке нужен корм.", None),
+    ("Бильге нравится Омск.", None),
+])
+def test_a_name_left_alone_with_the_doing_is_the_doer(line, doer) -> None:
+    from debilgi.language.semantic_graph import read_thoughts
+
+    assert [d.argument.head.lemma for t in read_thoughts(line, perspective="other")
+            for d in t.dependencies if d.role == "subject"] == ([doer] if doer else [])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
@@ -291,6 +292,7 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
             issues.append("dangling_continuation")
         if (len(words) == 1 and roles[0] in {"content", "adjective", "preposition"}
                 and not dialogue_act
+                and not any(unicodedata.category(sign) == "Sm" for sign in sentence)  # («a = ?»)
                 and "greeting" not in analyze_pragmatics(sentence).functions):
             issues.append("nominal_fragment")
         if has_infinitive and not finite_predicate and first in _CONTINUATION_MARKERS:
