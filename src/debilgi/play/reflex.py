@@ -225,6 +225,9 @@ class Reflex:
         changed = self._see(frame)
         for one in felt:
             self._feel(one, changed)
+        for thing in changed if self.learning else ():
+            # nothing was felt: what it was let be for is what it is now, or nothing if it is gone
+            self._hand_back(thing, 0.0 if thing.out else self._best(self._state(thing)))
         busy = {id(o.thing) for o in self.orders}
         best = None
         for thing in self.things:
@@ -290,10 +293,15 @@ class Reflex:
         self.habits.learn(*order.state, "press", good, 1.0 if good else (1 - right) / whole)
         if not thing.out:
             self.body.learn(off, good, 1.0 if good else right * (1 - near) / whole)
-        self._hand_back(thing, 1.0 if good else -1.0)
+        # looking on is not to blame for a bad press after it: one could have looked on still
+        self._hand_back(thing, 1.0 if good else self._best(order.state))
+
+    def _best(self, state: tuple[str, str]) -> float:
+        """What a thing in this state is worth, when the better of the two is done with it."""
+        return max(2 * self.habits.hope(*state, "press") - 1, self._worth(state))
 
     def _hand_back(self, thing: _Thing, worth: float) -> None:
-        """The outcome goes back along what was seen before it, the nearest most."""
+        """What came of it goes back along what was seen before, the nearest most."""
         for at, state in thing.chain:
             value = worth * PATIENCE ** (self.now - at)
             for name in (" ".join(state), state[0]):
