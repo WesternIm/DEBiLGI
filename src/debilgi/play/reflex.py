@@ -28,6 +28,8 @@ ALIKE = 0.15  # looks nearer than this are one kind
 BACK = (1, 2, 4, 8)  # the shifts a place ahead is weighed from
 PATIENCE = 0.99  # what an outcome is worth one moment later
 FORGET = 3  # moments a thing may be out of sight
+ODD = math.log(50)  # so many times likelier must it be that the world has changed
+FADED = 0.05  # what is left of old tries then
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +160,9 @@ class Reflex:
     habits: Habits = field(default_factory=Habits)
     kinds: list[tuple[float, ...]] = field(default_factory=list)
     waits: dict[str, list[float]] = field(default_factory=dict)  # state -> [worth, times]
+    # (kind, what was done) -> how often it was bad, neither, good; and how odd the last ones were
+    past: dict[tuple[str, str], list[float]] = field(default_factory=dict)
+    odd: dict[str, float] = field(default_factory=dict)
     learning: bool = True
     now: int = field(init=False, default=0)
     things: list[_Thing] = field(init=False, default_factory=list)
@@ -227,6 +232,8 @@ class Reflex:
             self._feel(one, changed)
         for thing in changed if self.learning else ():
             # nothing was felt: what it was let be for is what it is now, or nothing if it is gone
+            if thing.chain:
+                self._wonder(thing.chain[-1][1][0], "let be", 0)
             self._hand_back(thing, 0.0 if thing.out else self._best(self._state(thing)))
         busy = {id(o.thing) for o in self.orders}
         best = None
@@ -246,6 +253,7 @@ class Reflex:
         _, thing, state, sure = best
         thing.chain.pop()
         x, y = self.lead.place(thing.path, self.body.delay)
+        sure = self.habits.hope(*state, "press") * self._aim(thing)
         self.orders.append(Order(self.now, x, y, thing, state, sure))
         return x, y
 
@@ -279,6 +287,8 @@ class Reflex:
         if felt.good is None or not self.learning:
             return
         for thing in changed or self.things:  # something was let be, and that was good or bad
+            if thing.chain:
+                self._wonder(thing.chain[-1][1][0], "let be", 1 if felt.good else -1)
             self._hand_back(thing, 1.0 if felt.good else -1.0)
 
     def _pressed(self, order: Order, good: bool | None) -> None:
@@ -291,10 +301,34 @@ class Reflex:
         whole = max(1 - right * near, 1e-6)
         # a plus speaks for both the choice and the aim, a minus is split by which was likelier
         self.habits.learn(*order.state, "press", good, 1.0 if good else (1 - right) / whole)
+        self._wonder(order.state[0], "press", 1 if good else -1, 1.0 if good else near)
         if not thing.out:
             self.body.learn(off, good, 1.0 if good else right * (1 - near) / whole)
         # looking on is not to blame for a bad press after it: one could have looked on still
         self._hand_back(thing, 1.0 if good else self._best(order.state))
+
+    def _wonder(self, look: str, deed: str, came: int, share: float = 1.0) -> None:
+        """Whether what came of it is like what came before. When it goes on being odd, more
+        likely by far of a world that changed than of the one known, old tries at this kind count
+        for little and it is learned anew."""
+        past = self.past.setdefault((look, deed), [0.0, 0.0, 0.0])
+        chance = (past[came + 1] + 0.5) / (sum(past) + 1.5)
+        self.odd[look] = max(0.0, self.odd.get(look, 0.0) + share * math.log(1 / 3 / chance))
+        keep = min(1.0, 40.0 / (sum(past) + 1e-9))
+        past[:] = [n * keep for n in past]
+        past[came + 1] += share
+        if self.odd[look] < ODD:
+            return
+        self.odd[look] = 0.0
+        for (name, _), pair in self.habits.nodes.items():
+            if name.split(" ")[0] == look:
+                pair[:] = [n * FADED for n in pair]
+        for name, pair in self.waits.items():
+            if name.split(" ")[0] == look:
+                pair[1] *= FADED
+        for (name, _), counts in self.past.items():
+            if name == look:
+                counts[:] = [n * FADED for n in counts]
 
     def _best(self, state: tuple[str, str]) -> float:
         """What a thing in this state is worth, when the better of the two is done with it."""
@@ -315,7 +349,8 @@ class Reflex:
         path.write_text(json.dumps({
             "lead": [[*k, v] for k, v in self.lead.sums.items()], "kinds": self.kinds,
             "late": list(self.body.late.items()), "near": list(self.body.near.items()),
-            "habits": self.habits.to_dict(), "waits": self.waits}))
+            "habits": self.habits.to_dict(), "waits": self.waits,
+            "past": [[*k, v] for k, v in self.past.items()]}))
 
     @classmethod
     def load(cls, path: Path) -> Reflex:
@@ -323,4 +358,4 @@ class Reflex:
         return cls(Lead({(a, n): rows for a, n, rows in kept["lead"]}),
                    Body(dict(kept["late"]), dict(kept["near"])),
                    Habits.from_dict(kept["habits"]), [tuple(k) for k in kept["kinds"]],
-                   kept["waits"])
+                   kept["waits"], {(a, b): n for a, b, n in kept["past"]})

@@ -154,7 +154,8 @@ def main() -> None:
         here = [m[name] for m in many]
         print(f"{name:45}", told(here), tens(here) if name[0] in "1346" and "выучил" not in name
               or "задержка" in name else "")
-    sure = [pair for m in many for name, one in m.items() if name[0] in "457" for pair in one["sure"]]
+    sure = [pair for m in many for name, one in m.items() if name[0] in "457"
+            for pair in one["sure"]]
     print("8 уверенность → сколько попало")
     for low in range(0, 10):
         here = [hit for s, hit in sure if low / 10 <= s < (low + 1) / 10 or low == 9 and s == 1]
