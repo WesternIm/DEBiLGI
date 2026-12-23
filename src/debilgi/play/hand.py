@@ -25,6 +25,7 @@ LATEST = 16  # a push that shows later than this is not looked for
 KEPT = 0.995  # what one push is worth after the next one was seen
 KNOWN = 0.2  # so much of what it sees may be left unexplained by its pushes
 LONGEST = 40  # moments one throw may take
+NEARER = 0.6  # a throw that leaves more of the way than this did not bring it nearer
 SURE = 0.6  # a press less likely than this to be near enough waits for a mending move
 
 
@@ -36,6 +37,7 @@ class Hand:
     sums: dict[int, list[list[list[float]]]] = field(default_factory=dict)  # by lateness, by axis
     fits: dict[int, list[list[float]]] = field(default_factory=dict)
     left: dict[int, float] = field(default_factory=dict)  # by lateness: what was not explained
+    held: dict[int, tuple[bool, bool]] = field(default_factory=dict)  # by axis: nothing moved
     whole: float = 0.0  # what there was to explain
     seen: int = 0  # how many pushes were seen at work
     calm: float = 0.0  # how much things tremble with no push at all
@@ -73,8 +75,14 @@ class Hand:
             self.left[late] = self.left.get(late, 0.0) * 0.95 + off
             if not any(row):
                 continue
-            told = True
-            self._add(late, row, mean)
+            # a push that did nothing met an edge, and so tells nothing; nor does the next one,
+            # that is measured against it
+            stuck = tuple(abs(m) < 3 * math.sqrt(self.calm) for m in mean)
+            held = self.held.get(late, (False, False))
+            self.held[late] = stuck
+            told = told or not any(stuck)
+            self._add(late, row, mean, skip=tuple(a or b for a, b in zip(
+                stuck, held, strict=True)))
         self.whole = self.whole * 0.95 + whole
         self.seen += told
         # (0.95 over and over adds up to twenty moments of trembling)
@@ -82,10 +90,13 @@ class Hand:
         self.known = self.known or self.seen >= 12 and (
             self.left[self.late] - still <= KNOWN * (self.whole - still))
 
-    def _add(self, late: int, row: list[float], did: Iterable[float], weight: float = 1.0) -> None:
+    def _add(self, late: int, row: list[float], did: Iterable[float], weight: float = 1.0,
+             skip: tuple[bool, bool] = (False, False)) -> None:
         sums = self.sums.setdefault(late, [
             [[1e-3 * (i == j) for j in range(5)] for i in range(4)] for _ in (0, 1)])
-        for rows, came in zip(sums, did, strict=True):
+        for rows, came, no in zip(sums, did, skip, strict=True):
+            if no:
+                continue
             for i in range(4):
                 for j in range(4):
                     rows[i][j] = rows[i][j] * KEPT + row[i] * row[j] * weight
@@ -169,6 +180,7 @@ class Driver:
     goal: tuple | None = None
     press: bool = False
     miss: float = 1.0  # how far off a throw ends, in shares of its length
+    usual: float = 1.0  # the same without the odd ones
     was: tuple[float, float] = (0.0, 0.0)  # where it stood when the throw began
     meant: tuple[float, float] | None = None  # where the thing is to be when the throw has landed
     thrown: tuple | None = None  # (when it lands, how long it was, its pushes, from where)
@@ -198,8 +210,9 @@ class Driver:
             self.queue.clear()
             self.goal = self.thrown = None
             self.reflex.orders.clear()
-            if self.hand.calm and self.now % 3:  # (first look; then a push, a push, a rest)
-                push = tuple(dice.uniform(-1, 1) * self.hand.cap * 0.7 for _ in range(2))
+            if self.hand.calm and self.now % 3:  # (first look; then there, back again, a rest)
+                push = tuple(dice.uniform(-1, 1) * self.hand.cap for _ in range(2)) if (
+                    self.now % 3 == 1) else tuple(-p for p in self.hand.sent[-1])
         else:
             push, press = self._act(frame, pointer, felt, dice)
         self.hand.sent.append(push)
@@ -292,10 +305,13 @@ class Driver:
         off = math.hypot((x - self.gone[0]) / thing.size[0], (y - self.gone[1]) / thing.size[1])
         self.log.append(off)
         part = off / max(far, 0.5)
-        self.odd = self.odd + 1 if part > max(0.25, 4 * self.miss) else 0
+        self.odd = self.odd + 1 if part > min(
+            NEARER, max(0.25, 4 * self.usual)) else 0
         self.miss += (min(part, 2.0) - self.miss) * 0.2
+        if not self.odd:  # what is odd does not make itself usual
+            self.usual += (part - self.usual) * 0.2
         if self.odd >= 2:
-            self.odd, self.miss = 0, 1.0
+            self.odd, self.miss, self.usual = 0, 1.0, 1.0
             self.hand.forget()
         if self.press or thing.out:
             self.goal = None
