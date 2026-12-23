@@ -672,11 +672,12 @@ def _in_full(text, *, spelled: bool = True):
 
 
 def _without_slips(text):
-    """(``DEBILGI_THOUGHT_HEARD``) The line with slips of the finger put right («кортошку»)."""
-    from debilgi.config import thought_heard_enabled
+    """(``DEBILGI_THOUGHT_HEARD``) The line with slips of the finger put right («кортошку»).
+    What people say is known from the book alone: without it «Бильге» would be a slip as well."""
+    from debilgi.language.heard_forms import heard
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
-    if not thought_heard_enabled():
+    if heard() is None:
         return text
     line = text.text if isinstance(text, StructuredUtterance) else text
 

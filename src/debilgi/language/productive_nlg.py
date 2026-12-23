@@ -1256,6 +1256,7 @@ def _render_argument(
                     proper_name):
         head = argument.head.surface  # «в лесу» beside «о лесе»: the form it was heard in
     if head_features.get("case") == case and argument.head.part_of_speech == "noun" and (
+            not proper_name) and (
             argument.head.surface.isalpha() and argument.head.surface.islower()
             and _thought_content() and not any(
                 r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface))):
