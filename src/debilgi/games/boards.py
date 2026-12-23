@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+_WHOSE = {".": None, "x": 0, "o": 1}
+
 
 class Rows:
     """Marks on a board, so many in a row win: tic-tac-toe, or four in a row where they fall."""
@@ -12,6 +14,7 @@ class Rows:
 
     def __init__(self, wide: int = 3, high: int = 3, row: int = 3, falls: bool = False) -> None:
         self.wide, self.high, self.row, self.falls = wide, high, row, falls
+        self.where = tuple((cell % wide, cell // wide) for cell in range(wide * high))
         self.lines = [[] for _ in range(wide * high)]
         for x in range(wide):
             for y in range(high):
@@ -23,10 +26,10 @@ class Rows:
                             self.lines[cell].append(cells)
 
     def start(self):
-        return ("." * (self.wide * self.high), -1)
+        return ("." * (self.wide * self.high), -1, 0)
 
     def turn(self, state):
-        return (len(state[0]) - state[0].count(".")) % 2
+        return state[2]
 
     def moves(self, state):
         board = state[0]
@@ -35,14 +38,19 @@ class Rows:
         return [i for i, c in enumerate(board) if c == "."]
 
     def after(self, state, move):
-        board, cell = state[0], move
-        if self.falls:
-            while cell + self.wide < len(board) and board[cell + self.wide] == ".":
-                cell += self.wide
-        return (board[:cell] + "xo"[self.turn(state)] + board[cell + 1:], cell)
+        board, _last, who = state
+        cell = self._cell(board, move)
+        return (board[:cell] + "xo"[who] + board[cell + 1:], cell, 1 - who)
+
+    def _cell(self, board, move):
+        if not self.falls:
+            return move
+        while move + self.wide < len(board) and board[move + self.wide] == ".":
+            move += self.wide
+        return move
 
     def end(self, state):
-        board, last = state
+        board, last, _who = state
         if last < 0:
             return None
         mark = board[last]
@@ -50,6 +58,19 @@ class Rows:
             if all(board[cell] == mark for cell in line):
                 return (1.0, 0.0) if mark == "x" else (0.0, 1.0)
         return (0.5, 0.5) if "." not in board else None
+
+    # what stands where, for one who looks at the board and not only at the rules
+
+    def places(self, state):
+        return dict(zip(self.where, map(_WHOSE.get, state[0]), strict=True))
+
+    def lay(self, state, place, whose):
+        cell = place[0] + place[1] * self.wide
+        return (state[0][:cell] + (".xo"[whose + 1] if whose is not None else ".")
+                + state[0][cell + 1:], *state[1:])
+
+    def lands(self, state, move):
+        return self.where[self._cell(state[0], move)]
 
 
 class Heaps:

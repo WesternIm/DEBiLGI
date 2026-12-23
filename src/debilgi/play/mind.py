@@ -22,20 +22,25 @@ import gzip
 import json
 import math
 import random
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, field
 from operator import itemgetter
 from pathlib import Path
 
+from debilgi.play.reasons import Board, Reasons
 from debilgi.play.rules import Rules
 
 THOUGHTS = 20000    # how many times at most the game is played on in the head for one move
 _PAUSE = 500        # after so many it is asked whether more thinking could change the choice
 _CLEARLY = 4.0      # one move is clearly better when it is by so many errors of the count
 _CURIOUS = 1.0      # how much a branch hardly looked at draws
+_GLANCE = 3.0       # how a way looks at a glance is worth so many looks
+_KNOWS = 300        # a hunch put right less often than that is not gone by yet
 _LONG = 400         # a game played on at random for so many moves is left as nobody's
 _TRUST = 500.0      # what is remembered of a position weighs no more than so many new looks
-_KEPT = 2           # how what is kept is written down
+_AGAIN = 5          # a game that was played is thought over with so many times the thoughts
+_UNSURE = 1         # back to where so many positions before stayed open
+_KEPT = 3           # how what is kept is written down
 
 
 def named(game: Rules) -> str:
@@ -58,6 +63,8 @@ class _Place:
     got: list[float] = field(default_factory=list)
     after: dict[Hashable, Hashable] = field(default_factory=dict)
     certain: tuple[float, ...] | None = None
+    parts: dict[Hashable, list] = field(default_factory=dict)    # what of reasons each way touches
+    hunch: dict[Hashable, float] = field(default_factory=dict)   # how each way looks at a glance
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +82,9 @@ class Mind:
         self.thoughts = thoughts
         self.dice = random.Random(seed)
         self._name = ""  # the rules of the game that is thought about
+        # by the rules of a game, why moves win or lose in it
+        self.reasons: dict[str, Reasons] = {}
+        self._why: Reasons | None = None
         # by the rules of a game, a position (as text) -> how often it was met and what each player
         # got from there
         self.memory: dict[str, dict[str, list[float]]] = {}
@@ -86,6 +96,7 @@ class Mind:
     def think(self, game: Rules, state: Hashable, thoughts: int | None = None) -> Thought:
         tree: dict[Hashable, _Place] = {}
         self._name = named(game)
+        self._why = self._reasons_of(game)
         root = self._place(game, state, tree)
         if not root.ways:
             raise ValueError("the game has ended")
@@ -96,6 +107,8 @@ class Mind:
                     count and not count % _PAUSE and self._clear(tree, root, most - count)):
                 break
             self._look(game, state, tree)
+        if self._why is not None:
+            self._put_right(tree)
         for at in {state, *root.after.values()}:
             if tree[at].ways:
                 self._keep(self._name, repr(at), tree[at])
@@ -120,6 +133,20 @@ class Mind:
             choice = [m for m in root.ways if sure[m] and worths[m] == top]
         move = self.dice.choice(choice)
         return Thought(move, worths[move], sure[move], tuple(worths.items()))
+
+    def _put_right(self, tree) -> None:
+        """What was counted out sets right how it looked at a glance."""
+        for place in tree.values():
+            if place.seen < 40 or not place.parts:
+                continue
+            me = place.turn
+            worth = {way: self._worth_of(tree[place.after[way]], me) for way in place.ways
+                     if way in place.after and (tree[place.after[way]].seen >= 5
+                                                or tree[place.after[way]].certain)}
+            if len(worth) > 1:
+                usual = sum(worth.values()) / len(worth)
+                for way, one in worth.items():
+                    self._why.hunch.learn(place.parts[way], one - usual)
 
     @staticmethod
     def _clear(tree, root: _Place, left: int) -> bool:
@@ -147,15 +174,65 @@ class Mind:
                 share = min(1.0, _TRUST / known[0])
                 place.seen, place.got = known[0] * share, [g * share for g in known[1:]]
             tree[state] = place
+            if place.certain is None and self._why is not None:
+                self._see(game, state, place, tree)
         return place
+
+    def _see(self, game: Board, state: Hashable, place: _Place, tree) -> None:
+        """What is seen at a glance: a move that wins at once, and what must not be left to the
+        other. The reasons only say where to look; what is seen is made sure of by the rules."""
+        why, me, places = self._why, place.turn, game.places(state)
+        seen = {move: why.about(places, game.lands(state, move), me) for move in place.ways}
+        for move, (wins, _theirs, _loses, _parts) in seen.items():
+            if wins:
+                then = game.after(state, move)
+                end = game.end(then)
+                if end is not None and end[me] >= 1:
+                    place.after[move] = then
+                    self._place(game, then, tree)
+                    place.certain = end
+                    return
+        near = [move for move, one in seen.items() if one[1]]
+        place.parts = {move: one[3] for move, one in seen.items()}
+        if why.hunch.wrong[0] > _KNOWS:
+            place.hunch = {move: why.hunch.of(one[3]) for move, one in seen.items()}
+        lost, kept = None, []
+        for move in place.ways:
+            end = self._leaves(game, state, move, near, me) if near else None
+            if end is None and seen[move][2]:
+                end = game.end(game.after(state, move))
+                end = end if end is not None and end[me] <= 0 else None
+            if end is None:
+                kept.append(move)
+            else:
+                lost = end
+        if kept:
+            place.ways = kept
+        elif lost is not None:
+            place.certain = lost
+
+    @staticmethod
+    def _leaves(game: Rules, state: Hashable, move: Hashable, near, me: int):
+        """How it ends if after this move the other goes where they were seen to win, if so."""
+        then = game.after(state, move)
+        if game.end(then) is not None or game.turn(then) == me:
+            return None
+        ways = game.moves(then)
+        for reply in near:
+            if reply in ways and (end := game.end(game.after(then, reply))) and end[me] <= 0:
+                return end
+        return None
 
     def _look(self, game: Rules, state: Hashable, tree) -> None:
         """Once down the tree, on to an end, and what came of it back up."""
         path, place, been, got = [state], tree[state], {state}, None
         while place.certain is None:
             new = [m for m in place.ways if m not in place.after]
-            move = self.dice.choice(new) if new else self._draws(tree, place)
-            if new:
+            if place.hunch:
+                move = self._draws(tree, place)
+            else:
+                move = self.dice.choice(new) if new else self._draws(tree, place)
+            if move not in place.after:
                 place.after[move] = game.after(state, move)
             state = place.after[move]
             if state in been:
@@ -180,14 +257,25 @@ class Mind:
     def _draws(self, tree, place: _Place) -> Hashable:
         me, spread = place.turn, math.log(place.seen + 1)
         best, move = -1.0, None
+        usual = place.got[me] / place.seen if place.hunch and place.seen else 0.5
         for way in place.ways:
+            if place.hunch:
+                looks = usual + place.hunch[way]
+                if way not in place.after:
+                    pull = looks + _CURIOUS * math.sqrt(spread / _GLANCE)
+                    if pull > best:
+                        best, move = pull, way
+                    continue
             there = tree[place.after[way]]
             if there.certain is not None:
                 if there.certain[me] <= 0 and move is not None:
                     continue  # nothing more to learn of a lost way
                 pull = there.certain[me]
             else:
-                pull = there.got[me] / there.seen + _CURIOUS * math.sqrt(spread / there.seen)
+                got, seen = there.got[me], there.seen
+                if place.hunch:
+                    got, seen = got + _GLANCE * looks, seen + _GLANCE
+                pull = got / seen + _CURIOUS * math.sqrt(spread / seen)
             if pull > best:
                 best, move = pull, way
         return move
@@ -212,6 +300,44 @@ class Mind:
             state = game.after(state, self.dice.choice(game.moves(state)))
         return game.end(state) or (1 / game.players,) * game.players
 
+    # reasons
+
+    def _reasons_of(self, game: Rules) -> Reasons | None:
+        """Why moves win in this game. A new one is met with what was understood in others."""
+        if not hasattr(game, "places"):
+            return None
+        name = named(game)
+        if name not in self.reasons:
+            why = self.reasons[name] = Reasons(self.dice.random())
+            why.borrow(one for at, one in self.reasons.items() if at != name)
+        return self.reasons[name]
+
+    def reflect(self, game: Rules, states: Sequence[Hashable]) -> None:
+        """Go over a game that was played: see why it was decided, and from its end back where it
+        could still have gone otherwise. Near the end that is soon known for certain, and what is
+        certain there makes the position before it easier, so with every game more is known; what
+        both sides only took for good, however often, is not learned for true that way."""
+        why = self._reasons_of(game)
+        if why is not None:
+            why.learn(game, states)
+        sure, open_ = self.sure.setdefault(named(game), {}), 0
+        for state in reversed(states[:-1]):
+            if repr(state) in sure:
+                continue
+            self.think(game, state, _AGAIN * self.thoughts)
+            open_ += repr(state) not in sure
+            if open_ > _UNSURE:
+                break
+
+    def practise(self, game: Rules, times: int, thoughts: int = 300) -> None:
+        """Play with itself and think over what happened."""
+        for _ in range(times):
+            states = [game.start()]
+            while (got := game.end(states[-1])) is None:
+                move = self.think(game, states[-1], thoughts).move
+                states.append(game.after(states[-1], move))
+            self.remember(game, states, got)
+
     @staticmethod
     def _worth_of(there: _Place, me: int) -> float:
         return there.certain[me] if there.certain is not None else there.got[me] / there.seen
@@ -230,6 +356,7 @@ class Mind:
 
     def remember(self, game: Rules, states: list[Hashable], got: tuple[float, ...]) -> None:
         """A game that was played, position by position, and how it ended."""
+        self.reflect(game, states)
         sure = self.sure.get(named(game), {})
         memory = self.memory.setdefault(named(game), {})
         for state in states:
@@ -242,7 +369,8 @@ class Mind:
 
     def save(self, path: Path) -> None:
         with gzip.open(path, "wt", encoding="utf-8") as file:
-            json.dump({"version": _KEPT, "memory": self.memory, "sure": self.sure}, file,
+            json.dump({"version": _KEPT, "memory": self.memory, "sure": self.sure,
+                       "reasons": {name: why.told() for name, why in self.reasons.items()}}, file,
                       ensure_ascii=False)
 
     @classmethod
@@ -255,4 +383,5 @@ class Mind:
         mind.memory = kept["memory"]
         mind.sure = {name: {at: tuple(end) for at, end in ends.items()}
                      for name, ends in kept["sure"].items()}
+        mind.reasons = {name: Reasons.of(told) for name, told in kept["reasons"].items()}
         return mind

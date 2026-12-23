@@ -47,7 +47,7 @@ def test_it_gives_nothing_away_to_a_perfect_player(game) -> None:
 
 def test_a_win_at_hand_is_taken_and_is_certain() -> None:
     game = Rows()
-    thought = Mind(seed=0).think(game, ("xx.oo....", 4))
+    thought = Mind(seed=0).think(game, ("xx.oo....", 4, 0))
     assert (thought.move, thought.worth, thought.certain) == (2, 1.0, True)
 
 
@@ -59,6 +59,9 @@ def test_names_mean_nothing_to_it() -> None:
         def after(self, state, move):
             return super().after(state, next(
                 m for m in range(9) if (m * 7 + 3) % 9 == int(move[1:])))
+
+        def lands(self, state, move):
+            return next(at for m, at in enumerate(self.where) if (m * 7 + 3) % 9 == int(move[1:]))
 
     game = Renamed()
     exact, me = Exact(game, random.Random(3)), _mind(game, Mind(seed=2))
@@ -207,3 +210,21 @@ def test_a_manner_is_noticed_and_so_is_its_change() -> None:
     assert other.manner == "likes" and max(expected, key=expected.get) == 2
     watch(_mind(game, Mind(300, seed=8)), 8)
     assert other.manner == "thinks"
+
+
+def test_going_over_its_games_finds_the_move_no_quick_look_finds() -> None:
+    """Where a row loses, the middle is the only first move that holds, and by a quick look it is
+    the worst of all."""
+    game, mind = Loses(), Mind(100, seed=3)
+    exact = Exact(game, random.Random(3))
+    assert mind.think(game, game.start()).move != 4
+    for _ in range(30):
+        states = [game.start()]
+        while (got := game.end(states[-1])) is None:
+            state = states[-1]
+            move = exact.move(state) if game.turn(state) else mind.think(game, state).move
+            states.append(game.after(state, move))
+        mind.remember(game, states, got)
+    assert mind.think(game, game.start()).move == 4
+    for at, end in mind.sure[named(game)].items():
+        assert exact.worth(ast.literal_eval(at)) == end
