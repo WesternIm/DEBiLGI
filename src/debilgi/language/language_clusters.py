@@ -38,6 +38,7 @@ _UNPARTED = 5  # signs
 # dealt out at random. Checked on real talks: two languages from 0.13, two close ones («es» and
 # «pt») 0.06 to 0.08, two topics of one language and two halves of one heap below 0.1
 _OTHER_LANGUAGE = 0.11
+_OTHER_WAY = 0.045  # the same between two close ways of speaking; two halves of one: 0.025
 _DEALS = 12
 _SAME_LETTERS = 0.9  # so many of the letters of the smaller group the larger one has to have
 _HEARD = 40  # words; what was heard less of may be a language, and may be a topic
@@ -337,6 +338,10 @@ def _language(name, members, conversations, said, merged, readers, marks=()) -> 
         if hits >= 0.5 * sum(lang.words.values()):
             lang.reader = best
     split = _seam(members, said, merged)
+    if split is not None and _apartness(
+            *([w for i in side for line in conversations[i] for w in words(line)]
+              for side, _ in split)) < _OTHER_WAY:
+        split = None
     if split is not None:
         lang.parts = Languages([
             _language(f"{name}.{k}", part, conversations, said, merged, readers, habits)

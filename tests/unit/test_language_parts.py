@@ -88,3 +88,15 @@ def test_a_language_of_which_little_was_heard_is_not_swallowed() -> None:
                              ["The root of the plant is in the water."]]).languages
     apart = [language for language in found if set(language.conversations) & {16, 17}]
     assert all(set(language.conversations) <= {16, 17} and not language.sure for language in apart)
+
+
+def test_one_way_of_speaking_is_seldom_parted_by_chance() -> None:
+    parted = 0
+    for seed in range(20):
+        rng = random.Random(100 + seed)
+        talks = [_talk(rng, kind)[:3] for kind in "A" * 14 + "R" * 6]
+        found = [language for language in learn_languages(talks).languages
+                 if min(language.conversations) < 14]
+        assert len(found) == 1
+        parted += found[0].parts is not None
+    assert parted <= 2
