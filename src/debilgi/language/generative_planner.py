@@ -2335,6 +2335,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         _ME,
         _YOU,
         _about,
+        _says_what_it_is,
         conditional,
         hedged,
         moves_on_records,
@@ -2395,9 +2396,11 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     kind, thought = moves[0]
     if known and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
-            or beside(thought) or _denies_only(asked[0], context.claim_result)))):
+            or beside(thought) or _says_what_it_is(asked[0], thought)
+            or _denies_only(asked[0], context.claim_result)))):
         # what is known is said as before, unless it was told to have an exception, of several
-        # at once, or only the other way round («Дима не купил» is no answer to who did)
+        # at once, or only the other way round («Дима не купил» is no answer to who did), or
+        # was told also what the thing is, and not only what it is like
         return ()
     if kind not in {"answer", "guess"} and context.word_weights is not None:
         felt = _felt_on_records(asked[0], held, context.word_weights)

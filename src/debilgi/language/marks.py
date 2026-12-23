@@ -410,6 +410,8 @@ class LanguageMarks:
         self._senses: dict[str, set[str]] = {}
         self.helpers: set[str] = set()  # words of the lesson with no meaning of their own
         self._deeds: set[str] = set()  # the concepts told as a doing
+        self._nobody = _NOBODY
+        self._denies: set[str] = set()  # the concept that turns a line round («не»)
         self._little: set[str] = set()  # the concepts that only help others («не»)
         self.states: set[str] = set()  # those of them that are no acts
         self._describe: set[str] = set()  # what is only said of others («добрый»), no thing itself
@@ -446,6 +448,11 @@ class LanguageMarks:
             if telling.state:  # being something is marked otherwise than doing it
                 line.labels[:] = [label and (_BEING if label[0] == "doing" else label[0], label[1])
                                   for label in line.labels]
+        # what most lines that deny hold and no other does is «not» itself
+        denied = [{c for c, _ in t.words} for t in tellings if t.negated]
+        self._denies = {c for c, n in Counter(c for told in denied for c in told).items()
+                        if 2 * n > len(denied)} - {
+            c for t in tellings if not t.negated for c, _ in t.words}
         self._deeds = {c for t in tellings for c, role in t.words if role == "doing"}
         said_small = {c for t in tellings for c, role in t.words if role == "small"}
         self._little = said_small - {c for t in tellings for c, role in t.words
@@ -460,6 +467,10 @@ class LanguageMarks:
                 if label and self.means.get(token.casefold()) in self.openings:
                     asked[token.casefold()].add(label[0])
         self._asks = dict(asked)
+        # how rare such a line is, the lesson shows: of a hundred lines with a doer, a new one
+        # hardly has none
+        without = sum(all(role != "who" for _, role in t.words) for t in tellings)
+        self._nobody = min(_NOBODY, (without + 1) / (len(tellings) + 2))
         self._takes = Counter((deed, role) for telling in tellings for deed, own in telling.words
                               if own == "doing" for _, role in telling.words)
         self._fit_all(lines)
@@ -696,7 +707,7 @@ class LanguageMarks:
         for share in shares:
             ahead.append(step(ahead[-1], share, False))
         # a line nobody does anything in is rare
-        behind = np.array([1.0 if held & 1 else _NOBODY for held in range(size)])
+        behind = np.array([1.0 if held & 1 else self._nobody for held in range(size)])
         result: list = []
         for share, before in zip(reversed(shares), reversed(ahead[:-1]), strict=True):
             both = np.array([chance * sum(before[held] * behind[held | bit]
@@ -780,7 +791,9 @@ class LanguageMarks:
         said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
             doing, said, state=state, kinds=kinds,
-            negated=self._not.strongest(inside) == "not",
+            # a word matched to «not» itself says it, however few the lines it was met in
+            negated=self._not.strongest(inside) == "not" or any(
+                w != doing and self.concept(w) in self._denies for w in spoken),
             tense=None if state else self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))
 

@@ -195,11 +195,22 @@ def _described(tokens) -> list[tuple[int, int, int]]:
                 tokens[i], "participle") or i > first and tokens[i].lemma == "и" and (
                     i + 1 < len(tokens) and tokens[i + 1].part_of_speech == "participle")):
             i += 1
+        rests = i + 3 < len(tokens) and tokens[i].part_of_speech == "adjective" and tokens[
+            i + 1].part_of_speech == "preposition" and tokens[i + 2].part_of_speech == "pronoun"
+        i += rests  # («образованные из них»: the dictionary has it for a mere quality)
         if i == first:
             if not own and not counted:
                 i += 1
                 continue
             i += 1
+        if not own and not counted and i + 2 < len(tokens) and (
+                tokens[i].part_of_speech == "preposition" and tokens[
+                    i + 1].part_of_speech == "pronoun"):
+            i += 2  # «образованные из них вещества»: what the describing word rests on goes along
+        elif not own and not counted and i + 1 < len(tokens) and (
+                tokens[i].part_of_speech == "pronoun" and any(
+                    x.case == "instrumental" for x in _readings(tokens[i]))):
+            i += 1  # «вызванные ими болезни»
         end = i
         while i < len(tokens) and tokens[i].part_of_speech == "adjective":
             i += 1
@@ -207,7 +218,8 @@ def _described(tokens) -> list[tuple[int, int, int]]:
             continue
         cases = {c for c, _ in _forms(tokens[i], "noun")}
         agree = all(_forms(t, "participle", "adjective") & _forms(tokens[i], "noun")
-                    for t in tokens[first:end] if t.part_of_speech == "participle")
+                    for t in tokens[first:end] if t.part_of_speech == "participle" or (
+                        rests and t is tokens[first]))
         if agree if not own else cases - {"instrumental", "dative"}:
             found.append((first, end, i))
     return found
@@ -353,10 +365,30 @@ def unknown_names(text: str, structure) -> dict[str, str]:
             continue
         # a word that opens a sentence has a capital anyway: only a form no other word has tells
         opens = not re.search(r"\w[^.!?…\n]*$", text[:at.start()])
-        if word.endswith(("ье", "ьё")) or not opens and not word.endswith("а"):
+        if word.endswith(("ье", "ьё")) or (not opens and not word.endswith("а")) or (
+                opens and not re.match(r"\s+[А-ЯЁ]", text[at.end():])  # «Вуди Гатри» is one
+                and _many_for_one(reads, structure.tokens, token)):
             found.append(word)
     return dict(zip(_KNOWN_NAMES, found, strict=False)) if 0 < len(found) <= len(
         _KNOWN_NAMES) and not any(n in text for n in _KNOWN_NAMES) else {}
+
+
+def _many_for_one(reads, tokens, word) -> bool:
+    """«Ковальски летает», «Ковальски — это пингвин»: as a thing it would be many, and what is
+    said is said of one, so it is a name with one form."""
+    doers = [r for r in reads if r.case == "nominative" and r.part_of_speech == "noun"]
+    if not doers or any(r.number != "plural" for r in doers):
+        return False
+    after = [t for t in tokens if t.index > word.index]
+    said = next((t for t in after if t.part_of_speech == "verb" and "INFN" not in t.grammemes
+                 or t.part_of_speech == "noun" and any(
+                     r.case == "nominative" for r in _readings(t))), None)
+    if said is not None and said.part_of_speech == "noun" and "anim" not in said.grammemes:
+        return False  # «Сюрикены — это оружие»: many of them are one kind of thing
+    # nothing but «это» and a dash may stand between
+    return said is not None and dict(said.grammatical_features).get("number") == "singular" and all(
+        not t.surface.isalpha() or t.surface.casefold() in {"это", "не"}
+        for t in after if t.index < said.index)
 
 
 def with_names(text: str, names: dict[str, str]) -> str:

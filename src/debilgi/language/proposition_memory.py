@@ -29,6 +29,7 @@ from debilgi.language.canonical_claims import (
     self_query,
     semantic_time,
     source_kind,
+    to_the_point,
 )
 from debilgi.language.content import content_lemmas
 from debilgi.language.dialogue_obligations import (
@@ -184,6 +185,9 @@ def _takes_back(event: Event) -> bool:
                     for d in thought.dependencies)):
             return True
     return False
+
+
+_WHOSE_WORDS = frozenset({"его", "её", "ее", "их"})
 
 
 def _of_named(thought) -> bool:
@@ -1459,6 +1463,16 @@ class PropositionMemory:
                     if proposition_key(t) not in held:
                         held.add(proposition_key(t))
                         thoughts.append(t)
+            if len(thoughts) and _WHOSE_WORDS & set(structure.text.casefold().split()):
+                # «Олег продал гараж. Его сестра купила машину.»: whose she is stands in the
+                # sentence before, so it is told by the line read as one
+                from debilgi.language.left_out import SAID_THROUGH
+
+                for t in read_thoughts(_written(event) or structure, perspective="user"):
+                    if (SAID_THROUGH in t.evidence and t.clause_kind == "statement"
+                            and proposition_key(t) not in held):
+                        held.add(proposition_key(t))
+                        thoughts.append(t)
         dialogue = await self._database.fetchone(
             "SELECT * FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
         )
@@ -2354,6 +2368,12 @@ class PropositionMemory:
             answering = told_of_being(text or event.meaning.text, result.claims)
             if answering is not None and len(answering) < len(result.claims):
                 # («Где ваза?»: where it was told to be last)
+                result = replace(result, claims=answering) if answering else Unknown(
+                    query, reports=result.reports)
+        if isinstance(result, Known) and not self_query(query):
+            asked = _written(event) if text is None or text == event.meaning.text else text
+            answering = to_the_point(asked, query, result.claims)
+            if answering is not None and len(answering) < len(result.claims):
                 result = replace(result, claims=answering) if answering else Unknown(
                     query, reports=result.reports)
         if not self_query(query):

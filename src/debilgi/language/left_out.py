@@ -328,3 +328,54 @@ def in_degree(line: str, read) -> tuple:
                 replace(d, argument=replace(d.argument, modifiers=(degree, *d.argument.modifiers)))
                 if d.role == "predicate_complement" else d for d in thoughts[0].dependencies)),)
     return ()
+
+
+_WHOSE = {"его": ("singular", {"masculine", "neuter"}), "её": ("singular", {"feminine"}),
+          "ее": ("singular", {"feminine"}), "их": ("plural", None)}
+
+
+def whose_it_was(line: str, thoughts) -> tuple:
+    """«Марина живёт в Омске, а её брат живёт в Туле»: whose brother he is stands in the clause
+    before.  It is put in where one thing there alone can be meant; where two can, it stays open.
+    """
+    from debilgi.language.semantic_graph import _as_possessor
+
+    thoughts, told = tuple(thoughts), []
+    if len(thoughts) < 2 or not re.search(r"(?i)\b(его|её|ее|их)\b", line):
+        return thoughts
+    words = [w.casefold() for w in re.findall(r"[\w-]+", line)]
+
+    def at(surface: str) -> int:
+        first = surface.casefold().split()[0]
+        return words.index(first) if words.count(first) == 1 else len(words)
+
+    for thought in thoughts:
+        places = []
+        for d in thought.dependencies:
+            thing = d.argument
+            who = next((m for m in thing.modifiers if m.surface.casefold() in _WHOSE), None)
+            if who is None or thing.postmodifiers:
+                places.append(d)
+                continue
+            number, genders = _WHOSE[who.surface.casefold()]
+            living = dict(thing.head.features).get("animacy") == "animate"
+            meant = {}
+            for one in (a.argument for t in told for a in t.dependencies):
+                features = dict(one.head.features)
+                if (one.head.part_of_speech == "noun" and not one.head.lemma.isdigit()
+                        and features.get("number", "singular") == number
+                        and (genders is None or features.get("gender") in genders)
+                        # someone's brother or wife is no house's
+                        and (not living or features.get("animacy") == "animate")
+                        and at(one.head.surface) < at(who.surface)):
+                    meant[one.head.lemma] = one
+            if len(meant) != 1:
+                places.append(d)
+                continue
+            (one,) = meant.values()
+            places.append(replace(d, argument=replace(
+                thing, modifiers=tuple(m for m in thing.modifiers if m is not who),
+                postmodifiers=_as_possessor(replace(one, preposition=None)))))
+        told.append(thought if tuple(places) == thought.dependencies else replace(
+            thought, dependencies=tuple(places), evidence=(*thought.evidence, SAID_THROUGH)))
+    return tuple(told)
