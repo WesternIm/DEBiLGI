@@ -38,6 +38,8 @@ _GLANCE = 3.0       # how a way looks at a glance is worth so many looks
 _KNOWS = 300        # a hunch put right less often than that is not gone by yet
 _LONG = 400         # a game played on at random for so many moves is left as nobody's
 _TRUST = 500.0      # what is remembered of a position weighs no more than so many new looks
+_AGAIN = 5          # a game that was played is thought over with so many times the thoughts
+_UNSURE = 1         # back to where so many positions before stayed open
 _KEPT = 3           # how what is kept is written down
 
 
@@ -311,10 +313,21 @@ class Mind:
         return self.reasons[name]
 
     def reflect(self, game: Rules, states: Sequence[Hashable]) -> None:
-        """Go over a game that was played and see why it was decided."""
+        """Go over a game that was played: see why it was decided, and from its end back where it
+        could still have gone otherwise. Near the end that is soon known for certain, and what is
+        certain there makes the position before it easier, so with every game more is known; what
+        both sides only took for good, however often, is not learned for true that way."""
         why = self._reasons_of(game)
         if why is not None:
             why.learn(game, states)
+        sure, open_ = self.sure.setdefault(named(game), {}), 0
+        for state in reversed(states[:-1]):
+            if repr(state) in sure:
+                continue
+            self.think(game, state, _AGAIN * self.thoughts)
+            open_ += repr(state) not in sure
+            if open_ > _UNSURE:
+                break
 
     def practise(self, game: Rules, times: int, thoughts: int = 300) -> None:
         """Play with itself and think over what happened."""

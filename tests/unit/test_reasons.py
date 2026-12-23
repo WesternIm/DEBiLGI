@@ -118,3 +118,38 @@ def test_a_board_whose_places_are_jumbled_does_not_fool_it() -> None:
         assert end == (0.5, 0.5)
     for name, end in mind.sure[named(game)].items():
         assert exact.worth(ast.literal_eval(name)) == end
+
+
+class _Three(Rows):
+    """The same board for three, each with a mark of their own."""
+
+    players = 3
+
+    def after(self, state, move):
+        board, _last, who = state
+        return (board[:move] + "xoz"[who] + board[move + 1:], move, (who + 1) % 3)
+
+    def end(self, state):
+        board, last, _who = state
+        won = last >= 0 and any(all(board[cell] == board[last] for cell in line)
+                                for line in self.lines[last])
+        if won:
+            return tuple(float(mark == board[last]) for mark in "xoz")
+        return (1 / 3,) * 3 if "." not in board else None
+
+    def places(self, state):
+        return {at: {"x": 0, "o": 1, "z": 2}.get(mark)
+                for at, mark in zip(self.where, state[0], strict=True)}
+
+    def lay(self, state, place, whose):
+        cell = place[0] + place[1] * self.wide
+        mark = "." if whose is None else "xoz"[whose]
+        return (state[0][:cell] + mark + state[0][cell + 1:], *state[1:])
+
+
+def test_a_win_among_three_is_taken_apart_the_same() -> None:
+    game = _Three(4, 4, 3)
+    for me, board in enumerate(("xx..ooz.z.......", "oo..zzx.x.......", "zz..xxo.o.......")):
+        found = Reasons(seed=1).explain(game, (board, 9, me), 2, 1)
+        assert found is not None and found.wins
+        assert set(found.stands) == {((-1, 0), MINE), ((-2, 0), MINE)}

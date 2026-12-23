@@ -108,11 +108,11 @@ class Reasons:
         self.dice.shuffle(places)
         # what is theirs last, and it stays where it is: with it gone the win might come of
         # something else, and this one would be left unexplained
-        for place, whose in sorted(places, key=lambda one: one[1] == 1 - me):
-            # a thing is taken away; at an empty place the other side is put
-            other = game.lay(then, place, 1 - me if whose is None else None)
+        for place, whose in sorted(places, key=lambda one: one[1] not in (me, None)):
+            # a thing is taken away; at an empty place one of another's is put
+            other = game.lay(then, place, (me + 1) % game.players if whose is None else None)
             if _decided(game, other, me, steps) is verdict:
-                then = then if whose == 1 - me else other
+                then = other if whose in (me, None) else then
             else:
                 needed[place] = FREE if whose is None else MINE if whose == me else THEIRS
         stands = tuple(sorted((tuple(a - b for a, b in zip(place, lands, strict=True)), what)
