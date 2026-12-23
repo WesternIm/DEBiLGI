@@ -82,22 +82,20 @@ def test_what_it_thought_through_it_keeps(tmp_path) -> None:
 
 
 def test_a_manner_is_noticed_and_so_is_its_change() -> None:
-    game, dice = Rows(), random.Random(4)
-    other = Other()
+    game, other, across = Rows(), Other(), Mind(60, seed=3)
 
     def watch(player, games) -> None:
-        for _ in range(games):
+        for n in range(games):
             state = game.start()
             while game.end(state) is None:
-                mine = game.turn(state) == 0
-                move = player(state) if mine else dice.choice(game.moves(state))
+                mine = game.turn(state) == n % 2
+                move = player(state) if mine else across.think(game, state).move
                 if mine:
                     other.saw(game, state, move)
                 state = game.after(state, move)
     order = [2, 5, 0, 7, 4, 1, 8, 3, 6]
     watch(lambda state: min(game.moves(state), key=order.index), 6)
-    assert other.manner == "likes"
     expected = other.expects(game, game.start())
-    assert max(expected, key=expected.get) == 2
+    assert other.manner == "likes" and max(expected, key=expected.get) == 2
     watch(_mind(game, Mind(300, seed=8)), 8)
     assert other.manner == "thinks"

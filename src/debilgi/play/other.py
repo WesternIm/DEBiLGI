@@ -17,7 +17,7 @@ from debilgi.play.mind import Mind
 from debilgi.play.rules import Rules
 
 MANNERS = ("anywhere", "takes", "guards", "thinks", "likes")
-_FADES = 0.85     # how much of what was believed of them is left after each move
+_FADES = 0.9      # how much of what was believed of them is left after each move
 _LASTS = 0.96     # what they like to do fades slower: a liking shows only over many moves
 _SLIP = 0.05      # anyone goes anywhere now and then
 _THOUGHTS = 300   # how long it is imagined they think
@@ -28,7 +28,8 @@ class Other:
     def __init__(self, mind: Mind | None = None) -> None:
         self.mind = mind or Mind(_THOUGHTS, seed=0)
         self.belief = dict.fromkeys(MANNERS, 1 / len(MANNERS))
-        self.liked: Counter = Counter()
+        self.liked: Counter = Counter()    # how often a move was made
+        self.offered: Counter = Counter()  # and how often it could have been
 
     @property
     def manner(self) -> str:
@@ -47,8 +48,10 @@ class Other:
         weighed = {m: self.belief[m] ** _FADES * shares[m][move] for m in MANNERS}
         whole = sum(weighed.values())
         self.belief = {m: w / whole for m, w in weighed.items()}
-        for liked in self.liked:
-            self.liked[liked] *= _LASTS
+        for count in (self.liked, self.offered):
+            for name in count:
+                count[name] *= _LASTS
+        self.offered.update(game.moves(state))
         self.liked[move] += 1
         return surprise
 
@@ -64,7 +67,8 @@ class Other:
             "takes": dict.fromkeys(wins or moves, 1.0),
             "guards": dict.fromkeys(wins or safe or moves, 1.0),
             "thinks": {m: math.exp(_SHARP * (worths[m] - best)) for m in moves},
-            "likes": {m: self.liked[m] ** 2 + 0.1 for m in moves},
+            # a place is liked when it is taken whenever it is free
+            "likes": {m: ((self.liked[m] + 0.1) / (self.offered[m] + 1)) ** 3 for m in moves},
         }
         even = _SLIP / len(moves)
         return {manner: {m: even + (1 - _SLIP) * w.get(m, 0.0) / sum(w.values()) for m in moves}
