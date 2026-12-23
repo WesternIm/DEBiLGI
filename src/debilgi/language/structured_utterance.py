@@ -555,6 +555,7 @@ def _analyze_structure(
             tuple(mutable_cards),
             address_indices,
             _range_has_question_terminal(sentence.tokens, end),
+            whole,
         )
         clauses.append(frame)
         role_updates = _roles_for_frame(frame)
@@ -644,6 +645,7 @@ def _analyze_clause(
     cards: tuple[TokenInterpretation, ...],
     address_indices: frozenset[int],
     utterance_is_question: bool,
+    whole: bool = False,
 ) -> ClauseFrame:
     # Structural operators must survive long enough to connect content words.
     # They are never arguments themselves, but removing them here would erase
@@ -1000,7 +1002,9 @@ def _analyze_clause(
             and subject_index is None
             and (_feature(cards[predicate_index], "person") == "second"
                  or question_target is None and utterance_is_question
-                 and _feature(cards[predicate_index], "tense") == "past")
+                 and _feature(cards[predicate_index], "tense") == "past"
+                 # («вчера было жарко?»: no one spoken to is an «it»)
+                 and not (whole and _feature(cards[predicate_index], "gender") == "neuter"))
         )
         else "speaker"
         if (

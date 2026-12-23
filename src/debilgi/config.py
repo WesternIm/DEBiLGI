@@ -376,6 +376,13 @@ def thought_apply_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_APPLY", "").strip().lower() in _ON
 
 
+def thought_being_enabled() -> bool:
+    """``DEBILGI_THOUGHT_BEING``: a line that names no doing is read too: where a thing is, who has
+    it, when it is, how it is somewhere or to someone («Ключи на полке», «У Сони есть собака», «В
+    субботу концерт», «Глебу скучно»). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_BEING", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -553,9 +560,9 @@ def alternatives_enabled() -> bool:
 
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
-    "AMEND", "ANSWER", "APPLY", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE", "EAR",
-    "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HEARD",
-    "HOLDING",
+    "AMEND", "ANSWER", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
+    "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS",
+    "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
@@ -565,6 +572,7 @@ THOUGHT_FLAGS = (
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
+    "BEING": ("LANGUAGE", "PARTS"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),
     "DISPUTE": ("LANGUAGE", "FRAGMENTS"),
     "EAR": ("LANGUAGE",),

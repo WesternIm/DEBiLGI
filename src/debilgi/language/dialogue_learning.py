@@ -3513,6 +3513,11 @@ class DialogueStructureLearning:
 
         if thought_apply_enabled() and any(is_a(t) is not None for t in thoughts):
             return ()  # «Цинк это металл.» says what it is: there is nothing to ask
+        from debilgi.config import thought_being_enabled
+        from debilgi.language.being import of_being
+
+        if thought_being_enabled() and all(map(of_being, thoughts)):
+            return ()  # «Ваза на окне.» tells where it is, not what a window is
         unplaced = [word for word in nouns if await self._spoken_of(event, word.lemma) == 0]
         if len(unplaced) != 1 or len(nouns) < 2:
             # the rest of the turn must stand on what people here speak of: with nothing placed
@@ -4867,9 +4872,11 @@ class DialogueStructureLearning:
             # (4.46) a question that is read whole (who, what is said of whom) and asks only for
             # the cause: the meaning is recovered, so «о чём ты спрашиваешь?» would be untrue
             return ()
+        from debilgi.language.being import asked_whole
         from debilgi.language.generative_planner import read_whole_question
 
-        if form.kind != "repair" and read_whole_question(context) is not None:
+        if form.kind != "repair" and (read_whole_question(context) is not None or asked_whole(
+                context) is not None):
             # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?» read whole by the thought reader: the agent
             # knows what is asked, it only has no answer, so «о чём ты спрашиваешь?» is untrue
             return ()

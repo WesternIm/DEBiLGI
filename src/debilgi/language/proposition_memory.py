@@ -1320,67 +1320,78 @@ class PropositionMemory:
             return
         thoughts = []
         structure = event.meaning
-        thought = whole = fact_thought(structure)
-        from debilgi.config import thought_answer_enabled
+        from debilgi.config import thought_being_enabled, thought_parts_enabled
 
-        if (not structure.corrections and thought_answer_enabled()
-                and (thought is None or thought.predicate_class == "copular")
-                and _named_inside(_written(event))):
-            # (answer on records) «Оля — подруга Иры»: who someone is to whom is read by the
-            # thought reader, which keeps whose they are, so that it can be a step of an answer;
-            # read as written, since names are known by their capitals
-            read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
-                    if t.clause_kind == "statement" and t.predicate_class == "copular"]
-            if len(read) == 1:
-                thought = read[0]
-        from debilgi.config import thought_parts_enabled
+        if thought_being_enabled() and not structure.corrections:
+            # (being) «Глебу скучно», «Ключи на полке»: kept as the mind read it
+            from debilgi.language.being import read_being
 
-        if thought is whole is not None and not structure.corrections and thought_parts_enabled():
-            # (parts) memory holds what the line was read to say with all of it weighed, never a
-            # reading of its own: «Лавуазье получал водород» is not kept the other way round
-            from debilgi.language.line_core import unknown_names
-            from debilgi.language.semantic_graph import conditional, turned_thought
-            from debilgi.language.soundness import sound
+            thoughts = [t for t in read_being(_written(event) or structure, "user")
+                        if t.clause_kind == "statement"]
+        if not thoughts:
+            thought = whole = fact_thought(structure)
+            from debilgi.config import thought_answer_enabled
 
-            def told(line) -> list:
-                return [t for t in read_thoughts(line, perspective="user")
-                        if t.clause_kind == "statement" and not conditional(t)]
+            if (not structure.corrections and thought_answer_enabled()
+                    and (thought is None or thought.predicate_class == "copular")
+                    and _named_inside(_written(event))):
+                # (answer on records) «Оля — подруга Иры»: who someone is to whom is read by the
+                # thought reader, which keeps whose they are, so that it can be a step of an answer;
+                # read as written, since names are known by their capitals
+                read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
+                        if t.clause_kind == "statement" and t.predicate_class == "copular"]
+                if len(read) == 1:
+                    thought = read[0]
+            if (thought is whole is not None and not structure.corrections
+                    and thought_parts_enabled()):
+                # (parts) memory holds what the line was read to say with all of it weighed, never a
+                # reading of its own: «Лавуазье получал водород» is not kept the other way round
+                from debilgi.language.line_core import unknown_names
+                from debilgi.language.semantic_graph import conditional, turned_thought
+                from debilgi.language.soundness import sound
 
-            line = _written(event) or structure.text
-            # (the reading of the turn can leave out what it took for a call: «…, лисы и медведи»)
-            as_written = _named_inside(line) or unknown_names(line, structure) or len(
-                re.findall(r"\w+", structure.text)) < len(re.findall(r"\w+", line))
-            key, read = proposition_key(thought), [] if as_written else told(structure)
-            if key not in map(proposition_key, read):
-                read = told(line)
+                def told(line) -> list:
+                    return [t for t in read_thoughts(line, perspective="user")
+                            if t.clause_kind == "statement" and not conditional(t)]
+
+                line = _written(event) or structure.text
+                # (the reading of the turn can leave out what it took for a call: «…, лисы и
+                # медведи»)
+                as_written = _named_inside(line) or unknown_names(line, structure) or len(
+                    re.findall(r"\w+", structure.text)) < len(re.findall(r"\w+", line))
+                key, read = proposition_key(thought), [] if as_written else told(structure)
                 if key not in map(proposition_key, read):
-                    thought = None if read else next(iter(sound(
-                        (thought,), line, turned_thought)), None)
-            # («разводит кур, собак и свиней»: all that is told, not only the first of it)
-            thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
-        if whole is None and _fragments_on():
-            # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
-            # whole line is not one fact, the thought reader reads it clause by clause; what is
-            # said of the speaker or of someone named is kept, and what is told of each on a list;
-            # a clause about anything else («народу было тьма») waits for a line of its own
-            read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
-                    if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or any(
-                        e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
-                        d.role == "subject" and unnamed_doer(d.argument) for d in t.dependencies))
-                    and "guess" not in t.evidence]  # (a guess is not known to be so)
-            if read:
-                thoughts.extend(read)
-                thought = None
-        if thought:
-            thoughts.append(thought)
-        elif not structure.corrections and not thoughts and whole is None:
-            # Preserve the conservative sentence adapter for multi-sentence inputs.
-            for sentence in proposition_sentences(structure.text):
-                if sentence == structure.text:
-                    continue
-                part = replace(event, payload={**event.payload, "content": sentence})
-                if candidate := fact_thought(part.meaning):
-                    thoughts.append(candidate)
+                    read = told(line)
+                    if key not in map(proposition_key, read):
+                        thought = None if read else next(iter(sound(
+                            (thought,), line, turned_thought)), None)
+                # («разводит кур, собак и свиней»: all that is told, not only the first of it)
+                thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
+            if whole is None and _fragments_on():
+                # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
+                # whole line is not one fact, the thought reader reads it clause by clause; what is
+                # said of the speaker or of someone named is kept, and what is told of each on a
+                # list;
+                # a clause about anything else («народу было тьма») waits for a line of its own
+                read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
+                        if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or any(
+                            e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
+                            d.role == "subject" and unnamed_doer(d.argument)
+                            for d in t.dependencies))
+                        and "guess" not in t.evidence]  # (a guess is not known to be so)
+                if read:
+                    thoughts.extend(read)
+                    thought = None
+            if thought:
+                thoughts.append(thought)
+            elif not structure.corrections and not thoughts and whole is None:
+                # Preserve the conservative sentence adapter for multi-sentence inputs.
+                for sentence in proposition_sentences(structure.text):
+                    if sentence == structure.text:
+                        continue
+                    part = replace(event, payload={**event.payload, "content": sentence})
+                    if candidate := fact_thought(part.meaning):
+                        thoughts.append(candidate)
         dialogue = await self._database.fetchone(
             "SELECT * FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
         )
@@ -1460,6 +1471,11 @@ class PropositionMemory:
                 subject = next(
                     (d.argument for d in thought.dependencies if d.role == "subject"), None
                 )
+                if subject is None and thought_being_enabled():
+                    # (being) no one does «холодно»: it is told of whom or where
+                    subject = next((d.argument for role in ("indirect_object", "location",
+                                                            "predicate_complement")
+                                    for d in thought.dependencies if d.role == role), None)
                 if subject is None:
                     continue
                 subject_ref = argument_ref(subject)
@@ -2261,6 +2277,16 @@ class PropositionMemory:
             answering = told_to(text or event.meaning.text, result.claims)
             if answering is not None and len(answering) < len(result.claims):
                 # («Сумма счёта больше суммы договора?» is not answered by the one sum alone)
+                result = replace(result, claims=answering) if answering else Unknown(
+                    query, reports=result.reports)
+        from debilgi.config import thought_being_enabled
+
+        if thought_being_enabled() and isinstance(result, Known):
+            from debilgi.language.being import told_to as told_of_being
+
+            answering = told_of_being(text or event.meaning.text, result.claims)
+            if answering is not None and len(answering) < len(result.claims):
+                # («Где ваза?»: where it was told to be last)
                 result = replace(result, claims=answering) if answering else Unknown(
                     query, reports=result.reports)
         if not self_query(query):

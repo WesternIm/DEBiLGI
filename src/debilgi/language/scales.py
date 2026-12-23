@@ -211,12 +211,12 @@ def _quality(lemma: str) -> str:
 
 def _parts(tokens) -> list[tuple[list, bool]]:
     """The clauses of a line, each with whether its sentence asks: a sentence ends at its mark,
-    and a comma with «и», «а», «но» opens another clause in it."""
+    and a comma with «и», «а», «но» opens another clause in it, the last of which it asks."""
     parts, clauses, now = [], [], []
     for t in tokens:
         if t.surface in _ENDS:
             clauses += [now] if now else []
-            parts += [(clause, t.surface == "?") for clause in clauses]
+            parts += [(clause, t.surface == "?" and clause is clauses[-1]) for clause in clauses]
             clauses, now = [], []
         elif t.surface.casefold() in {"а", "но", "и"} and (not now or now[-1].surface == ","):
             clauses += [now[:-1]] if now[:-1] else []

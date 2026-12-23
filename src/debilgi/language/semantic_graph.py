@@ -654,16 +654,17 @@ def _morphology():
     return DEFAULT_MORPHOLOGY
 
 
-def _in_full(text):
+def _in_full(text, *, spelled: bool = True):
     """(``DEBILGI_THOUGHT_HEARD``) The line with the words people write short («тож», «оч»)
-    written in full, as the book of real talk has them."""
+    written in full, as the book of real talk has them; ``spelled`` false: only without the words
+    said beside it («привет», «ага»)."""
     from debilgi.language.heard_forms import heard
 
     book = heard()
     if book is None:
         return text
     line = text.text if isinstance(text, StructuredUtterance) else text
-    full = book.without_asides(book.put_right(line)) or line
+    full = book.without_asides(book.put_right(line) if spelled else line) or line
     return text if full == line else analyze_structured_utterance(full) if isinstance(
         text, StructuredUtterance) else full
 
@@ -699,7 +700,7 @@ def read_thoughts(
         # what people mostly write for another word («ток» for «только») may be the word itself:
         # where the line says nothing with the other one, it is read as it is written
         found = _read_line(full, perspective=perspective, heard=heard, before=before)
-        if found or not _of_its_own(text, full):
+        if found or not _of_its_own(text := _in_full(text, spelled=False), full):
             return found
     return _read_line(text, perspective=perspective, heard=heard, before=before)
 
@@ -727,6 +728,13 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
 
         if ordered := read_ordered(text, perspective):
             return ordered
+    from debilgi.config import thought_being_enabled
+
+    if thought_being_enabled() and thought_parts_enabled():
+        from debilgi.language.being import read_being
+
+        if being := read_being(text, perspective):
+            return being
     if thought_parts_enabled():
         from debilgi.language.line_core import named_again, unknown_names, with_names
 
@@ -832,6 +840,12 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
             kept, line, _said_to_speaker, perspective))
     if thoughts and thought_ears_enabled():
         thoughts = tuple(_heard_by_experience(t) for t in thoughts)
+    if not thoughts and thought_being_enabled() and thought_parts_enabled():
+        from debilgi.language.unread_parts import sentences_of
+
+        said = sentences_of(text.text if isinstance(text, StructuredUtterance) else text)
+        if len(said) > 1:  # «Привет! Оля дома?»
+            return tuple(t for s in said for t in read_being(s, perspective))
     return thoughts
 
 
@@ -2185,10 +2199,12 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
     if _COMPARED in held[role].head.features and role == "predicate_complement" or (
             role == "comparison"):
         return None  # that he is older than someone says nothing of «старый?», nor of others
+    # («на работе?» ← «дома», «под столом»: where it is keeps its own form)
+    own = bool(held[role].preposition) or held[role].head.part_of_speech != "noun"
     return replace(asked, clause_kind="statement", negated=False, dependencies=tuple(
-        replace(d, argument=replace(held[role], preposition=d.argument.preposition
-                                    or held[role].preposition))
-        if d.role == role else d for d in asked.dependencies))
+        replace(d, argument=held[role] if own else replace(held[role],
+                preposition=d.argument.preposition)) if d.role == role else d
+        for d in asked.dependencies))
 
 
 # Rules learned from what people said (``DEBILGI_THOUGHT_RULES``). No rule is written here:
@@ -2655,6 +2671,12 @@ def _moves_on_records(
     if single is not None:
         # facts in told order: what a later word said the other way of no longer stands
         facts = standing_facts(facts)
+        from debilgi.config import thought_being_enabled
+
+        if thought_being_enabled():
+            from debilgi.language.being import standing_places
+
+            facts = standing_places(facts)  # a thing is where it was told to be last
 
     def search(facts):
         answers: dict = {}
