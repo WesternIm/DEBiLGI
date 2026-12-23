@@ -485,3 +485,22 @@ async def test_past_polar_query_does_not_borrow_the_users_self_report(memory):
     assert isinstance(result, Unknown)
     assert ("subject", "discord:agent:99") in result.query.arguments
     assert not result.claims
+
+
+async def test_a_fact_of_the_world_two_told_belongs_to_both(memory, monkeypatch):
+    memory, database = memory
+    from debilgi.config import THOUGHT_FLAGS
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    line = "Рыбы дышат жабрами."
+    await observe(memory, database, message("a", line),
+                  message("b", line, seconds=10, actor_id=4))
+
+    async def held(actor):
+        question = message("q", "Чем дышит карп?", seconds=20, actor_id=actor)
+        return [t.predicate.lemma for r in await memory.learned_meanings(question)
+                for t in r.conclusions]
+
+    assert await held(3) == await held(4) == ["дышать"]
+    assert await held(5) == []  # who told nothing of it holds nothing

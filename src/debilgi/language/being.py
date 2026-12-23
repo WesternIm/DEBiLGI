@@ -21,7 +21,7 @@ from debilgi.language.productive_nlg import (
     ConceptLexeme,
     SemanticDependency,
 )
-from debilgi.language.scales import _Line, _parts
+from debilgi.language.scales import _Line, _parts, _written_large
 
 # where a preposition says a thing is, by the case after it (with another case: where it goes)
 _WHERE = {"в": "prepositional", "на": "prepositional", "под": "instrumental",
@@ -279,20 +279,14 @@ def _read(text: str, line, perspective: str, read, single: bool = False) -> tupl
     from debilgi.language.structured_utterance import analyze_structured_utterance
 
     structure = analyze_structured_utterance(text) if isinstance(line, str) else line
-    large, at = set(), 0
-    for t in structure.tokens:
-        found_at = text.casefold().find(t.surface.casefold(), at)
-        if found_at >= 0:
-            at = found_at + len(t.surface)
-            if text[found_at:found_at + 1].isupper():
-                large.add(t.index)
+    large = _written_large(structure)
     clauses = _parts(structure.tokens)
     if single and len(clauses) != 1:
         return ()
     found = []
     for tokens, asked in clauses:
         def clause(words, asked=asked):
-            return _Clause(words, perspective, asked, structure, frozenset(large))
+            return _Clause(words, perspective, asked, structure, large)
 
         each = _each(clause(tokens))
         thoughts = [read(clause(words)) for words in each]

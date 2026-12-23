@@ -2714,9 +2714,15 @@ class PropositionMemory:
                 result.append(record)
                 times[record.meaning_id] = row["observed_at"]
         predicates = await self._database.fetchall(
+            # (what others told before them of the world is one claim, theirs too: «Рыбы дышат
+            # жабрами» said by two)
             """SELECT DISTINCT predicate FROM meaning_claims WHERE guild_id = ?
-               AND channel_id = ? AND speaker_id = ? AND source_kind != 'corpus_form'""",
-            (event.guild_id, event.channel_id, event.actor_id),
+               AND channel_id = ? AND speaker_id = ? AND source_kind != 'corpus_form'
+               UNION SELECT DISTINCT c.predicate FROM meaning_evidence x
+               JOIN meaning_claims c ON c.claim_id = x.claim_id
+               WHERE ? AND x.guild_id = ? AND x.actor_id = ? AND c.scope = 'world'""",
+            (event.guild_id, event.channel_id, event.actor_id, int(thought_beliefs_enabled()),
+             event.guild_id, event.actor_id),
         )
         for row in predicates:
             query = ClaimQuery(
