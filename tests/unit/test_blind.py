@@ -159,6 +159,12 @@ def test_a_habit_is_read() -> None:
     state = game.start(dice)._replace(phase=PEAK)
     odds = reads.expects(game.seen(state, 1), state.hands[1])
     assert sum(odds[-4:]) > 2 * sum(odds[:4])
+    # a mix is for one who may read it; this one is met with what is best
+    seen, sure = game.seen(state, 0), 0
+    for _ in range(20):
+        shares = mind.choose(game, seen, 0, looks=20, reads={1: reads}).shares
+        sure += max(share for _, share in shares) == 1
+    assert sure > 12
 
 
 def test_one_who_goes_anyhow_is_no_trouble() -> None:

@@ -198,6 +198,11 @@ class BlindMind:
         kept = [s if s * len(shares) >= _RARELY else 0.0 for s in shares]
         whole = sum(kept)
         shares = [k / whole for k in kept]
+        # a mix is for one who may read it; one who goes by habit is met with what is best
+        if others and self.dice.random() < min(one.trust() for one in others.values()):
+            means = [got / looked for got, looked in zip(sight.got, sight.looked, strict=True)]
+            best = max(means)
+            shares = [float(mean == best) for mean in means]
         move = self.dice.choices(sight.ways, shares)[0]
         return Choice(move, tuple(zip(sight.ways, shares, strict=True)))
 
