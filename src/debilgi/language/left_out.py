@@ -305,6 +305,128 @@ def said_through(line: str, thoughts, read) -> tuple:
     return (told, new) if proposition_key(new) != proposition_key(told) else thoughts
 
 
+_JOINS = re.compile(r"(?i)\s*,\s*(?:(?:а|и|но|да|зато)\s+)?|\s+(?:и|но)\s+")
+SAME_DOER = "same_doer"
+
+
+def by_the_same(line: str, thoughts, read, has) -> tuple:
+    """«Петя отдал Оле ключ, а потом нашёл хлеб»: the thoughts of a line and, where a doing in it
+    names no one who does it, that doing by whoever did the one before. ``has`` reads a clause of
+    what someone has."""
+    from debilgi.language.structured_utterance import (
+        _SUBORDINATE_MARKERS,
+        analyze_structured_utterance,
+    )
+
+    thoughts = tuple(thoughts)
+    said = line.strip().rstrip(" .!…)")
+    pieces = _JOINS.split(said)
+    if not thoughts or len(pieces) < 2 or re.search(r"[?:;—–«»\"(]|[.!]\s", said) or any(
+            t.clause_kind != "statement" for t in thoughts):
+        return thoughts
+    who, found = None, list(thoughts)
+    for piece in pieces:
+        tokens = analyze_structured_utterance(piece).tokens
+        if any(t.lemma in _SUBORDINATE_MARKERS for t in tokens):
+            return thoughts  # whose doing it is may be told inside another
+        doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+        if len(doing) != 1 or "impr" in doing[0].grammemes:
+            if doing:
+                who = None
+            continue
+        form = dict(doing[0].grammatical_features)
+        own = [t for t in found if t.predicate.surface.casefold() == doing[0].surface.casefold()]
+        doers = [d.argument for t in own for d in t.dependencies if d.role == "subject"
+                 and d.argument.head.surface.casefold() in piece.casefold().split()]
+        if doers:
+            who = doers[0] if len(own) == 1 else None
+            continue
+        if not own and doing[0].lemma == "быть" and re.match(r"(?i)у\s", piece) and len(alone := has(piece)) == 1 and (
+                alone[0].clause_kind == "statement"):
+            found.append(alone[0])  # («…, а у бабушки было 20 пирожков»: a clause of its own)
+            who = None
+            continue
+        others = [t for t in tokens if _may_do(t, form)] or [
+            # «…, и выделяется много энергии»: so much of a thing does it as well
+            b for a, b in zip(tokens, tokens[1:], strict=False)
+            if (a.part_of_speech == "number" or a.lemma in {"много", "мало", "несколько"})
+            and b.part_of_speech in {"noun", "adjective"} and "tran" not in doing[0].grammemes]
+        if len(others) == 1 and "tran" in doing[0].grammemes and _done_to(others[0]) and (
+                others[0].index > doing[0].index) and dict(
+                    who.head.features if who else ()).get("animacy") != "inanimate":
+            others = []  # («…, а потом нашёл хлеб»: it is the bread that was found)
+        if who is None or doing[0].lemma == "быть" or not _does_as(who, form) or others:
+            who = None
+            continue
+        name = " ".join(w.surface for w in (*who.modifiers, who.head, *who.postmodifiers))
+        told = read(f"{name} {piece}.")
+        if len(told) != 1 or told[0].clause_kind != "statement" or not any(
+                d.role == "subject" and d.argument.head.lemma == who.head.lemma
+                for d in told[0].dependencies):
+            continue
+        found = [t for t in found if t not in own]  # (it had been taken for the speaker's)
+        found.append(replace(told[0], evidence=(*told[0].evidence, SAME_DOER)))
+    return tuple(found)
+
+
+def each_clause(line: str, read) -> tuple:
+    """The thoughts of a line of clauses set beside one another, when each is read by itself."""
+    from debilgi.language.structured_utterance import (
+        _SUBORDINATE_MARKERS,
+        analyze_structured_utterance,
+    )
+
+    said = line.strip().rstrip(" .!…)")
+    pieces = re.split(r"(?i)\s*,\s*(?:(?:а|и|но|зато)\s+)?", said)
+    if len(pieces) < 2 or re.search(r"[?:;—–«»\"(]|[.!]\s", said):
+        return ()
+    found = []
+    for piece in pieces:
+        tokens = analyze_structured_utterance(piece).tokens
+        if any(t.lemma in _SUBORDINATE_MARKERS for t in tokens) or not any(
+                t.part_of_speech == "verb" for t in tokens):
+            return ()
+        alone = read(f"{piece[:1].upper()}{piece[1:]}.")
+        if not alone or any(t.clause_kind != "statement" for t in alone):
+            return ()
+        found += alone
+    return tuple(found)
+
+
+def _does_as(who, form) -> bool:
+    """The doing stands in the form that this one would do it in."""
+    of = dict(who.head.features)
+    if who.preposition or who.head.part_of_speech not in {"noun", "pronoun"} or (
+            form.get("number") and of.get("number") and form["number"] != of["number"]):
+        return False
+    if form.get("tense") == "past":
+        return form.get("number") == "plural" or form.get("gender") == of.get("gender") or (
+            who.head.lemma in {"я", "ты"})
+    return form.get("person") in {None, _PERSONS.get(who.head.lemma, ("third",))[0]}
+
+
+def _done_to(token) -> bool:
+    """A thing, no one living, whose form says as well what the doing is done to."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    named = [r for r in DEFAULT_MORPHOLOGY.parse_word(token.surface.casefold())
+             if r.part_of_speech == "noun" and r.case in {"nominative", "accusative"}]
+    return any(r.case == "accusative" for r in named) and not any(
+        "anim" in r.grammemes for r in named)
+
+
+def _may_do(token, form) -> bool:
+    """A word that may itself be who does it («…, а потом пришла мама»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return any(r.case == "nominative" and r.part_of_speech in {"noun", "pronoun"} and r.is_known
+               and r.score >= 0.05 and r.number in {None, form.get("number")} and (
+                   form.get("tense") != "past" or form.get("number") == "plural"
+                   or r.gender in {None, form.get("gender")})
+               for r in DEFAULT_MORPHOLOGY.parse_word(token.surface.casefold())
+               if token.part_of_speech in {"noun", "pronoun"})
+
+
 def in_degree(line: str, read) -> tuple:
     """«Петя самый умный»: the word that says how far a quality goes is put beside the quality,
     once the line is read without it."""

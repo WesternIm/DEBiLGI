@@ -232,6 +232,8 @@ class Stories:
         for told in story:
             if told.thing != asked.thing:
                 continue
+            if not told.holders and told.each is None:
+                raise NotTold(f"{told.verb}: {told.thing}")  # whose they are was not said
             for where, holder in _places(told):
                 if holder != who:
                     continue
@@ -296,8 +298,8 @@ class Stories:
         letters = sorted({n for n in tree.names if not n.isdigit() and n not in known})
         said = {tree({**known, **dict(zip(letters, some, strict=True))}) for some in (
             itertools.permutations(_PROBES, len(letters)) if len(letters) <= 3 else ())}
-        if len(said) != 1:
-            raise NotTold(what)
+        if len(said) != 1 or letters and None in said:
+            raise NotTold(what)  # (of a letter that may be anything, nothing is known to fail)
         value = said.pop()
         if value is None:
             raise CannotBe(what)

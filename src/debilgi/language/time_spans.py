@@ -26,7 +26,7 @@ _PARTS_OF_SPAN = frozenset({"начало", "середина", "конец", "�
 # the closed class of words that say when all by themselves
 _ADVERBS = frozenset({
     "вчера", "сегодня", "завтра", "позавчера", "послезавтра", "сейчас", "теперь", "тогда",
-    "недавно", "давно", "скоро", "потом", "рано", "поздно", "всегда", "никогда", "иногда",
+    "недавно", "давно", "скоро", "сначала", "сперва", "потом", "рано", "поздно", "всегда", "никогда", "иногда",
     "часто", "редко", "днём", "днем"})
 _TIMES = "раз"
 # the cases in which a preposition makes a word of the calendar tell the time; the others

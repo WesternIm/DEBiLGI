@@ -28,11 +28,41 @@ def _many(argument: ConceptArgument, numbers: Mapping[str, int]) -> tuple[int | 
             return int(word.surface), True
         if word.lemma == "сколько":
             return _ASKED, True
-        if word.lemma in numbers:
-            return numbers[word.lemma], True
+        if (n := _number(word.surface, numbers)) is not None:
+            return n, True
     if argument.head.lemma == "сколько":
         return _ASKED, True
     return None, False
+
+
+def _number(word: str, numbers: Mapping[str, int]) -> int | None:
+    """The number a word of the rhyme is in any of its forms («две» is «два»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    word = word.casefold()
+    said = {numbers[r.lemma] for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.lemma in numbers}
+    return numbers.get(word, said.pop() if len(said) == 1 else None)
+
+
+def _may_be(argument: ConceptArgument) -> frozenset[str]:
+    """All the things a counted word may name: «шаров» is of a «шар», «кур» of a «курица»."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return frozenset(r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(
+        argument.head.surface.casefold()) if r.part_of_speech == "noun") | {argument.head.lemma}
+
+
+def _same_thing(thing: str, may_be: frozenset[str], known: dict[str, frozenset[str]]) -> str:
+    """The thing of the story that a word names, when it can be no other; else a new one."""
+    if thing in known:
+        known[thing] |= may_be
+        return thing
+    met = [k for k, names in known.items() if names & may_be]
+    if len(met) == 1:
+        known[met[0]] &= may_be
+        return met[0]
+    known[thing] = may_be
+    return thing
 
 
 def _per(when: str) -> str | None:
@@ -81,32 +111,60 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
     """What a story tells, in the order told: «он» is whoever was named last, «отдал Оле 2» is
     of what was counted last."""
     told: list[Told] = []
-    thing = who = None
-    names: dict[str, str] = {}  # a thing said the same way again is the same thing
+    thing, before_it = None, []
+    knows: dict[str, frozenset[str]] = {}
+    known: dict[str, frozenset[str]] = {}
     for thought in thoughts:
         if (one := told_of(thought, numbers)) is None:
             continue
-        said = next((d.argument.head.surface.casefold() for d in thought.dependencies
+        said = next((d.argument for d in thought.dependencies
                      if d.argument.head.lemma == one.thing), None)
-        if said and one.thing:
-            one = replace(one, thing=names.setdefault(said, one.thing))
+        if said is not None:
+            one = replace(one, thing=_same_thing(one.thing, _may_be(said), known))
         before = told[-1] if told else None
         if one.asks and before is not None and before.asks and replace(
                 one, holders=before.holders) == before:
             # «Сколько у Пети и Оли?»: the mind asks it of each, and it is asked of both
             told[-1] = replace(before, holders=(*before.holders, *one.holders))
             continue
-        named = [h for _, h in one.holders if h not in _INSTEAD]
+        people = {d.argument.head.lemma: d.argument for d in thought.dependencies
+                  if d.role in _WHO_PLACES}
+        named = {}
+        for _, h in one.holders:
+            if h not in _INSTEAD and h in people:
+                named[h] = _same_thing(h, _may_be(people[h]), knows)
         one = replace(one, thing=one.thing or thing, holders=tuple(
-            (place, who if h in _INSTEAD and who else h) for place, h in one.holders))
-        thing, who = one.thing or thing, named[0] if named else who
+            (place, _meant(h, before_it) if h in _INSTEAD else named.get(h, h))
+            for place, h in one.holders))
+        thing = one.thing or thing
+        # whoever does the doing is spoken of next, before the others in it
+        first = [named[h] for place, h in one.holders if h in named and place != "subject"]
+        first += [named[h] for place, h in one.holders if h in named and place == "subject"]
+        before_it = [p for p in before_it if p[0] not in first] + [
+            (h, _sex(people[k])) for h in first for k in named if named[k] == h]
         told.append(one)
     return told
 
 
-def went_past(line: str, thoughts: Iterable[ClauseThought]) -> bool:
+def _sex(person: ConceptArgument) -> str | None:
+    return dict(person.head.features).get("gender")
+
+
+def _meant(instead: str, people: list[tuple[str, str | None]]) -> str:
+    """Who «он» is: the last one spoken of whom it can be said of."""
+    of = _INSTEAD[instead]
+    return next((who for who, sex in reversed(people) if of is None or sex in {of, None}), instead)
+
+
+def went_past(line: str, thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> bool:
     """An amount of the line is in none of its thoughts: a part of the story was not heard, and
     what is reckoned without it would be wrong."""
+    thoughts = tuple(thoughts)
+    words = {w.surface.casefold() for t in thoughts for d in t.dependencies for w in (
+        d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)}
+    if any((_number(w, numbers) or 0) > 1 and w not in words
+           for w in re.findall(r"[^\W\d_]+", line.casefold())):
+        return True
     said = re.findall(r"\d+", line)
     for word in (w for t in thoughts for d in t.dependencies for w in (
             d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)):
@@ -116,4 +174,4 @@ def went_past(line: str, thoughts: Iterable[ClauseThought]) -> bool:
     return bool(said)
 
 
-_INSTEAD = frozenset({"он", "она", "оно", "они"})
+_INSTEAD = {"он": "masculine", "она": "feminine", "оно": "neuter", "они": None}

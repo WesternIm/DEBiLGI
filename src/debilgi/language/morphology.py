@@ -526,6 +526,13 @@ class RussianMorphology:
             if options and self._analyzer is not None and all(r.corrected_form for r in options):
                 own = [_reading(word, item) for item in self._analyzer.parse(word)]
                 result[i] = (*_keep_unknown_word_lemma(word, own), *options)
+            asked = self.expected_cases(tokens[i - 1]) if i else frozenset()
+            if asked and options and all(
+                    r.part_of_speech == "noun" and r.case == "nominative" and r.number != "plural"
+                    for r in result[i]) and word[-1:] not in set("аеёийоуыэюя"):
+                # «у Аружан»: a woman's name on a consonant keeps one form in every case
+                result[i] = tuple(replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
+                                  for r in result[i] for case in sorted(asked))
         return tuple(result)
 
     def _contextual_readings(

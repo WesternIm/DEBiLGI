@@ -131,7 +131,12 @@ def _readings(word):
 
 
 def _cases(word) -> set:
-    return {r.case for r in _readings(word) if r.part_of_speech in _NOMINAL and r.case}
+    cases = {r.case for r in _readings(word) if r.part_of_speech in _NOMINAL and r.case}
+    read_as = dict(getattr(word, "features", ())).get("case")
+    if cases == {"nominative"} and read_as and _named(word) and (
+            word.surface[-1:].casefold() not in "аеёийоуыэюя"):
+        return cases | {read_as}  # «у Аружан»: a woman's name on a consonant has one form
+    return cases
 
 
 def _short(word) -> bool:
@@ -333,7 +338,9 @@ def _by_words(thought, names):
             yield f"strange:{d.role}"
         if d.role == "indirect_object" and not argument.preposition and (
                 head.part_of_speech == "noun") and not _named(head) and not (
-                (first := _readings(head)[:1]) and first[0].case == "dative"):
+                # (no form of «в школе» is meant where no «в» stands)
+                (first := [r for r in _readings(head) if r.case != "prepositional"][:1])
+                and first[0].case == "dative"):
             yield "to_whom"  # «дружище», «фигасе»: whatever else it is, it is nobody's gain
         if argument.preposition and _readings(head)[:1] and "Anum" in _readings(
                 head)[0].grammemes:
@@ -705,7 +712,8 @@ def _by_build(thought, tokens, every, names=frozenset()):
             yield "whose_it_is"  # «сзади девушки»
         given = roles.get("indirect_object")
         if given is not None and given.head.part_of_speech == "noun" and at(
-                given.head) == k - 1 - len(thing.modifiers) and "genitive" in _cases(
+                given.head) == k - 1 - len(thing.modifiers) and not any(
+                    m.part_of_speech == "number" for m in thing.modifiers) and "genitive" in _cases(
                     given.head) and "genitive" in _cases(thing.head):
             yield "whose_it_is"  # «сути Ордена Зари»
         if thing.head.lemma in {"это", "этот"} and words[k + 1:k + 2] == ["потому"]:
