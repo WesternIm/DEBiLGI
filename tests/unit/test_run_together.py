@@ -119,6 +119,8 @@ def book(ears, monkeypatch, tmp_path):
     ("ЛизаЖивётВОмске", "Лиза Живёт В Омске"),
     ("УПети3яблока.", "У Пети 3 яблока."),
     ("онивместе", "они вместе"),  # («в месте» is as good, but seldom said)
+    ("УЛизы чай", "У Лизы чай"),
+    ("Гдеживёт лизаВместе", "Где живёт лиза Вместе"),  # who joined two words joins others too
     # what is a word, a name, a link or a mark is left as it is
     ("Привет, как дела?", "Привет, как дела?"),
     ("электростанция", "электростанция"),

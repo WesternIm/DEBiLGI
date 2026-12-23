@@ -26,14 +26,15 @@ _HELD = frozenset("-_/@#:'’0123456789")  # what holds a word to what stands by
 _JOINS = frozenset("-_/@#:+=*")
 _GLUED = 6.0  # how much likelier (in e's) words are to be written apart than together
 _SPACED = 12.0  # and by one who sets the other words of the line apart
+_AGAIN = 2.0  # one who did so once does so again
 _SLIP = 8.0  # how much likelier a word is to be written right than with a slip
 _NEAR = 12.0  # a cut so much less likely than the best is not thought of
-_CLEAR = 2.0  # what is no likelier than that than another is not clear
+_CLEAR = 1.5  # what is no likelier than that than another is not clear
 _NO_NAME = 3.0  # and than for what is no name to be written with a capital
 _MADE = 10.0  # and than for a new one to be made on it
 _CAPITAL = 6.0  # a capital is where a word begins, not inside it
 _TOLD = 4.0  # how much likelier a line is said that says something
-_LEFT = 2.0  # what a word costs that the thought has no place for
+_LEFT = 1.0  # what a word costs that the thought has no place for
 CONSIDERED = 10  # cuts the mind is given
 _CHOOSING: ContextVar[bool] = ContextVar("choosing", default=False)
 LEAST = 5  # a shorter word is not taken for several
@@ -74,6 +75,11 @@ def _brings(book: HeardForms, word: str) -> dict[str, float]:
     return {k: math.log(often / (words * chain.share[chain.index[k]] + 1)) for k in kinds}
 
 
+def _long(word: str) -> bool:
+    """Long enough to be several words, or with a word begun inside («УОли»)."""
+    return len(word) >= LEAST or bool(_BEGINS.search(word, 1))
+
+
 def cuts(book: HeardForms, line: str, most: int = 6) -> list[tuple[float, str]]:
     """The likeliest readings of the line by where its words end, the best first, each with how
     likely it is (in logs). Only what is no word already is cut."""
@@ -87,8 +93,7 @@ def cuts(book: HeardForms, line: str, most: int = 6) -> list[tuple[float, str]]:
         around = line[:word.start()][-1:], line[word.end():][:2]
         glued = around[0] in _HELD or around[1][:1] in _HELD or (  # («some.site», «2кг»)
             around[0] == "." or around[1][:1] == "." and around[1][1:].isalnum())
-        pieces.append((word[0], len(word[0]) >= LEAST and not glued
-                       and not is_word(book, word[0])))
+        pieces.append((word[0], _long(word[0]) and not glued and not is_word(book, word[0])))
         end = word.end()
     pieces += [(mark, False) for mark in re.findall(r"[\w'-]+|[^\w\s]", line[end:])]
     if not any(several for _, several in pieces):
@@ -118,7 +123,7 @@ def _likeliest(book: HeardForms, follows, pieces) -> list[tuple[float, tuple[str
 def _numbers_apart(book: HeardForms, line: str) -> str:
     """«3яблока»: a number and the word it stands by («MP3», «2кг», «some5@site» are one)."""
     def known(word: str) -> bool:
-        return is_word(book, word) and len(word) >= NEW_FROM or len(word) >= LEAST and all(
+        return is_word(book, word) and len(word) >= NEW_FROM or _long(word) and all(
             is_word(book, part) for part in cuts(book, word)[0][1].split())
 
     if not any(c.isdigit() for c in line):
@@ -183,7 +188,8 @@ def _apart(_stamp: str, line: str) -> str:
         return line
     runs = _RUN.findall(line)
     costs = _SPACED if spaced else _GLUED
-    ways = sorted(((score - costs * _opened(runs, said), said)
+    ways = sorted(((score - (costs + _AGAIN * (opened - 1) if (
+        opened := _opened(runs, said)) else 0.0), said)
                    for score, said in found), reverse=True)
     told = []
     for score, said in ways:
