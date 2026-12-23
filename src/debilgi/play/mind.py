@@ -18,6 +18,7 @@ tells it; what is good is what ends well.
 
 from __future__ import annotations
 
+import ast
 import gzip
 import json
 import math
@@ -29,10 +30,17 @@ from pathlib import Path
 
 from debilgi.play.reasons import Board, Reasons
 from debilgi.play.rules import Rules
+from debilgi.play.standing import Standing, Things
 
 THOUGHTS = 20000    # how many times at most the game is played on in the head for one move
 _PAUSE = 500        # after so many it is asked whether more thinking could change the choice
 _CLEARLY = 4.0      # one move is clearly better when it is by so many errors of the count
+_LESS = 0.3         # and how much where a look is worth more than a game at random
+_FORCED = 0.5       # how much a way draws that leaves the other but one answer
+_MUCH = 0.03        # a move that betters how one stands by more than this leaves things in the air
+_IN_THE_AIR = 6     # so many such moves at most are followed
+_CAREFUL = 3        # how many times it thinks over what it learned while it plays with care
+_BEST = 0.5         # how much what comes if both go their best weighs beside what came on the whole
 _CURIOUS = 1.0      # how much a branch hardly looked at draws
 _GLANCE = 3.0       # how a way looks at a glance is worth so many looks
 _KNOWS = 300        # a hunch put right less often than that is not gone by yet
@@ -44,12 +52,14 @@ _KEPT = 3           # how what is kept is written down
 
 
 def named(game: Rules) -> str:
-    """The rules a game is played by, told from others: what it is and all that it is set to."""
+    """The rules a game is played by, told from others: what it is and all that it is set to.
+    Where it begins (``opens``) is no rule: what was learned holds wherever it began."""
     kind = type(game)
     told = {name: value for one in reversed(kind.__mro__) for name, value in vars(one).items()
             if not name.startswith("__") and not callable(value)
             and not isinstance(value, (property, classmethod, staticmethod))}
     told.update(getattr(game, "__dict__", {}))
+    told.pop("opens", None)
     return f"{kind.__module__}.{kind.__qualname__} {sorted(told.items(), key=itemgetter(0))!r}"
 
 
@@ -63,6 +73,7 @@ class _Place:
     got: list[float] = field(default_factory=list)
     after: dict[Hashable, Hashable] = field(default_factory=dict)
     certain: tuple[float, ...] | None = None
+    stands: float | None = None   # how the first player stands there if both go their best from it
     parts: dict[Hashable, list] = field(default_factory=dict)    # what of reasons each way touches
     hunch: dict[Hashable, float] = field(default_factory=dict)   # how each way looks at a glance
 
@@ -85,6 +96,9 @@ class Mind:
         # by the rules of a game, why moves win or lose in it
         self.reasons: dict[str, Reasons] = {}
         self._why: Reasons | None = None
+        # by the rules of a game, how well one stands in it, seen by what is on the board
+        self.standings: dict[str, Standing] = {}
+        self._stands: Standing | None = None
         # by the rules of a game, a position (as text) -> how often it was met and what each player
         # got from there
         self.memory: dict[str, dict[str, list[float]]] = {}
@@ -97,6 +111,8 @@ class Mind:
         tree: dict[Hashable, _Place] = {}
         self._name = named(game)
         self._why = self._reasons_of(game)
+        stands = self.standings.get(self._name)
+        self._stands = stands if stands is not None and stands.adds else None
         root = self._place(game, state, tree)
         if not root.ways:
             raise ValueError("the game has ended")
@@ -176,7 +192,39 @@ class Mind:
             tree[state] = place
             if place.certain is None and self._why is not None:
                 self._see(game, state, place, tree)
+            if place.certain is None and self._stands is not None:
+                place.hunch = self._glances(game, state, place)
         return place
+
+    def _glances(self, game: Things, state: Hashable, place: _Place) -> dict[Hashable, float]:
+        """By how much each way would better how one stands."""
+        stands, back = self._stands, place.turn == 1
+        now = stands.of(game, state)
+        out = {}
+        for move in place.ways:
+            then = stands.of(game, game.after(state, move))
+            out[move] = now - then if back else then - now
+        return out
+
+    def _weighed(self, game: Things, state: Hashable, place: _Place) -> tuple[float, float]:
+        """How one stands once what is in the air has come down: each in turn does what betters
+        their standing most, for as long as it does by much, and whoever would be worse off for it
+        stops there."""
+        stands, line, hunch = self._stands, [], place.hunch
+        for _ in range(_IN_THE_AIR):
+            line.append((game.turn(state), stands.of(game, state)))
+            move = max(hunch, key=hunch.get) if hunch else None
+            if move is None or hunch[move] < _MUCH:
+                break
+            state = game.after(state, move)
+            if (end := game.end(state)) is not None:
+                line.append((game.turn(state), end[0]))
+                break
+            hunch = self._glances(game, state, _Place(game.turn(state), game.moves(state)))
+        worth = line[-1][1]
+        for turn, look in reversed(line[:-1]):
+            worth = min(look, worth) if turn else max(look, worth)
+        return worth, 1 - worth
 
     def _see(self, game: Board, state: Hashable, place: _Place, tree) -> None:
         """What is seen at a glance: a move that wins at once, and what must not be left to the
@@ -245,7 +293,10 @@ class Mind:
             if fresh:
                 break
         if got is None:
-            got = place.certain or self._played_on(game, state)
+            got = place.certain or (self._played_on(game, state) if self._stands is None
+                                    else self._weighed(game, state, place))
+            if self._stands is not None:
+                place.stands = got[0]
         for at in reversed(path):
             place = tree[at]
             place.seen += 1
@@ -253,16 +304,23 @@ class Mind:
                 place.got[player] += share
             if place.certain is None:
                 self._settle(tree, place)
+                if self._stands is not None and place.after:
+                    known = [one.certain[0] if one.certain else one.stands
+                             for at in place.after.values() if (one := tree.get(at)) is not None]
+                    known = [one for one in known if one is not None]
+                    if known:
+                        place.stands = min(known) if place.turn else max(known)
 
     def _draws(self, tree, place: _Place) -> Hashable:
         me, spread = place.turn, math.log(place.seen + 1)
+        curious = _CURIOUS if self._stands is None else _LESS
         best, move = -1.0, None
         usual = place.got[me] / place.seen if place.hunch and place.seen else 0.5
         for way in place.ways:
             if place.hunch:
                 looks = usual + place.hunch[way]
                 if way not in place.after:
-                    pull = looks + _CURIOUS * math.sqrt(spread / _GLANCE)
+                    pull = looks + curious * math.sqrt(spread / _GLANCE)
                     if pull > best:
                         best, move = pull, way
                     continue
@@ -275,7 +333,13 @@ class Mind:
                 got, seen = there.got[me], there.seen
                 if place.hunch:
                     got, seen = got + _GLANCE * looks, seen + _GLANCE
-                pull = got / seen + _CURIOUS * math.sqrt(spread / seen)
+                worth = got / seen
+                if there.stands is not None:
+                    worth += _BEST * ((1 - there.stands if me else there.stands) - worth)
+                pull = worth + curious * math.sqrt(spread / seen)
+                if self._stands is not None:
+                    # where the other has few answers all of them are soon looked through
+                    pull += _FORCED / (len(there.ways) * math.sqrt(there.seen))
             if pull > best:
                 best, move = pull, way
         return move
@@ -329,6 +393,18 @@ class Mind:
             if open_ > _UNSURE:
                 break
 
+    def feel_out(self, game: Things, times: int, with_care: int | None = None) -> None:
+        """Play with itself quickly, to learn how well one stands by what is on the board. The
+        first games are played anyhow, and the others with care for the answer, by what was learned
+        from all before: only between players who take what is left to be taken is it seen what a
+        thing is worth."""
+        stands = self.standings.setdefault(named(game), Standing(self.dice.random()))
+        if not stands.adds:
+            stands.practise(game, times)
+        careful = times * 3 // 10 if with_care is None else with_care
+        for part in range(_CAREFUL):
+            stands.practise(game, (careful + part) // _CAREFUL, care=True)
+
     def practise(self, game: Rules, times: int, thoughts: int = 300) -> None:
         """Play with itself and think over what happened."""
         for _ in range(times):
@@ -370,7 +446,9 @@ class Mind:
     def save(self, path: Path) -> None:
         with gzip.open(path, "wt", encoding="utf-8") as file:
             json.dump({"version": _KEPT, "memory": self.memory, "sure": self.sure,
-                       "reasons": {name: why.told() for name, why in self.reasons.items()}}, file,
+                       "reasons": {name: why.told() for name, why in self.reasons.items()},
+                       "standings": {name: [[repr(what), adds] for what, adds in one.adds.items()]
+                                     for name, one in self.standings.items()}}, file,
                       ensure_ascii=False)
 
     @classmethod
@@ -383,5 +461,8 @@ class Mind:
         mind.memory = kept["memory"]
         mind.sure = {name: {at: tuple(end) for at, end in ends.items()}
                      for name, ends in kept["sure"].items()}
+        for name, adds in kept.get("standings", {}).items():
+            mind.standings[name] = one = Standing()
+            one.adds = {ast.literal_eval(what): value for what, value in adds}
         mind.reasons = {name: Reasons.of(told) for name, told in kept["reasons"].items()}
         return mind
