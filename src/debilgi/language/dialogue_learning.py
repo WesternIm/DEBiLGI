@@ -3508,6 +3508,11 @@ class DialogueStructureLearning:
         structure = context.structure
         thoughts = read_thoughts(structure, perspective="user")
         nouns = unplaced_words(thoughts, frozenset())
+        from debilgi.config import thought_apply_enabled
+        from debilgi.language.applied import is_a
+
+        if thought_apply_enabled() and any(is_a(t) is not None for t in thoughts):
+            return ()  # «Цинк это металл.» says what it is: there is nothing to ask
         unplaced = [word for word in nouns if await self._spoken_of(event, word.lemma) == 0]
         if len(unplaced) != 1 or len(nouns) < 2:
             # the rest of the turn must stand on what people here speak of: with nothing placed
