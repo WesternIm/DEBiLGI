@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from debilgi.config import THOUGHT_FLAGS
 from debilgi.language.concept_web import _PART
 from debilgi.language.marks import Clause, scene
 from debilgi.language.productive_nlg import ConceptLexeme, _strange_name, realize_thought
@@ -17,7 +18,8 @@ def _said(doing: str, *said: tuple[str, str]) -> str:
 
 @pytest.fixture(autouse=True)
 def _on(monkeypatch):
-    monkeypatch.setenv("DEBILGI_THOUGHT", "all")
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
 
 
 @pytest.mark.parametrize("words, text", [
