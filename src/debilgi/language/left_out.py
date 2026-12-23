@@ -2,8 +2,8 @@
 
 A comma between two clauses is often not written («Света сказала что Игорь уволился»), and the
 second of two like clauses says only what is new in it («Дима не купил телефон, а Рома купил»,
-«…, а Рома нет», «Белый хлеб свежий, а чёрный чёрствый»). All are put
-back from the line itself before a thought of it is kept.
+«…, а Рома нет», «Петя любит чай, а Оля кофе», «Белый хлеб свежий, а чёрный чёрствый»). All are
+put back from the line itself before a thought of it is kept.
 """
 
 from __future__ import annotations
@@ -141,6 +141,118 @@ def with_things(text: str) -> str:
     for at, past, said in sorted(put, reverse=True):
         text = text[:at] + said + text[past:]
     return text
+
+
+_CASES = ("nominative", "genitive", "dative", "accusative", "instrumental", "prepositional")
+_PERSONS = {"я": ("first", "singular"), "ты": ("second", "singular"), "мы": ("first", "plural"),
+            "вы": ("second", "plural")}
+
+
+def _pieces_of(clause: str) -> list | None:
+    """(words, kind, preposition, cases, the reading it goes by) of each piece of a clause, or
+    ``None`` when a word of it has no plain place there."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    pieces, now, prep = [], [], None
+    for word in clause.split():
+        low = word.casefold()
+        reads = [r for r in DEFAULT_MORPHOLOGY.parse_word(low)][:6]
+        first = reads[0] if reads else None
+        nouns = [r for r in reads if r.part_of_speech in {"noun", "pronoun"} and r.case in _CASES]
+        if low.isdigit() or first is not None and "NUMR" in first.grammemes:
+            if len(now) != bool(prep):
+                return None
+            pieces.append(([*now, word], "number", prep, frozenset(), None))  # «за 3000»
+            now, prep = [], None
+        elif first is None or not re.fullmatch(r"[^\W\d_]+(?:-[^\W\d_]+)*", word) or low in {
+                "не", "ни", "это", "нет", "да", "так", "вот"}:
+            return None
+        elif first.part_of_speech == "preposition":
+            if now or prep:
+                return None
+            now, prep = [word], low
+        elif "VERB" in first.grammemes and not now:
+            pieces.append(([word], "verb", None, frozenset(), first))
+        elif nouns and nouns[0].score >= 0.05 and first.part_of_speech in {"noun", "pronoun"}:
+            cases = frozenset(r.case for r in nouns if not prep or r.case != "nominative")
+            behind = pieces[-1] if pieces and not now else None
+            if behind and behind[1] == "number" and "genitive" in cases:
+                behind[0].append(word)  # «25 лет»
+            elif behind and behind[1] == "thing" and cases == {"genitive"}:
+                behind[0].append(word)  # «брат Оли»
+            else:
+                pieces.append(([*now, word], "thing", prep, cases, nouns[0]))
+            now, prep = [], None
+        elif first.part_of_speech == "adjective" and "ADJF" in first.grammemes:
+            now.append(word)
+        elif first.part_of_speech == "adverb" and not now and "Prdx" not in first.grammemes:
+            pieces.append(([word], "how", None, frozenset(), None))
+        else:
+            return None
+    return None if now else pieces
+
+
+def with_doing(text: str) -> str:
+    """«Петя любит чай, а Оля кофе», «Мне 25 лет, а брату 19»: what the second says anew stands in
+    the place of what the first said there, and the rest of the first is said of it too."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    said = r"[^,.;:!?()«»\"—–]+"
+    whole = re.fullmatch(rf"\s*({said}(?:,\s*а\s+{said})+)[.!]?\s*", text)
+    if whole is None:
+        return text
+    told, *others = re.split(r",\s*а\s+", whole[1])
+    first = _pieces_of(told)
+    if first is None:
+        return text
+    doing = [i for i, p in enumerate(first) if p[1] == "verb"]
+    if len(doing) > 1 or not doing and not any(p[1] == "number" for p in first):
+        return text
+    said = [told]
+    for other in others:
+        anew = _pieces_of(other)
+        if anew is None or len(anew) < 2 or any(p[1] in {"verb", "how"} for p in anew):
+            return text
+
+        def places(k: int, start: int, anew=anew) -> list[tuple[int, ...]]:
+            if k == len(anew):
+                return [()]
+            return [(i, *rest) for i in range(start, len(first)) if anew[k][1] == first[i][1]
+                    and (anew[k][2] == first[i][2] or {
+                        anew[k][2], first[i][2]} == {"в", "на"}) and (
+                        # (only the one who does stands in the nominative alone)
+                        anew[k][1] == "number" or (anew[k][3] & first[i][3]) - (
+                            {"nominative"} if any("nominative" in p[3] for p in first[:i])
+                            else set()))
+                    for rest in places(k + 1, i + 1)]
+
+        found = places(0, 0)
+        if len(found) != 1:
+            return text  # it is not said the same way, or can stand in two places
+        put = [list(p[0]) if p[1] != "how" else [p[0][0].casefold()] for p in first]
+        for piece, i in zip(anew, found[0], strict=True):
+            alone = 1 + bool(piece[2])
+            put[i] = piece[0] if piece[1] != "number" or len(piece[0]) > alone else [
+                *piece[0], *put[i][alone:]]
+        who = next((k for k, i in enumerate(found[0]) if anew[k][1] == "thing" and not (
+            anew[k][2]) and "nominative" in anew[k][3] & first[i][3]), None)
+        if doing:
+            if who is None:
+                return text
+            verb, one = first[doing[0]][4], next(r for r in DEFAULT_MORPHOLOGY.parse_word(
+                anew[who][0][-1].casefold()) if r.case == "nominative" and r.part_of_speech in {
+                    "noun", "pronoun"})
+            person, number = _PERSONS.get(one.lemma, ("third", one.number or "singular"))
+            form = {"number": number, "gender": one.gender} if verb.tense == "past" else {
+                "number": number, "person": person}
+            if form.get("number") == "plural" or not form.get("gender"):
+                form.pop("gender", None)
+            does = DEFAULT_MORPHOLOGY.inflect(verb.lemma, tense=verb.tense, **form)
+            if not does or verb.tense == "past" and number == "singular" and "gender" not in form:
+                return text
+            put[doing[0]] = [does]
+        said.append(" ".join(" ".join(p) for p in put))
+    return ", а ".join(said) + "."
 
 
 def said_through(line: str, thoughts, read) -> tuple:

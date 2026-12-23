@@ -21,6 +21,11 @@ _DAYS = frozenset({"понедельник", "вторник", "среда", "ч
 _PARTS_OF_DAY = frozenset({"утро", "вечер", "ночь", "полдень", "полночь"})
 _SEASONS = frozenset({"зима", "весна", "осень"})
 _CALENDAR = _UNITS | _MONTHS | _DAYS | _PARTS_OF_DAY | _SEASONS
+# the closed class of words that say when all by themselves
+_ADVERBS = frozenset({
+    "вчера", "сегодня", "завтра", "позавчера", "послезавтра", "сейчас", "теперь", "тогда",
+    "недавно", "давно", "скоро", "потом", "рано", "поздно", "всегда", "никогда", "иногда",
+    "часто", "редко", "днём", "днем"})
 _TIMES = "раз"
 # the cases in which a preposition makes a word of the calendar tell the time; the others
 # («о пятнице», «без недели») make it what is talked of
@@ -30,6 +35,17 @@ _WITH = {"в": {"accusative", "prepositional"}, "на": {"accusative", "preposit
          "по": {"dative", "accusative", "prepositional"}, "под": {"accusative"},
          "около": {"genitive"}, "спустя": {"accusative"}, "накануне": {"genitive"},
          "течение": {"genitive"}}
+
+
+def tells_time(word: str) -> bool:
+    """«вчера», «зимой»: a word that answers «когда?» and not «как?»."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return word in _ADVERBS or any(
+        r.lemma in _CALENDAR and r.case == "instrumental"
+        for r in DEFAULT_MORPHOLOGY.parse_word(word))
+
+
 _SPELLED = {"во": "в", "ко": "к", "со": "с"}
 _NEARLY = frozenset({"уже", "почти", "примерно", "ещё", "еще", "целых", "около", "где-то"})
 _COUNTED_BACK = frozenset({"тому", "назад", "спустя", "подряд"})

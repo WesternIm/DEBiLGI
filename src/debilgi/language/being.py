@@ -12,6 +12,7 @@ or it is left to the other readers. A line that lacks what it is about, or what 
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field, replace
 
 from debilgi.language.joined import TOLD_AS, TOLD_TOGETHER
@@ -21,7 +22,8 @@ from debilgi.language.productive_nlg import (
     ConceptLexeme,
     SemanticDependency,
 )
-from debilgi.language.scales import _Line, _parts, _written_large
+from debilgi.language.scales import _AS_HEARD, _Line, _parts, _written_large
+from debilgi.language.time_spans import _UNITS
 
 # where a preposition says a thing is, by the case after it (with another case: where it goes)
 _WHERE = {"в": "prepositional", "на": "prepositional", "под": "instrumental",
@@ -56,9 +58,16 @@ class _Clause(_Line):
         return super().thing_at(i, case)
 
     def thing(self, i: int, case: str):
+        from debilgi.language.whole_line import place_in
+
         found = super().thing(i, case)
         if found is not None and not _together(found[0], self.readings[i:]):
             return None
+        if found is not None and (owners := found[0].postmodifiers) and (
+                len(owners) > 1 or dict(found[0].head.features).get("animacy") == "animate") and (
+                place_in(self.readings[found[1] - 1])):
+            # («Сын Саши дома»: where he is, no house of anyone's)
+            found = replace(found[0], postmodifiers=owners[:-1]), found[1] - 1
         if found is None or self.whose or not found[0].postmodifiers:
             return found
         return replace(found[0], postmodifiers=()), found[1] - len(found[0].postmodifiers)
@@ -109,6 +118,24 @@ def _word(lemma: str, part: str = "adverb") -> ConceptArgument:
     return ConceptArgument(ConceptLexeme(lemma, lemma, part))
 
 
+def _how_many(line: _Line, i: int, asks: bool):
+    """«три кота», «5 окон», asked «сколько … котов» → (thing with its number, next)."""
+    word = line.word(i)
+    if not asks and not word.isdigit() and line.reading(i, lambda r: "NUMR" in r.grammemes
+                                                        and r.case == "nominative") is None:
+        return None
+    at = i if asks else i + 1
+    counted = line.reading(at, lambda r: r.part_of_speech == "noun" and r.is_known and (
+        r.case == "genitive" or word.isdigit() and r.case == "nominative"))
+    if counted is None or line.readings[at][0].part_of_speech != "noun":
+        return None
+    return ConceptArgument(
+        ConceptLexeme(counted.lemma, line.word(at), "noun", (
+            *_AS_HEARD, *(() if asks else (("count", word),)))),
+        (ConceptLexeme("сколько" if asks else word, "сколько" if asks else word, "number"),),
+        grammatical_case="nominative"), at + 1
+
+
 def _place(line: _Line, i: int):
     """A piece that says where → (argument, next)."""
     from debilgi.language.time_spans import _CALENDAR
@@ -141,7 +168,14 @@ def _being(line: _Clause) -> ClauseThought | None:
 
 
 def _pieces(line: _Clause) -> ClauseThought | None:
+    from debilgi.language.time_spans import _PARTS_OF_DAY, _SEASONS
+
     told, i, size = _Told(), 0, len(line.tokens)
+    words = [line.word(k) for k in range(size)]
+    # («Дождя не было», «машины у Оли нет»: the thing can stand before what says it is not)
+    absent = "нет" in words or any(a == "не" and line.reading(
+        k + 1, lambda r: r.lemma == "быть" and "VERB" in r.grammemes) is not None
+        for k, a in enumerate(words[:-1]))
     focus = {"где": ("where", "location"), "когда": ("when", "manner"),
              "кому": ("whom", "indirect_object")}
     while i < size:
@@ -165,7 +199,8 @@ def _pieces(line: _Clause) -> ClauseThought | None:
                 "кто", "кому", "pronoun", (("case", "dative"),)), grammatical_case="dative"))
             i += 1
             continue
-        if word in _DAY:
+        if word in _DAY or line.reading(i, lambda r: r.case == "instrumental" and (
+                r.lemma in _PARTS_OF_DAY | _SEASONS | {"день", "лето"})) is not None:
             if not told.put("when", _word(word)):
                 return None
             i += 1
@@ -194,12 +229,19 @@ def _pieces(line: _Clause) -> ClauseThought | None:
                 return None  # «крыша дома» names the roof
             i = found[1]
             continue
-        found, place = None, "thing"
-        if line.asked and i == 0 and word in {"кто", "что"}:
+        if line.asked and i == 0 and word == "сколько":
+            told.focus, i = "subject", 1  # («Сколько у меня сестёр?»)
+            continue
+        many = told.focus == "subject" and line.word(0) == "сколько"
+        found, place = _how_many(line, i, many), "thing"
+        if found is not None:
+            if absent and not many:
+                return None  # «Нет у меня два кота»: the «нет» is of something before
+        elif line.asked and i == 0 and word in {"кто", "что"}:
             found = ConceptArgument(ConceptLexeme(word, word, "pronoun", (
                 ("case", "nominative"),)), grammatical_case="nominative"), 1
             told.focus = "subject"
-        elif told.none or told.negated and told.be is not None:
+        elif absent:
             found = line.thing(i, "genitive")
         if found is None and (found := line.thing(i, "nominative")) is None:
             found, place = line.thing(i, "dative"), "whom"
@@ -212,10 +254,19 @@ def _pieces(line: _Clause) -> ClauseThought | None:
 def _whole(line: _Line, told: _Told) -> ClauseThought | None:
     """The clause as a thought, when it tells something of something."""
     thing, state, now = told.thing, told.state, False
-    if (thing is None) == (state is None) or thing is not None and told.whom is not None:
+    if (thing is None) == (state is None) or thing is not None and told.whom is not None and (
+            not numbered(thing)):
         return None
+    if thing is not None and numbered(thing) and (thing.head.lemma in _UNITS) != (
+            told.whom is not None):
+        return None  # («у него 5 лет»: a time, no thing of his; «Оле 5 лет» is her age)
     about = [a for a in (told.where, told.when, told.at, told.whom) if a is not None]
-    if not about and not (state is not None and told.be is not None):
+    bare = not about and thing is not None and told.focus is None and (
+        told.be is not None and thing.head.part_of_speech == "noun"
+        and dict(thing.head.features).get("animacy") == "inanimate"
+        and dict(thing.head.features).get("case") == (  # «Дождя не было», «Был дождь?»
+            "genitive" if told.negated else "nominative"))
+    if not about and not bare and not (state is not None and told.be is not None):
         return None
     if thing is not None:
         head = thing.head
@@ -232,7 +283,8 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
             from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
             head = replace(head, surface=DEFAULT_MORPHOLOGY.inflect(
-                head.lemma, case="nominative", number=dict(head.features).get("number"))
+                head.lemma, case="nominative",
+                number=dict(head.features).get("number") or "singular")
                 or head.surface)
         thing = replace(thing, grammatical_case="nominative", head=replace(
             head, features=tuple(("case", "nominative") if k == "case" else (k, v)
@@ -260,19 +312,24 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
 def read_being(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
     """The clauses of a line (its words, or as the parser read it) when each of them only says
     what is, or ``()``."""
+    from debilgi.language.line_core import things_not_names
     from debilgi.language.time_spans import with_time, without_time
 
     text = line if isinstance(line, str) else line.text
     if len(text) > 160:
         return ()
-    if plain := _read(text, line, perspective, _being):
-        return plain
-    apart = without_time(text)
-    if apart is None or not apart[0]:
-        return ()
-    rest, when = apart
-    return tuple(with_time(t, when) for t in _read(
-        rest, rest, perspective, lambda clause: _being(clause) or _only(clause), single=True))
+    if why := re.fullmatch(r"(?i)\s*почему\s+([^?.!]+\?)\s*", text):
+        asked = read_being(why[1], perspective)  # «Почему мне холодно?»: the cause of what is
+        cause = SemanticDependency("cause", _word("почему"))
+        return tuple(replace(t, focus_role="cause", dependencies=(*t.dependencies, cause))
+                     for t in asked) if len(asked) == 1 and asked[0].focus_role is None else ()
+    found = _read(text, line, perspective, _being)
+    apart = None if found else without_time(text)
+    if apart is not None and apart[0]:
+        rest, when = apart
+        found = tuple(with_time(t, when) for t in _read(
+            rest, rest, perspective, lambda clause: _being(clause) or _only(clause), single=True))
+    return tuple(things_not_names(t, text) for t in found)  # («нет света»: no one called so)
 
 
 def _read(text: str, line, perspective: str, read, single: bool = False) -> tuple:
@@ -296,7 +353,13 @@ def _read(text: str, line, perspective: str, read, single: bool = False) -> tupl
             mark = TOLD_TOGETHER + hashlib.sha1(text.casefold().encode()).hexdigest()[:10]
             thoughts = [replace(t, evidence=(*t.evidence, mark, f"{TOLD_AS}{i}"))
                         for i, t in enumerate(thoughts)]
-        found.extend(thoughts)
+        # («Утром было холодно, а днём тепло»: the second says «было» no more, and means it)
+        was = found[-1].predicate if found else None
+        past = was is not None and dict(was.features).get("tense") == "past"
+        found.extend(replace(t, predicate=replace(
+            t.predicate, features=was.features, surface=was.surface)) if (
+                past and t.semantic_time.tense == "past" and t.predicate.surface == "быть"
+                and t.predicate.features == (("tense", "present"),)) else t for t in thoughts)
     return tuple(found)
 
 
@@ -321,6 +384,7 @@ def _each(line: _Clause) -> list:
 
 def _only(line: _Line) -> ClauseThought | None:
     """«Собрание» of «Собрание в четверг»: a thing, or a state, that the time is told of."""
+    line.whose = True  # («Мой день рождения в мае»: whose it is belongs to the thing)
     i = 1 if line.word(0) == "не" else 0
     state = len(line.tokens) == i + 1 and line.reading(i, lambda r: "Prdx" in r.grammemes)
     found = None if state else line.thing(i, "nominative")
@@ -357,7 +421,8 @@ def of_being(thought: ClauseThought) -> bool:
     """The thought tells what is (where, when, at whom, how), and no doing."""
     roles = {d.role for d in thought.dependencies}
     return thought.predicate.lemma == "быть" and bool(roles & {"location", "topic", "manner"} or (
-        "subject" not in roles and _STATE in roles))
+        "subject" not in roles and _STATE in roles) or "indirect_object" in roles and any(
+            d.role == "subject" and numbered(d.argument) for d in thought.dependencies))
 
 
 def no_ones(thought: ClauseThought) -> bool:
@@ -366,6 +431,11 @@ def no_ones(thought: ClauseThought) -> bool:
 
     return thought_being_enabled() and of_being(thought) and all(
         d.role != "subject" for d in thought.dependencies)
+
+
+def numbered(thing: ConceptArgument) -> bool:
+    """Whether a thing is told or asked of with its number («три кота», «сколько котов»)."""
+    return any(m.part_of_speech == "number" for m in thing.modifiers)
 
 
 def standing_places(facts) -> tuple:
@@ -380,8 +450,14 @@ def standing_places(facts) -> tuple:
 def _placed(fact: ClauseThought) -> tuple | None:
     thing = _role(fact, "subject")
     if (thing is None or fact.negated or fact.clause_kind != "statement"
-            or fact.predicate.lemma != "быть" or _role(fact, "location") is None
-            or len(fact.dependencies) != 2):
+            or fact.predicate.lemma != "быть" or len(fact.dependencies) != 2):
+        return None
+    if numbered(thing) and (whose := _role(fact, "topic") or _role(fact, "location")):
+        # how many of them there are is what was told last
+        return (thing.head.lemma, whose.preposition, whose.head.lemma, tuple(
+            m.lemma for m in (*whose.modifiers, *whose.postmodifiers)),
+            dict(fact.predicate.features).get("tense", "present"))
+    if _role(fact, "location") is None:
         return None
     return (thing.head.lemma, tuple(m.lemma for m in (*thing.modifiers, *thing.postmodifiers)),
             dict(fact.predicate.features).get("tense", "present"))
@@ -413,6 +489,41 @@ def asked_whole(turn) -> ClauseThought | None:
         asked[0]) else None
 
 
+def asked_by_itself(turn) -> ClauseThought | None:
+    """The one whole question of a turn about what is or how two things compare: it leaves
+    nothing to what was said before it («Что легче бочки?» right after «Что тяжелее бочки?»)."""
+    from debilgi.language.scales import asked_whole as asked_of_order
+
+    return asked_whole(turn) or asked_of_order(turn)
+
+
+def cause_of_what_is(text: str, claim: ClauseThought) -> bool:
+    """Whether a turn asks the cause of just what a claim tells is («Почему мне холодно?»)."""
+    from debilgi.language.semantic_graph import proposition_key
+
+    asked = asked_whole(text)
+    return asked is not None and asked.focus_role == "cause" and proposition_key(
+        replace(asked, clause_kind=claim.clause_kind, focus_role=None, dependencies=tuple(
+            d for d in asked.dependencies if d.role != "cause")), signed=False
+    ) == proposition_key(claim, signed=False)
+
+
+def state_alone(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
+    """What is, told as a reason: «(потому что) холодно» too, which on a line of its own may be
+    no more than a word said back."""
+    from debilgi.config import thought_being_enabled
+
+    if not thought_being_enabled():
+        return ()
+    if found := read_being(text, perspective):
+        return found
+    now = read_being(f"Сейчас {text[:1].lower()}{text[1:]}", perspective)
+    if len(now) != 1 or {d.role for d in now[0].dependencies} != {_STATE, "manner"}:
+        return ()
+    return (replace(now[0], dependencies=tuple(
+        d for d in now[0].dependencies if d.role == _STATE)),)
+
+
 # --- said ------------------------------------------------------------------------------------
 
 def whether(thought: ClauseThought) -> str | None:
@@ -424,8 +535,18 @@ def whether(thought: ClauseThought) -> str | None:
     be = dict(thought.predicate.features).get("tense", "present") != "present" or (
         "topic" in held or thought.predicate.surface == "есть")
     # what is asked about is said first: that it is, how it is, where, else when
-    first = "be" if be else next(r for r in (_STATE, "location", "manner") if r in held)
+    first = "be" if be else next(r for r in (_STATE, "location", "manner") if r in held or (
+        r == "location"))
     return said(replace(thought, focus_role=first), "ли")
+
+
+def bare(thought: ClauseThought) -> bool:
+    """«Дождя не было», «Семья есть»: only that a thing is there or not."""
+    from debilgi.config import thought_being_enabled
+
+    return thought_being_enabled() and thought.predicate.lemma == "быть" and (
+        thought.predicate_class == "copular") and [d.role for d in thought.dependencies] == [
+        "subject"]
 
 
 def said(thought: ClauseThought, after_first: str = "") -> str | None:
@@ -435,6 +556,10 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.productive_nlg import realize_argument
 
+    if thought.focus_role == "cause":  # «почему тебе грустно»
+        rest = said(replace(thought, focus_role=None, dependencies=tuple(
+            d for d in thought.dependencies if d.role != "cause")))
+        return rest and f"почему {after_first + ' ' if after_first else ''}{rest}"
     roles = [d.role for d in thought.dependencies]
     if (not thought_being_enabled() or thought.predicate.lemma != "быть"
             or thought.predicate_class != "copular" or len(set(roles)) != len(roles)
@@ -445,15 +570,20 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     thing, state, at = held.get("subject"), held.get(_STATE), held.get("topic")
     if at is not None and at.preposition != "у" or state is not None and (
             state.head.part_of_speech != "adverb" or thing is not None) or (
-            state is None and (thing is None or not {"topic", "location", "manner"} & set(held))):
+            thing is not None and held.get("indirect_object") is not None and not numbered(
+                thing)) or (
+            state is None and thing is None):
         return None
+    only = bare(thought)
 
     def put(role: str, argument: ConceptArgument) -> str:
+        if role == _STATE:
+            return argument.head.surface  # («будет тепло», which is no thing here)
         return realize_argument(argument, predicate_lemma="быть", role=role) or ""
 
     tense = dict(thought.predicate.features).get("tense", "present")
     asks_thing = thing is not None and thing.head.lemma in {"кто", "что"}
-    there = at is not None or thought.predicate.surface in {"есть", "нет"} and (
+    there = at is not None or only or thought.predicate.surface in {"есть", "нет"} and (
         thing is not None and "location" in held)  # «в холодильнике есть молоко»
     lacks = thought.negated and there and not asks_thing  # «у Глеба нет машины»
     be = {"present": "нет" if lacks else "есть" if thought.predicate.surface == "есть" else "",
@@ -481,6 +611,10 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     first = thought.focus_role
     if state is not None:
         order = ["manner", "location", "indirect_object", "be", _STATE]
+    elif only:
+        order = ["subject", "be"]
+    elif "indirect_object" in held:
+        order = ["indirect_object", "manner", "be", "subject"]  # «Тебе 25 лет»
     elif there:
         order = ["manner", "topic", "location", "be", "subject"]
     else:
@@ -514,7 +648,10 @@ def _as_none(thing: ConceptArgument) -> ConceptArgument | None:
 
 def _phrase(thing: ConceptArgument) -> str:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.semantic_graph import called
 
     whose = [DEFAULT_MORPHOLOGY.inflect(m.lemma, case="genitive", number=dict(
         m.features).get("number")) or m.surface for m in thing.postmodifiers]
-    return " ".join((*(m.surface for m in thing.modifiers), thing.head.surface, *whose))
+    head = thing.head.surface
+    return " ".join((*(m.surface for m in thing.modifiers), (
+        head[:1].upper() + head[1:] if called(thing.head) else head), *whose))

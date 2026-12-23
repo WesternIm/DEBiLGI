@@ -61,8 +61,8 @@ class _Line:
     def lexeme(self, i: int, reading) -> ConceptLexeme:
         from debilgi.language.semantic_graph import _lexeme
 
-        features = tuple((k, v) for k, v in reading.features().items() if v)
         token = self.tokens[i]
+        features = tuple((k, v) for k, v in reading.features().items() if v)
         if token.part_of_speech != "pronoun" or reading.part_of_speech != "pronoun":
             token = replace(token, lemma=reading.lemma, part_of_speech=reading.part_of_speech,
                             grammatical_features=features,
@@ -90,11 +90,18 @@ class _Line:
             return None
         lexeme, i, whose = self.lexeme(i, head), i + 1, []
         while head.part_of_speech == "noun" and self.compared(i) is None and (
-                r := self.thing_at(i, "genitive")) is not None and r.part_of_speech == "noun":
+                r := self.thing_at(i, "genitive")) is not None and r.part_of_speech == "noun" and (
+                    # («собака Макс» names the dog, it is not some Макса's)
+                    self.tokens[i].index not in self.large or not self._as_called(i)):
             whose.append(self.lexeme(i, r))
             i += 1
         return ConceptArgument(lexeme, tuple(qualities), grammatical_case=case,
                                postmodifiers=tuple(whose)), i
+
+    def _as_called(self, i: int) -> bool:
+        """The word stands in the form a name is given in («Макс», not «Макса»)."""
+        word = self.word(i)
+        return self.reading(i, lambda r: r.case == "nominative" and r.lemma == word) is not None
 
     def thing_at(self, i: int, case: str):
         """The word at ``i`` as a thing in ``case``: one the dictionary knows and first of all
@@ -161,7 +168,7 @@ class _Line:
         found = self.thing(i, "nominative" if marker else "genitive")
         if found is None or found[1] != len(self.tokens):
             return None
-        return replace(found[0], preposition=marker)
+        return _against(found[0]) if marker else found[0]
 
     def told(self, predicate, dependencies, negated=False, kind="copular") -> ClauseThought:
         asked = next((d.role for d in dependencies if self.asked and (
@@ -191,9 +198,10 @@ def _as_name(reading) -> tuple:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     if "Name" not in reading.grammemes:
-        return (0, 0)
+        return (0, 0, 0)
     own = DEFAULT_MORPHOLOGY.parse_word(reading.lemma)[:1]
-    return (1 + ("Fixd" not in reading.grammemes),
+    # (one is named, not several: «старше Айгуль» is not of many «Айгуля»)
+    return (1 + (reading.number != "plural"), int("Fixd" not in reading.grammemes),
             int(bool(own) and "Name" in own[0].grammemes and own[0].lemma == reading.lemma))
 
 
@@ -221,10 +229,27 @@ def _parts(tokens) -> list[tuple[list, bool]]:
         elif t.surface.casefold() in {"а", "но", "и"} and (not now or now[-1].surface == ","):
             clauses += [now[:-1]] if now[:-1] else []
             now = []
+        elif t.surface == "," and len(now) == 1 and now[0].surface.casefold() in {"нет", "да"}:
+            now = []  # («Нет, у меня два кота»: an answer to something before)
         else:
             now.append(t)
     clauses += [now] if now else []
     return parts + [(clause, False) for clause in clauses]
+
+
+def _against(thing: ConceptArgument) -> ConceptArgument:
+    """«(старше,) чем Оля» as «(старше) Оли»: one comparison said in two ways."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    of = dict(thing.head.features)
+    form = None if thing.modifiers else DEFAULT_MORPHOLOGY.inflect(
+        thing.head.lemma, case="genitive", **{
+            k: of[k] for k in ("number", "gender") if of.get(k)})
+    if not form:
+        return replace(thing, preposition="чем")
+    return replace(thing, preposition=None, grammatical_case="genitive", head=replace(
+        thing.head, surface=form, features=tuple(
+            (k, "genitive" if k == "case" else v) for k, v in thing.head.features)))
 
 
 def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
@@ -235,22 +260,36 @@ def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
     text = line if isinstance(line, str) else line.text
     if not any(ch.isdigit() for ch in text) and not re.match(
             r"\W*(сколько|как(ой|ая|ое|ие|ов|ова|ово|овы))\b", text.casefold()) and (
-            not _may_compare(text)):
+            not _may_compare(text)) and "самы" not in text.casefold() and (
+            "самая" not in text.casefold()) and "самое" not in text.casefold():
         return ()
     from debilgi.language.semantic_graph import _guess_read
 
     if _guess_read(text):
         return ()  # «скорее всего» compares nothing
+    if either := re.fullmatch(r"(?i)\s*(?:кто|что|как(?:ой|ая|ое|ие))\s+([^\W\d_]+),?\s*[—–:-]?\s*"
+                              r"([^,?]+?)\s+или\s+([^,?]+?)\s*\?\s*", text):
+        # «Что глубже, река или озеро?»: each of the two is offered against the other
+        how, one, other = either.groups()
+        each = [read_ordered(f"{a[:1].upper()}{a[1:]} {how}, чем {b}?", perspective)
+                for a, b in ((one, other), (other, one))]
+        return tuple(replace(t[0], evidence=(*t[0].evidence, "alternative")) for t in each) if (
+            all(len(t) == 1 for t in each)) else ()
     structure = analyze_structured_utterance(text) if isinstance(line, str) else line
     large = _written_large(structure)
     found = []
     for tokens, asked in _parts(structure.tokens):
         line = _Line(tokens, perspective, asked, structure, large)
-        read = _offered(line) or _asked_measure(line) or _compared(line) or _counted(line)
+        read = _most(line) or _offered(line) or _asked_measure(line) or _compared(
+            line) or _counted(line)
+        if not read and found and line.compared(0) is not None:
+            read = _compared(line, _places(found[-1])["subject"])
         if not read:
             return ()
         found.extend(read)
-    return tuple(found)
+    from debilgi.language.line_core import things_not_names
+
+    return tuple(things_not_names(t, text) for t in found)  # («больше кита»: no one named so)
 
 
 def _written_large(structure) -> frozenset[int]:
@@ -272,11 +311,47 @@ def lemmas_of(text: str) -> list[str]:
     return [DEFAULT_MORPHOLOGY.parse_word(w)[0].lemma for w in re.findall(r"[^\W\d_]+", text)]
 
 
+def asked_whole(turn) -> ClauseThought | None:
+    """The one question a turn asks that compares, or asks what a thing has become."""
+    from debilgi.config import thought_scales_enabled
+    from debilgi.language.together import read_together
+
+    text = turn if isinstance(turn, str) else (
+        getattr(turn, "written_prompt", "") or getattr(turn, "prompt", ""))
+    if not text or not thought_scales_enabled():
+        return None
+    asked = read_ordered(text) or read_together(text)
+    return asked[0] if len(asked) == 1 and asked[0].clause_kind == "question" else None
+
+
 def _may_compare(text: str) -> bool:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     return any("COMP" in r.grammemes for w in re.findall(r"[^\W\d_]+", text)
                for r in DEFAULT_MORPHOLOGY.parse_word(w))
+
+
+def _most(line: _Line) -> tuple[ClauseThought, ...]:
+    """«Кто самый старший?», «Аня (не) самая высокая»: a quality over all, and nothing else."""
+    start = _start(line)
+    if start is None:
+        return ()
+    who, i = start
+    negated = line.word(i) == "не"
+    i += negated
+    most = line.reading(i, lambda r: r.lemma == _MOST and "ADJF" in r.grammemes
+                        and r.features().get("case") == "nominative")
+    quality = line.reading(i + 1, lambda r: "ADJF" in r.grammemes and r.features().get(
+        "case") == "nominative" and most is not None and r.gender == most.gender)
+    if quality is None or i + 2 != len(line.tokens):
+        return ()
+    be = ConceptLexeme("быть", "быть", "verb", (("tense", "present"),))
+    told = line.told(be, (SemanticDependency("subject", who), SemanticDependency(
+        "predicate_complement", ConceptArgument(
+            replace(line.lexeme(i + 1, quality), lemma=_quality(quality.lemma)),
+            (line.lexeme(i, most),), grammatical_case="nominative"))), negated)
+    which = line.asked and any(m.lemma == "какой" for m in who.modifiers)
+    return (replace(told, focus_role="subject") if which else told,)
 
 
 def _offered(line: _Line) -> tuple[ClauseThought, ...]:
@@ -319,9 +394,10 @@ def _start(line: _Line):
     return line.thing(0, "nominative")
 
 
-def _compared(line: _Line) -> tuple[ClauseThought, ...]:
-    """«Аня (не) (намного) выше Оли», «Поезд едет быстрее автобуса», «Кто весит больше?»"""
-    start = _start(line)
+def _compared(line: _Line, before: ConceptArgument | None = None) -> tuple[ClauseThought, ...]:
+    """«Аня (не) (намного) выше Оли», «Поезд едет быстрее автобуса», «Кто весит больше?»; of the
+    one spoken of ``before`` where the clause names none («…, но медленнее самолёта»)."""
+    start = _start(line) if before is None else (before, 0)
     if start is None:
         return ()
     subject, i = start
@@ -464,6 +540,11 @@ def _scale(thought: ClauseThought):
             return (thought.predicate.lemma, quality, dict(
                 thought.predicate.features).get("tense", "present"))
     return None
+
+
+def compares(thought: ClauseThought) -> bool:
+    """Whether a thought puts one over another, or over all."""
+    return _scale(thought) is not None
 
 
 def _top(thought: ClauseThought) -> tuple | None:
@@ -733,6 +814,8 @@ def _by_order(question, facts, scale, held) -> tuple[ClauseThought, ...]:
             return ()
         used = tuple(dict.fromkeys(f for (a, _), (r, _) in known.items() if a == top[0]
                                    for f in r))
+        if _elsewhere(top[0], everyone, facts, scale):
+            return ()
         # over everyone told of; that there is no one else is a guess
         guess = most or any(g for (a, _), (_, g) in known.items() if a == top[0])
         return (_made(question, names[top[0]], standard, False, used, guess),)
@@ -743,6 +826,20 @@ def _by_order(question, facts, scale, held) -> tuple[ClauseThought, ...]:
     result += [_made(question, names[b], names[a], True, r, False)
                for (a, b), r in at_least.items()]
     return tuple(result)
+
+
+def _elsewhere(who, everyone, facts, scale) -> bool:
+    """Whether he was compared in another way with one this order does not know («быстрее
+    автобуса, но медленнее самолёта»): that may be the same thing said the other way round."""
+    for fact in facts:
+        held, other = _places(fact), _scale(fact)
+        if other is None or _same_way(other)[0] == scale or not {
+                "subject", "comparison"} <= set(held) or held["comparison"].head.lemma == _ALL:
+            continue
+        pair = {_who(held["subject"]), _who(held["comparison"])}
+        if who in pair and pair - {who} - everyone:
+            return True
+    return False
 
 
 def _number_scale(question, scale, orders):

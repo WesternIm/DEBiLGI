@@ -162,7 +162,10 @@ def _asks_of_the_person(plan, event) -> bool:
     question = getattr(limit, "question", None) if limit is not None else None
     if question is None:
         return False
-    return any(d.role == "subject" and (
+    from debilgi.language.being import no_ones
+
+    of = "indirect_object" if no_ones(question) else "subject"  # «почему тебе грустно»
+    return any(d.role == of and (
         d.argument.head.participant_ref == f"discord:user:{event.actor_id}"
         or d.argument.head.lemma == "ты" and not d.argument.head.participant_ref)
         for d in question.dependencies)
@@ -196,13 +199,16 @@ def _told_here(plan, context) -> bool:
     question = getattr(limit, "question", None) if limit is not None else None
     if not thought_speech_enabled() or question is None:
         return False
+    from debilgi.language.being import no_ones
+
+    of = "indirect_object" if no_ones(question) else "subject"
     subject = next((d.argument.head.lemma for d in question.dependencies
-                    if d.role == "subject"), None)
+                    if d.role == of), None)
     if subject is None:
         return False
     return any(t.clause_kind != "content" and t.predicate.lemma == question.predicate.lemma
                and any(
-        d.role == "subject" and d.argument.head.lemma == subject for d in t.dependencies)
+        d.role == of and d.argument.head.lemma == subject for d in t.dependencies)
         for r in getattr(context, "meaning_records", ()) if r.kind == "fact"
         for t in r.conclusions)
 

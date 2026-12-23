@@ -193,6 +193,28 @@ def _of_named(thought) -> bool:
     return any(d.role == "subject" and called(d.argument.head) for d in thought.dependencies)
 
 
+def _of_any_day(thought):
+    """The thought without the day it was told of («сегодня», «вчера»)."""
+    kept = tuple(d for d in thought.dependencies
+                 if d.role != "manner" or d.argument.head.lemma not in RELATIVE_DAYS)
+    return replace(thought, dependencies=kept) if len(kept) > 1 or kept and any(
+        d.role == "predicate_complement" for d in kept) else thought
+
+
+def _of_unheard_name(thought, structure, written: str) -> bool:
+    """A thought whose subject no dictionary holds and the line writes with a capital («Ерлан»)."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    who = next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"), None)
+    text = written or structure.text
+    return thought_parts_enabled() and any(
+        t.lemma == who and not any(
+            r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(t.surface))
+        and re.search(rf"(?<!\w){re.escape(t.surface.capitalize())}(?!\w)", text)
+        for t in structure.tokens)
+
+
 def _named_inside(text: str) -> bool:
     """A capital past the first word: the one sign of a name that the lower-cased reading of the
     turn loses, and the only reason to read the turn again as written."""
@@ -338,11 +360,19 @@ def meaning_key(thought, canonical=None) -> str:
     )
 
 
+def _whose(thought) -> str | None:
+    """The one a thought is told of."""
+    return next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"), None)
+
+
 def world_thought(thought) -> bool:
     """Any personal participant or possessive keeps the entire report private."""
+    from debilgi.language.being import bare
+
     subject = next((d.argument for d in thought.dependencies if d.role == "subject"), None)
     return bool(
         subject
+        and not bare(thought)  # («Времени нет», «Семья есть»: theirs, not everyone's)
         and not subject.head.participant_ref
         and not any(
             word.participant_ref
@@ -1312,12 +1342,8 @@ class PropositionMemory:
                         )
                 await self._project_claims(event)
 
-    async def _project_claims(self, event: Event) -> None:
-        if await self._database.fetchone(
-            "SELECT 1 FROM meaning_claim_projections WHERE source_event_id = ?",
-            (event.event_id,),
-        ):
-            return
+    def _told_in(self, event: Event) -> list:
+        """The facts that the words of an event tell."""
         thoughts = []
         structure = event.meaning
         from debilgi.config import thought_being_enabled, thought_parts_enabled
@@ -1363,18 +1389,35 @@ class PropositionMemory:
                 if key not in map(proposition_key, read):
                     read = told(line)
                     if key not in map(proposition_key, read):
-                        thought = None if read else next(iter(sound(
-                            (thought,), line, turned_thought)), None)
+                        # («Не все птицы летают»: the «не» is of «все», and lost with it the
+                        # line would be told as its opposite)
+                        thought = None if read or not thought.negated and any(
+                            s.operator == "negation" for s in thought.scopes) else next(
+                            iter(sound((thought,), line, turned_thought)), None)
                 # («разводит кур, собак и свиней»: all that is told, not only the first of it)
                 thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
+            if thought_parts_enabled() and not structure.corrections and "потому" in (
+                    structure.text.casefold()):
+                # («Света не пришла, потому что заболела»: the reason is told of the one before)
+                thoughts.extend(p for r in extract_meanings(structure, event.event_id)
+                                if r.kind == "cause" and len(r.premises) == 1 == len(r.conclusions)
+                                for p in r.premises if _whose(p) == _whose(r.conclusions[0]))
             if whole is None and _fragments_on():
                 # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
                 # whole line is not one fact, the thought reader reads it clause by clause; what is
                 # said of the speaker or of someone named is kept, and what is told of each on a
                 # list;
                 # a clause about anything else («народу было тьма») waits for a line of its own
+                from debilgi.language.being import of_being
+
+                # (a reason told is told as well as what it brought: «…, потому что сосед шумел»)
+                caused = {proposition_key(t) for r in extract_meanings(structure, event.event_id)
+                          if r.kind == "cause" for t in (*r.premises, *r.conclusions)}
                 read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
-                        if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or any(
+                        if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or (
+                            _of_unheard_name(t, structure, _written(event))) or (
+                            proposition_key(t) in caused) or (
+                            thought_being_enabled() and of_being(t)) or any(
                             e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
                             d.role == "subject" and unnamed_doer(d.argument)
                             for d in t.dependencies))
@@ -1392,6 +1435,30 @@ class PropositionMemory:
                     part = replace(event, payload={**event.payload, "content": sentence})
                     if candidate := fact_thought(part.meaning):
                         thoughts.append(candidate)
+        return thoughts
+
+    async def _project_claims(self, event: Event) -> None:
+        if await self._database.fetchone(
+            "SELECT 1 FROM meaning_claim_projections WHERE source_event_id = ?",
+            (event.event_id,),
+        ):
+            return
+        from debilgi.config import thought_being_enabled, thought_parts_enabled
+
+        structure = event.meaning
+        thoughts = self._told_in(event)
+        if thought_parts_enabled() and not structure.corrections:
+            # «Рысь это хищник. Хищники едят мясо.»: each sentence tells as a line of its own does
+            from debilgi.language.unread_parts import sentences_of
+
+            sentences = sentences_of(_written(event) or structure.text)
+            held = {proposition_key(t) for t in thoughts}
+            for sentence in sentences if 1 < len(sentences) <= 12 else ():
+                for t in self._told_in(replace(
+                        event, payload={**event.payload, "content": sentence})):
+                    if proposition_key(t) not in held:
+                        held.add(proposition_key(t))
+                        thoughts.append(t)
         dialogue = await self._database.fetchone(
             "SELECT * FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
         )
@@ -2685,7 +2752,7 @@ class PropositionMemory:
     async def learned_meanings(self, event: Event) -> tuple[MeaningRecord, ...]:
         if event.channel_id is None or event.actor_id is None:
             return ()
-        from debilgi.config import thought_beliefs_enabled
+        from debilgi.config import thought_beliefs_enabled, thought_parts_enabled
 
         # (beliefs) a told thought someone holds is kept only as a record (its claim has no
         # content): such fact records come along, the held thought staying the holder's
@@ -2710,6 +2777,10 @@ class PropositionMemory:
         result, times = [], {}
         for row in rows:
             record = meaning_from_data(json.loads(row["record_json"]))
+            if record.kind == "cause" and thought_parts_enabled():
+                # («Сегодня холодно, поэтому …»: the reason stays one when that day is over)
+                record = replace(record, premises=tuple(map(_of_any_day, record.premises)),
+                                 conclusions=tuple(map(_of_any_day, record.conclusions)))
             if not any(contextual(t) for t in (*record.premises, *record.conclusions)):
                 result.append(record)
                 times[record.meaning_id] = row["observed_at"]

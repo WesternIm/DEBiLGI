@@ -639,6 +639,8 @@ class MeaningIntentRepository:
         def causal_answer(proposal):
             from dataclasses import replace
 
+            from debilgi.language.being import cause_of_what_is
+
             stepped_back = ((proposal.plan.deliberation or {}).get("cause_story") or {}).get(
                 "stepped_back")
             return bool(
@@ -647,6 +649,7 @@ class MeaningIntentRepository:
                 # (``DEBILGI_THOUGHT_ROLES``) «а почему?» after a named cause asks of that cause:
                 # the claim is the cause just said, not the request it explained
                 and (stepped_back
+                     or cause_of_what_is(request_text or event.meaning.text, proposal.plan.claim)
                      or _supports(replace(objective, question_word=None), proposal.plan.claim))
             )
 
