@@ -586,7 +586,7 @@ THOUGHT_FLAGS = (
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
-    "APART": ("LANGUAGE", "HEARD"),
+    "APART": ("LANGUAGE", "PARTS", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
     "BEING": ("LANGUAGE", "PARTS"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),
