@@ -33,6 +33,7 @@ class Seen:
     x: float
     y: float
     look: tuple[float, ...] = ()
+    size: tuple[float, float] = (0.0, 0.0)  # how wide and high it looks, nought when not told
 
 
 @dataclass(frozen=True, slots=True)
