@@ -1389,8 +1389,11 @@ class PropositionMemory:
                 if key not in map(proposition_key, read):
                     read = told(line)
                     if key not in map(proposition_key, read):
-                        thought = None if read else next(iter(sound(
-                            (thought,), line, turned_thought)), None)
+                        # («Не все птицы летают»: the «не» is of «все», and lost with it the
+                        # line would be told as its opposite)
+                        thought = None if read or not thought.negated and any(
+                            s.operator == "negation" for s in thought.scopes) else next(
+                            iter(sound((thought,), line, turned_thought)), None)
                 # («разводит кур, собак и свиней»: all that is told, not only the first of it)
                 thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
             if thought_parts_enabled() and not structure.corrections and "потому" in (

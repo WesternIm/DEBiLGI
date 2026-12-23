@@ -351,6 +351,18 @@ async def test_every_sentence_of_a_message_is_kept(memory, monkeypatch):
     assert {r["predicate"] for r in rows} == {"быть", "есть"}
 
 
+async def test_not_all_is_not_kept_as_all(memory, monkeypatch):
+    from debilgi.config import THOUGHT_FLAGS
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    memory, database = memory
+    await observe(memory, database, message("some", "Не все птицы летают."))
+    assert not await database.fetchall("SELECT 1 FROM meaning_claims WHERE predicate = 'летать'")
+    await observe(memory, database, message("all", "Все птицы поют.", seconds=20))
+    assert await database.fetchall("SELECT 1 FROM meaning_claims WHERE predicate = 'петь'")
+
+
 async def test_redacted_multi_sentence_evidence_rebuilds_same_claim_ids(memory):
     memory, database = memory
     await observe(memory, database, message("multi", "я читаю книгу. я пишу письмо."))
