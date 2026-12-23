@@ -1295,7 +1295,11 @@ def _render_argument(
     ):
         modifier_features["animacy"] = head_features["animacy"]
     modifiers = tuple(
-        item.surface if counted or item.part_of_speech == "as_said" else
+        item.surface if counted or item.part_of_speech == "as_said" or (
+            # «при ста градусах»: the form it was heard in serves
+            item.part_of_speech == "number" and _thought_parts() and any(
+                r.lemma == item.lemma and r.case == case
+                for r in DEFAULT_MORPHOLOGY.parse_word(item.surface))) else
         DEFAULT_MORPHOLOGY.inflect(_degree_kept(item), **modifier_features) or item.surface
         for item in argument.modifiers
     )

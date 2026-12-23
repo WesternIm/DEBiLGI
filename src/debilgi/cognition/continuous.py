@@ -1270,11 +1270,12 @@ class ContinuousCognitionService:
         never what is true; nothing transfers between servers."""
         from debilgi.cognition import word_weight
         from debilgi.config import thought_image_enabled, thought_weight_enabled
-        from debilgi.language import distributional, own_talk
+        from debilgi.language import distributional, own_talk, taught
 
         vectors, images = distributional.enabled(), thought_image_enabled()
         weights, grows = thought_weight_enabled(), own_talk.enabled()
-        if not vectors and not images and not weights and not grows:
+        holds, today = taught.enabled(), self._now().date().isoformat()
+        if not vectors and not images and not weights and not grows and not holds:
             return 0
         running = getattr(self, "_vector_task", None)
         if running is not None and not running.done():
@@ -1286,7 +1287,8 @@ class ContinuousCognitionService:
                  if (vectors and distributional.stale(row[0]))
                  or (images and distributional.stale_images(row[0]))
                  or (weights and word_weight.stale(row[0]))
-                 or (grows and own_talk.stale(row[0]))]
+                 or (grows and own_talk.stale(row[0]))
+                 or (holds and taught.stale(row[0], today))]
         if not stale:
             return 0
 
@@ -1305,6 +1307,9 @@ class ContinuousCognitionService:
                     if grows and own_talk.stale(guild_id):
                         logger.info("sleep=books_grown guild=%s %s", guild_id,
                                     await own_talk.rebuild(self._database, guild_id))
+                    if holds and taught.stale(guild_id, today):
+                        logger.info("sleep=held_against_known guild=%s clashes=%d", guild_id,
+                                    await taught.compare(self._database, guild_id, today))
                 except Exception:
                     logger.exception("sleep=word_vectors_failed guild=%s", guild_id)
 
