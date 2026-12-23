@@ -414,6 +414,15 @@ def thought_heard_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_taught_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TAUGHT=1``: what the developers put into ``data/known/*.txt`` is known
+    apart from what people say and believed before it; what people say otherwise is said beside it
+    and goes on a list for the developers (``language/taught.py``). Off, or with no such files: as
+    before."""
+    return thought_answer_enabled() and thought_parts_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TAUGHT", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_grow_enabled() -> bool:
     """``DEBILGI_THOUGHT_GROW=1``: at night what the people of a server say adds to the books of
     forms and of questions, on that server alone, once three people said it on three days and an
@@ -589,7 +598,8 @@ THOUGHT_FLAGS = (
     "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
-    "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
+    "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TAUGHT", "TOPICS", "UNSAID",
+    "WEIGHT",
     "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
@@ -615,6 +625,7 @@ THOUGHT_NEEDS = {
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
+    "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),
     "WONDER": ("LANGUAGE",),

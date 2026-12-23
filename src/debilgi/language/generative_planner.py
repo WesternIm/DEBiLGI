@@ -2455,10 +2455,15 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             (MeaningRecord(now, now, text, "fact", (), (t,)), t) for t in told]
         own_lines = (*own_lines, (now, " ".join(
             s for s in sentences_of(text) if "?" not in s)))
-    if not held:
+    from debilgi.language import taught
+
+    known_too = taught.bearing_on(asked[0], (t for _, t in held)) if taught.enabled() and not any(
+        _about(t, _YOU) for t in asked) else ()
+    if not held and not known_too:
         return ()
     if offered:
-        return _either_on_records(asked, held, goal)
+        return _either_on_records(asked, [*held, *(
+            (r, t) for r in known_too for t in r.conclusions)], goal)
     rules = tuple(context.learned_rules) if thought_rules_enabled() else ()
     vectors = context.word_vectors
     from debilgi.language.distributional import SOFT_MATCH
@@ -2477,8 +2482,22 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             item[0].source_event_id == now, _told_order((item[0].told_last or (
                 item[0].source_event_id,))[0]), (item[0].told_last or (0, 0))[1]))
         single = frozenset((verb, role) for verb, role, _ in context.single_places)
-    moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
-                             alike=alike if vectors is not None else None, single=single)
+    people, sure = held, [(r, t) for r in known_too for t in r.conclusions]
+    if sure and (own := moves_on_records(asked[0], tuple(t for _, t in sure), single=frozenset())[
+            0])[0] == "answer":
+        # (taught) the developers' data say it: so it is, and people who say otherwise are heard
+        moves = (own,)
+        held = sure
+        theirs = moves_on_records(asked[0], tuple(t for _, t in people), single=single)[0] if (
+            people) else ("unknown", None)
+        if theirs[0] == "answer" and taught.against(
+                replace(theirs[1], clause_kind="statement", evidence=())) is not None:
+            return (_both_said(own[1], theirs[1], [*sure, *people], goal),)
+        known = False
+    else:
+        held = [*sure, *held]
+        moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
+                                 alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
     if "reckoned" in thought.evidence:
         from debilgi.reckoning.asked import unheard
@@ -2524,6 +2543,23 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         for r, t in held if repr(proposition_key(t)) in used)
     return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
                         "infer_on_records", premises, goal.question_word),)
+
+
+def _both_said(known, theirs, held, goal) -> DerivedPlan:
+    """(``DEBILGI_THOUGHT_TAUGHT``) «Люди говорят, что кит рыба. Кит млекопитающее.»"""
+    from debilgi.language.semantic_graph import proposition_key
+    from debilgi.language.taught import people_say
+
+    used = {e[len("answer_on:"):] for t in (known, theirs) for e in t.evidence
+            if e.startswith("answer_on:")}
+    premises = tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+        r.source_event_id,))) for r, t in held if repr(proposition_key(t)) in used)
+    says = people_say()
+    return DerivedPlan(
+        MessagePlan(goal, replace(says, evidence=(*says.evidence, *theirs.evidence)),
+                    recalled=replace(theirs, clause_kind="statement"),
+                    follow_up=replace(known, clause_kind="statement")),
+        "tell_held_thought", premises, goal.question_word)
 
 
 def _felt_on_records(asked, held, weights):
