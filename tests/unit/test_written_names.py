@@ -43,3 +43,19 @@ def test_a_formula_is_read_by_its_own_names(asked, said) -> None:
 ])
 def test_what_is_not_all_understood_is_left(asked) -> None:
     assert answered(asked) is None
+
+
+@pytest.mark.parametrize("asked, said", [
+    # the formula alone does not say how many: what it would have to be told
+    ("z = a + b. Чему равно z?", "a = ?, b = ?"),
+    ("已知复数 z = (1 + i) * (2 - i)，求 z?", "i = ?"),
+    ("F = m * a. m = 5. Чему равно F?", "a = ?"),
+    ("a = b + 2. c = a * 3. Чему равно c?", "b = ?"),
+    ("total = price * count. price = 50. Чему равно total?", "count = ?"),
+    # asked how to find it, the formula is the answer
+    ("S = v * t. Как найти S?", "S = v * t"),
+    ("S = v * t. Чему равно v?", "v = S / t"),
+    ("m = 5. Чему равно F?", None),
+])
+def test_what_is_missing_is_told_and_nothing_is_echoed(asked, said) -> None:
+    assert answered(asked) == said
