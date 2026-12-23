@@ -1904,6 +1904,8 @@ def plan_from_evidence(
         if objective.kind == "content" and not objective.topics and "topic" in bindings:
             objective = replace(objective, topics=(bindings["topic"],))
             goal = replace(goal, topics=objective.topics)
+    if written := _plan_in_signs(context, goal):
+        return PlanningResult(objective, written, written[0].premises, ())
     # Self content comes exclusively from the same canonical graph. Corpus and
     # personality may shape the realization, never fill an absent biography.
     from debilgi.language.canonical_claims import self_query
@@ -2318,6 +2320,22 @@ def _denies_only(question: ClauseThought, known) -> bool:
         answer_thought(c, known.query).negated != question.negated for c in known.claims)
 
 
+def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_NUMBERS``) «Сколько будет 2 + 3?», «x + 2 = 5, чему равен x?»."""
+    from debilgi.config import thought_numbers_enabled
+
+    if not thought_numbers_enabled():
+        return ()
+    from debilgi.reckoning.written import answered, as_answer
+
+    asked = context.written_prompt or context.prompt
+    if (said := answered(asked)) is None:
+        return ()
+    claim = as_answer(said)
+    return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
+        context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
 def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_ANSWER``) A question about someone else answered on what the asker told
     here (``meaning_records``: their own facts in this channel, no one else's), in up to four
@@ -2358,6 +2376,15 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         asked = [_said_to_asker(t, None) for t in asked]
     offered = (thought_either_enabled() and len(asked) == 2
                and all("alternative" in t.evidence for t in asked))
+    from debilgi.config import thought_numbers_enabled
+
+    counting = False
+    if thought_numbers_enabled():
+        from debilgi.reckoning.asked import asked_of_both, asks_how_many
+
+        if (both := asked_of_both(asked)) is not None:
+            asked = [both]
+        counting = len(asked) == 1 and asks_how_many(asked[0])
     if offered:
         asked = [replace(t, evidence=tuple(e for e in t.evidence if e != "alternative"))
                  for t in asked]
@@ -2367,8 +2394,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            thought_being_enabled() and (of_being(t) or t.predicate.lemma == "называться"
-                                         or offered)) for t in asked):
+            counting or thought_being_enabled() and (
+                of_being(t) or t.predicate.lemma == "называться" or offered)) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
     if not held:
@@ -2394,6 +2421,11 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                              alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
+    if "reckoned" in thought.evidence:
+        from debilgi.reckoning.asked import unheard
+
+        if unheard(asked[0], context.own_lines, tuple((r.source_event_id, t) for r, t in held)):
+            return ()  # a part of the story went past: what is left of it gives a wrong number
     if known and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or beside(thought) or _says_what_it_is(asked[0], thought)

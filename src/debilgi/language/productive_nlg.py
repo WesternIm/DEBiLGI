@@ -531,6 +531,9 @@ def realize_thought(
     before. The network's surface, when accepted, stands first and the deterministic ones
     follow as alternatives for the reader check of the composer.
     """
+    if written := next((e for e in thought.evidence if e.startswith("written:")), None):
+        # (numbers) an answer in signs is said in signs («2 + 3 = 5»)
+        return (ProductiveSurface(written[len("written:"):], ("subject",), 1.0, "written"),)
     condition = next((d for d in thought.dependencies if d.role == "condition"), None)
     if condition is not None:
         # what holds only under a condition is never said without it

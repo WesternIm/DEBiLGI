@@ -892,9 +892,9 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
     thoughts = () if heard or before else _by_sentences(line, perspective)
     thoughts = thoughts or _read_whole(text, perspective=perspective, heard=heard, before=before)
     if len(thoughts) > 1:
-        from debilgi.language.left_out import whose_it_was
+        from debilgi.language.left_out import who_it_was, whose_it_was
 
-        return whose_it_was(line, thoughts)
+        return who_it_was(line, whose_it_was(line, thoughts))
     return thoughts
 
 
@@ -2898,9 +2898,23 @@ def moves_on_records(
     """``_moves_on_records``, and where nothing there answers a question that may be read the other
     way round (``DEBILGI_THOUGHT_WHOLE_LINE``: «Что отменяет приказ?» asks what an order cancels or
     what cancels it), the way that has an answer is the one meant."""
-    from debilgi.config import thought_parts_enabled, thought_whole_line_enabled
+    from debilgi.config import (
+        thought_numbers_enabled,
+        thought_parts_enabled,
+        thought_whole_line_enabled,
+    )
     from debilgi.language.joined import all_told, asked_of_each, beside
 
+    if thought_numbers_enabled():
+        from debilgi.reckoning.asked import reckoned, same_number
+
+        many = reckoned(question, facts)
+        if many is not None:
+            # what one record tells just so is said as it was told («три кота»)
+            told = () if beside(question) else _moves_on_records(
+                question, facts, posed=posed, rules=rules, alike=alike, single=single)
+            return told if told and told[0][0] == "answer" and same_number(
+                told[0][1], many, question.focus_role) else (("answer", many),)
     if beside(question):
         return asked_of_each(question, lambda part: moves_on_records(
             part, facts, posed=posed, rules=rules, alike=alike, single=single))
@@ -5361,10 +5375,10 @@ def extract_meanings(
     facts = [r for r in results if r.kind == "fact"]
     if parts and len(facts) > 1:
         # («Олег продал гараж. Его сестра купила машину.»: the sentence before says whose)
-        from debilgi.language.left_out import whose_it_was
+        from debilgi.language.left_out import who_it_was, whose_it_was
 
         told = tuple(t for r in facts for t in r.conclusions)
-        if (whose := whose_it_was(text, told)) != told:
+        if (whose := who_it_was(text, whose_it_was(text, told))) != told:
             left = iter(whose)
             results = [r if r.kind != "fact" else _record(
                 source_event_id, r.text, "fact", (), tuple(next(left) for _ in r.conclusions))

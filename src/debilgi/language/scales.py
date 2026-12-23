@@ -111,7 +111,8 @@ class _Line:
                 r.part_of_speech == "noun" and r.features().get("case") == case))) is not None:
             return name
         if large and case != "nominative" and i and self.word(i)[-1:] not in "аеёийоуыэюя" and (
-                self.tokens[i - 1].part_of_speech == "preposition") and all(  # («у Аружан»: a name with one form for all)
+                self.tokens[i - 1].part_of_speech == "preposition") and all(
+                    # («у Аружан»: a name with one form for all)
                     r.part_of_speech == "noun" and r.case == "nominative" and (
                         r.number != "plural") for r in self.readings[i]):
             return next((replace(r, case=case, grammemes=r.grammemes | {"Fixd"})

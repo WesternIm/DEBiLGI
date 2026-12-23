@@ -468,6 +468,59 @@ _WHOSE = {"его": ("singular", {"masculine", "neuter"}), "её": ("singular", 
           "ее": ("singular", {"feminine"}), "их": ("plural", None)}
 
 
+_WHO = {"он": ("singular", "masculine"), "она": ("singular", "feminine"), "они": ("plural", None)}
+
+
+def who_it_was(line: str, thoughts) -> tuple:
+    """«Петя дома. Потом он ушёл.»: who «он» is was named before, in the same message. It is put in
+    where one alone can be meant; where two can, it stays open."""
+    thoughts, told = tuple(thoughts), []
+    if len(thoughts) < 2 or not re.search(r"(?i)\b(он|она|они|него|неё|нее|ему|ей|них|им)\b", line):
+        return thoughts
+    for thought in thoughts:
+        roles = {d.role for d in thought.dependencies}
+        own = {d.argument.head.lemma for d in thought.dependencies}
+        places = []
+        for d in thought.dependencies:
+            head = d.argument.head
+            if head.part_of_speech != "pronoun" or head.lemma not in _WHO or (
+                    d.role not in {"subject", "indirect_object", "topic"}) or (
+                    d.argument.modifiers or d.argument.postmodifiers):
+                places.append(d)
+                continue
+            number, gender = _WHO[head.lemma]
+            meant = {}
+            for one in (a.argument for t in told for a in t.dependencies):
+                features = dict(one.head.features)
+                if (one.head.part_of_speech == "noun" and one.head.lemma not in own
+                        and features.get("number", "singular") == number
+                        and (gender is None or features.get("gender") == gender)
+                        # what does something to a thing, or has it, is someone
+                        and ("direct_object" not in roles and d.role == "subject"
+                             or features.get("animacy") == "animate")):
+                    meant[one.head.lemma] = one
+            if len(meant) != 1:
+                places.append(d)
+                continue
+            (one,) = meant.values()
+            places.append(replace(d, argument=_in_case(one, d.argument)))
+        told.append(thought if tuple(places) == thought.dependencies else replace(
+            thought, dependencies=tuple(places), evidence=(*thought.evidence, SAID_THROUGH)))
+    return tuple(told)
+
+
+def _in_case(one, place):
+    """The one meant, in the form of the pronoun it stands for."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    case = place.grammatical_case or dict(place.head.features).get("case") or "nominative"
+    number = dict(one.head.features).get("number") or "singular"
+    said = DEFAULT_MORPHOLOGY.inflect(one.head.lemma, case=case, number=number)
+    return replace(one, preposition=place.preposition, grammatical_case=place.grammatical_case,
+                   head=replace(one.head, surface=said or one.head.surface, features=tuple(sorted({
+                       **dict(one.head.features), "case": case}.items()))))
+
+
 def whose_it_was(line: str, thoughts) -> tuple:
     """«Марина живёт в Омске, а её брат живёт в Туле»: whose brother he is stands in the clause
     before.  It is put in where one thing there alone can be meant; where two can, it stays open.

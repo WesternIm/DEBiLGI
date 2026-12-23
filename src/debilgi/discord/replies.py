@@ -1336,8 +1336,15 @@ class SafeMentionReplyService:
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
-                from debilgi.config import thought_dispute_enabled, thought_revision_enabled
+                from debilgi.config import (
+                    thought_dispute_enabled,
+                    thought_numbers_enabled,
+                    thought_revision_enabled,
+                )
 
+                if thought_numbers_enabled() and "сколько" in context.written_prompt.casefold():
+                    context = replace(
+                        context, own_lines=await self._proposition_memory.own_lines(event))
                 if thought_dispute_enabled() or thought_revision_enabled():
                     # (dispute) where people here keep one thing: another thing there, even
                     # without «нет», says otherwise

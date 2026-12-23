@@ -1,0 +1,173 @@
+"""«Сколько яблок осталось у Пети?» answered from what was told, by heaps
+(``DEBILGI_THOUGHT_NUMBERS``).
+
+What words do to a heap is learnt from a lesson of small told cases (``DEBILGI_RECKONING_LESSON``)
+and from the talk itself: a story whose end was told as well is one more case. With no lesson
+nothing is reckoned.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
+
+from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
+from debilgi.reckoning.hearing import _INSTEAD, _many, heard, number_words, told_of, went_past
+from debilgi.reckoning.stories import CannotBe, NotTold, Stories, Told
+
+ENV_LESSON = "DEBILGI_RECKONING_LESSON"
+RECKONED = "reckoned"
+_ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass(frozen=True)
+class Lesson:
+    numbers: dict[str, int]
+    stories: Stories
+
+
+def lesson_path() -> Path:
+    raw = os.environ.get(ENV_LESSON, "").strip()
+    return Path(raw) if raw else _ROOT / "scripts" / "offline" / "lessons" / "reckoning.txt"
+
+
+def lesson() -> Lesson | None:
+    path = lesson_path()
+    try:
+        return _learnt(path, path.stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=2)
+def _learnt(path: Path, _changed: int) -> Lesson:
+    numbers: dict[str, int] = {}
+    cases = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("@"):  # the rhyme one counts by
+            numbers = number_words(line[1:].split())
+        elif line.strip() and not line.startswith("#"):
+            story, question, answer = line.split("|")
+            if (case := told_in(story, question, numbers)) is not None:
+                cases.append((*case, int(answer)))
+    return Lesson(numbers, Stories.learn(cases))
+
+
+def told_in(story: str, question: str, numbers) -> tuple[list[Told], Told] | None:
+    """A told story and what is asked of it. ``None``: some of it was not heard."""
+    from debilgi.language.semantic_graph import read_thoughts
+
+    thoughts = []
+    for sentence in re.split(r"(?<=[.!?])\s+", f"{story.strip()} {question.strip()}"):
+        found = read_thoughts(sentence, perspective="other")
+        if went_past(sentence, found, numbers):
+            return None
+        thoughts += found
+    told = heard(thoughts, numbers)
+    if not told or not told[-1].asks or any(t.asks for t in told[:-1]):
+        return None
+    return told[:-1], told[-1]
+
+
+def asks_how_many(question: ClauseThought) -> bool:
+    return question.focus_role is not None and any(
+        d.role == question.focus_role and any(m.lemma == "сколько" for m in d.argument.modifiers)
+        for d in question.dependencies)
+
+
+def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
+    """The question with the number found, or ``None`` where the story does not give it."""
+    if not asks_how_many(question) or (known := lesson()) is None:
+        return None
+    told = heard((*(f for f in facts if f.clause_kind == "statement" and not f.negated), question),
+                 known.numbers)
+    if not told or not told[-1].asks or any(t.asks for t in told[:-1]):
+        return None
+    try:
+        number = known.stories.answer(told[:-1], told[-1])
+    except (NotTold, CannotBe):
+        return None
+    return replace(
+        question, focus_role=None, clause_kind="statement",
+        evidence=(*question.evidence, *_rests_on(question, facts, known.numbers), RECKONED),
+        dependencies=tuple(replace(d, argument=_so_many(d.argument, number, (
+            "accusative" if d.role == "direct_object" else "nominative")))
+                           if d.role == question.focus_role else d for d in question.dependencies))
+
+
+def _rests_on(question: ClauseThought, facts, numbers) -> tuple[str, ...]:
+    """The records that tell an amount of what is asked about, or of what those tell of."""
+    from debilgi.language.semantic_graph import proposition_key
+
+    def names(thought) -> set[str]:
+        return {d.argument.head.lemma for d in thought.dependencies}
+
+    telling = [f for f in facts if told_of(f, numbers) is not None]
+    about = names(question)
+    about |= set().union(*(names(f) for f in telling if names(f) & about))
+    return tuple(f"answer_on:{proposition_key(f)!r}" for f in telling if names(f) & about)
+
+
+def unheard(question: ClauseThought, lines, held) -> bool:
+    """An amount the person told in one of their ``lines`` (id, text) is in no record of it, and
+    it may be of what is asked: what is reckoned without it would be wrong. ``held``: (id, thought)
+    of the records."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if (known := lesson()) is None:
+        return True
+
+    def may_be(word: str) -> set[str]:
+        return {r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(word)}
+
+    asked = set().union(*(may_be(d.argument.head.surface.casefold())
+                          for d in question.dependencies))
+    kept: dict[str, list[ClauseThought]] = {}
+    for source, thought in held:
+        kept.setdefault(source, []).append(thought)
+    for source, text in lines:
+        if "?" in text or not went_past(text, kept.get(source, ()), known.numbers):
+            continue
+        words = {w for said in re.findall(r"[^\W\d_]+", text.casefold()) for w in may_be(said)}
+        if words & asked or words & set(_INSTEAD):
+            return True
+    return False
+
+
+def _so_many(thing: ConceptArgument, number: int, place: str) -> ConceptArgument:
+    """The thing asked of with its number, in the form the number asks for («3 яблока»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.scales import _counted_as
+
+    keeps = not any(r.case == "genitive" for r in DEFAULT_MORPHOLOGY.parse_word(
+        thing.head.surface.casefold()) if r.part_of_speech == "noun")
+    said, forms = thing.head.surface, sorted(_counted_as(str(number)), reverse=True)
+    if not keeps and forms != [("genitive", "plural")]:
+        # (the question has the form that goes with many: «сколько лет» — «25 лет»)
+        made = [DEFAULT_MORPHOLOGY.inflect(thing.head.lemma, case=case, number=many)
+                for case, many in forms if case == "genitive" or many == "singular"]
+        said = next(filter(None, made), said)
+    count = ConceptLexeme(str(number), str(number), "number")
+    return replace(thing, grammatical_case=place, modifiers=tuple(
+        count if m.lemma == "сколько" else m for m in thing.modifiers), head=replace(
+            thing.head, surface=said, features=tuple(sorted({
+                **dict(thing.head.features), "case": place, "count": str(number)}.items()))))
+
+
+def same_number(one: ClauseThought, other: ClauseThought, role: str) -> bool:
+    numbers = lesson().numbers
+    return len({_many(d.argument, numbers)[0] for t in (one, other) for d in t.dependencies
+                if d.role == role}) == 1
+
+
+def asked_of_both(asked) -> ClauseThought | None:
+    """«Сколько книг у Алии и Дамира?», read as asked of each, as the one question it is."""
+    from debilgi.language.joined import together
+
+    if len(asked) < 2 or not all(map(asks_how_many, asked)):
+        return None
+    return next((one for role in ("topic", "subject", "indirect_object")
+                 if (one := together(asked, role)) is not None), None)

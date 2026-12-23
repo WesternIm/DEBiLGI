@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 
+from debilgi.language.joined import BESIDE
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument
 from debilgi.reckoning.stories import _ASKED, Told
 
@@ -101,7 +102,8 @@ def told_of(thought: ClauseThought, numbers: Mapping[str, int]) -> Told | None:
             "tense") or "present")
     per = next((unit for r, a in places if r == "time" and (unit := _per(a.head.surface))), None)
     who = tuple(sorted(
-        (f"{r} {a.preposition or ''}".strip(), a.head.lemma) for r, a in places
+        (f"{r} {a.preposition or ''}".strip(), a.head.lemma) for r, a in (
+            (role.removeprefix(BESIDE), a) for role, a in places)
         if r in _WHO_PLACES and (a is not thing or bare) and a.head.lemma != each))
     return Told(verb, who, thing.head.lemma if own else None, many,
                 "" if bare or role == "manner" else role, per, each,
