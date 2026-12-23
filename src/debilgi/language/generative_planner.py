@@ -2366,7 +2366,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            thought_being_enabled() and of_being(t)) for t in asked):
+            thought_being_enabled() and (of_being(t) or t.predicate.lemma == "называться"
+                                         or offered)) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
     if not held:

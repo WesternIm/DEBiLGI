@@ -384,6 +384,7 @@ def _each(line: _Clause) -> list:
 
 def _only(line: _Line) -> ClauseThought | None:
     """«Собрание» of «Собрание в четверг»: a thing, or a state, that the time is told of."""
+    line.whose = True  # («Мой день рождения в мае»: whose it is belongs to the thing)
     i = 1 if line.word(0) == "не" else 0
     state = len(line.tokens) == i + 1 and line.reading(i, lambda r: "Prdx" in r.grammemes)
     found = None if state else line.thing(i, "nominative")

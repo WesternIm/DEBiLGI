@@ -2125,8 +2125,7 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             != dict(question.predicate.features).get("tense", "present")):
         return None
     held = _held(question, fact)
-    question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
-    question = _asks_the_number(question, held)
+    question = _asked_of(question, held)
     for dep in question.dependencies:
         if dep.role == question.focus_role:
             continue
@@ -2205,6 +2204,28 @@ def _asks_how_many(question: ClauseThought, held: dict) -> ClauseThought:
             for d in question.dependencies))
 
 
+_BECAUSE = frozenset({"из-за", "благодаря", "вследствие"})
+
+
+def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
+    """The question with its asked place where this record holds what it asks for."""
+    question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
+    question = _asks_the_number(question, held)
+    place = None
+    if question.focus_role == "cause" and "cause" not in held:
+        # («Рейс отменили из-за тумана»: what stands with «из-за» is the cause)
+        place = next((r for r, a in held.items() if a.preposition in _BECAUSE), None)
+    elif question.focus_role in {None, "manner"} and "direct_object" in held and any(
+            d.role == "manner" and d.argument.head.lemma == "чего"
+            for d in question.dependencies) and "genitive" in _cases_of(held["direct_object"]):
+        place = "direct_object"  # («Чего боится Зина?» — «грозы»)
+    if place is None:
+        return question
+    asks = question.focus_role or "manner"
+    return replace(question, focus_role=place, dependencies=tuple(
+        replace(d, role=place) if d.role == asks else d for d in question.dependencies))
+
+
 def _asks_when(question: ClauseThought) -> ClauseThought:
     """«Когда» asks for the time where a record tells one apart (``time_spans``)."""
     return replace(question, focus_role=TIME, dependencies=tuple(
@@ -2258,8 +2279,7 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     held = _held(question, fact)
     if question.focus_role == "subject" and fact.negated and not question.negated:
         return replace(fact, evidence=())  # («сколько братьев?» — «нет братьев»)
-    question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
-    question = _asks_the_number(question, held)
+    question = _asked_of(question, held)
     told = tuple(
         replace(d, argument=held[d.role]) if d.role != question.focus_role and d.role in held and (
             not question.negated and _told_more(d, held[d.role])
@@ -2270,7 +2290,8 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
         d for d in fact.dependencies if d.role == "unread" != question.focus_role or (
             d.role == TIME) and not any(
             q.role == TIME for q in question.dependencies))
-    if "subject" in held and "count" in dict(held["subject"].head.features):
+    if "subject" in held and (
+            question.focus_role == "subject" or "count" in dict(held["subject"].head.features)):
         question = replace(question, predicate=fact.predicate)  # «кто спит?»: two cats «спят»
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
@@ -2718,6 +2739,8 @@ def moves_on_records(
     if beside(question):
         return asked_of_each(question, lambda part: moves_on_records(
             part, facts, posed=posed, rules=rules, alike=alike, single=single))
+    if thought_parts_enabled() and question.predicate.lemma == "называться":
+        facts = tuple(_named_by(f, question) for f in facts)
     moves = _moves_on_records(question, facts, posed=posed, rules=rules, alike=alike,
                               single=single)
     if thought_parts_enabled():
@@ -2728,11 +2751,57 @@ def moves_on_records(
                                    single=single)
         if turned and turned[0][0] == "answer":
             return turned
+    if thought_parts_enabled() and (not moves or moves[0][0] == "unknown") and (
+            doing := _what_is_done(question, facts)) is not None:
+        return (("answer", doing),)
     if thought_whole_line_enabled() and (not moves or moves[0][0] in {"unknown", "ask"}):
         named_so = _who_is_that(question, facts)
         if named_so:
             return tuple(("answer" if len(named_so) == 1 else "conflict", t) for t in named_so)
     return moves
+
+
+def _named_by(fact: ClauseThought, question: ClauseThought) -> ClauseThought:
+    """«Я Оля» tells what one is called as «Меня зовут Оля» does."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    held = {d.role: d.argument for d in fact.dependencies}
+    name = held.get("predicate_complement")
+    if (fact.predicate.lemma != "быть" or fact.negated or set(held) != {
+            "subject", "predicate_complement"} or name.modifiers or name.postmodifiers
+            or held["subject"].head.part_of_speech != "pronoun" or not any(
+                "Name" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(name.head.lemma))):
+        return fact
+    return replace(fact, predicate=question.predicate, predicate_class=question.predicate_class)
+
+
+# what one feels, can or has is not what one does
+_NO_DOING = frozenset({"быть", "мочь", "уметь", "хотеть", "любить", "знать", "иметь", "стоить",
+                       "нравиться", "казаться", "называться", "бояться", "помнить"})
+
+
+def _what_is_done(question: ClauseThought, facts) -> ClauseThought | None:
+    """«Что делает Петя?» ← «Петя спит»: the last doing told of the one asked about, in the time
+    asked about and with all else the question names."""
+    if question.predicate.lemma not in {"делать", "сделать"} or question.negated or (
+            question.focus_role != "direct_object"):
+        return None
+    named = [d for d in question.dependencies if d.role != "direct_object"]
+    asked = next((d.argument.head.lemma for d in question.dependencies
+                  if d.role == "direct_object"), None)
+    if asked != "что" or "subject" not in {d.role for d in named}:
+        return None
+    of, last = dict(question.predicate.features), None
+    for fact in facts:
+        does, held = dict(fact.predicate.features), _held(question, fact)
+        if (fact.clause_kind == "statement" and not fact.negated and not conditional(fact)
+                and fact.predicate_class == "lexical" and fact.predicate.lemma not in _NO_DOING
+                and does.get("tense") == of.get("tense")
+                and (question.predicate.lemma == "делать" or does.get("aspect") == "perfective")
+                and all(d.role in held and _same_thing(d.argument, held[d.role]) for d in named)):
+            last = fact
+    return None if last is None else replace(
+        last, evidence=(*last.evidence, f"answer_on:{proposition_key(last)!r}"))
 
 
 def _who_is_that(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:

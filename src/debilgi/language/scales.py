@@ -168,7 +168,7 @@ class _Line:
         found = self.thing(i, "nominative" if marker else "genitive")
         if found is None or found[1] != len(self.tokens):
             return None
-        return replace(found[0], preposition=marker)
+        return _against(found[0]) if marker else found[0]
 
     def told(self, predicate, dependencies, negated=False, kind="copular") -> ClauseThought:
         asked = next((d.role for d in dependencies if self.asked and (
@@ -237,6 +237,21 @@ def _parts(tokens) -> list[tuple[list, bool]]:
     return parts + [(clause, False) for clause in clauses]
 
 
+def _against(thing: ConceptArgument) -> ConceptArgument:
+    """«(старше,) чем Оля» as «(старше) Оли»: one comparison said in two ways."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    of = dict(thing.head.features)
+    form = None if thing.modifiers else DEFAULT_MORPHOLOGY.inflect(
+        thing.head.lemma, case="genitive", **{
+            k: of[k] for k in ("number", "gender") if of.get(k)})
+    if not form:
+        return replace(thing, preposition="чем")
+    return replace(thing, preposition=None, grammatical_case="genitive", head=replace(
+        thing.head, surface=form, features=tuple(
+            (k, "genitive" if k == "case" else v) for k, v in thing.head.features)))
+
+
 def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
     """The comparisons and numbers of a line (its words, or as the parser read it) that holds
     nothing else, or ``()``."""
@@ -252,6 +267,14 @@ def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
 
     if _guess_read(text):
         return ()  # «скорее всего» compares nothing
+    if either := re.fullmatch(r"(?i)\s*(?:кто|что|как(?:ой|ая|ое|ие))\s+([^\W\d_]+),?\s*[—–:-]?\s*"
+                              r"([^,?]+?)\s+или\s+([^,?]+?)\s*\?\s*", text):
+        # «Что глубже, река или озеро?»: each of the two is offered against the other
+        how, one, other = either.groups()
+        each = [read_ordered(f"{a[:1].upper()}{a[1:]} {how}, чем {b}?", perspective)
+                for a, b in ((one, other), (other, one))]
+        return tuple(replace(t[0], evidence=(*t[0].evidence, "alternative")) for t in each) if (
+            all(len(t) == 1 for t in each)) else ()
     structure = analyze_structured_utterance(text) if isinstance(line, str) else line
     large = _written_large(structure)
     found = []
