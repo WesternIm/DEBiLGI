@@ -164,6 +164,7 @@ class Reflex:
     past: dict[tuple[str, str], list[float]] = field(default_factory=dict)
     odd: dict[str, float] = field(default_factory=dict)
     learning: bool = True
+    steady: bool = True  # what is seen to shift shifts by itself, not by the bot's own turning
     now: int = field(init=False, default=0)
     things: list[_Thing] = field(init=False, default_factory=list)
     orders: deque = field(init=False, default_factory=deque)
@@ -205,7 +206,7 @@ class Reflex:
                 thing.out = 0
             thing.path.append((seen.x, seen.y))
             thing.look, thing.size = seen.look, seen.size
-            if self.learning:
+            if self.learning and self.steady:
                 for ahead in {1, self.body.delay}:
                     self.lead.learn(thing.path, ahead, thing.size)
             if (kind := self._kind(seen.look)) != thing.kind:
@@ -226,6 +227,15 @@ class Reflex:
     def moment(self, frame: Iterable[Seen], felt: Iterable[Felt] = (),
                dice: random.Random | None = None) -> tuple[float, float] | None:
         """What is seen and felt now; gives the place to press, or nothing."""
+        self.look(frame, felt)
+        if (wish := self.wish(dice)) is None:
+            return None
+        x, y = self.lead.place(wish[0].path, self.body.delay)
+        self.throw(*wish, x, y)
+        return x, y
+
+    def look(self, frame: Iterable[Seen], felt: Iterable[Felt] = ()) -> None:
+        """Take in what is seen and felt."""
         self.now += 1
         changed = self._see(frame)
         for one in felt:
@@ -235,6 +245,9 @@ class Reflex:
             if thing.chain:
                 self._wonder(thing.chain[-1][1][0], "let be", 0)
             self._hand_back(thing, 0.0 if thing.out else self._best(self._state(thing)))
+
+    def wish(self, dice: random.Random | None = None) -> tuple[_Thing, tuple[str, str]] | None:
+        """The thing it would press now, and how it looks to it; the others are let be."""
         busy = {id(o.thing) for o in self.orders}
         best = None
         for thing in self.things:
@@ -246,16 +259,18 @@ class Reflex:
             sure = thing.drawn[1] * self._aim(thing)
             gain = 2 * sure - 1 - self._worth(state)
             if gain > 0 and (best is None or gain > best[0]):
-                best = gain, thing, state, sure
+                best = gain, thing, state
             thing.chain.append((self.now, state))
         if best is None:
             return None
-        _, thing, state, sure = best
+        _, thing, state = best
         thing.chain.pop()
-        x, y = self.lead.place(thing.path, self.body.delay)
+        return thing, state
+
+    def throw(self, thing: _Thing, state: tuple[str, str], x: float, y: float) -> None:
+        """A press is on its way: it will land by itself."""
         sure = self.habits.hope(*state, "press") * self._aim(thing)
         self.orders.append(Order(self.now, x, y, thing, state, sure))
-        return x, y
 
     def _aim(self, thing: _Thing) -> float:
         """How likely a press on it lands near enough, by how the last such guesses would have."""
