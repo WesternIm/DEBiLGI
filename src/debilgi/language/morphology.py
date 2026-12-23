@@ -8,6 +8,7 @@ import logging
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import pairwise
 from os.path import commonprefix
 from typing import Any
 
@@ -230,10 +231,28 @@ def _keep_unknown_word_lemma(
                 stem = stem[:-1]
         return not plain.startswith(stem)
 
-    if not any(item.lemma == surface for item in readings):
-        return readings
-    kept = [item for item in readings if not rewritten(item)]
-    return kept or readings
+    if any(item.lemma == surface for item in readings):
+        readings = [item for item in readings if not rewritten(item)] or readings
+    return _guessed_no_further(surface, readings)
+
+
+def _guessed_no_further(surface: str, readings: list[MorphologicalReading]):
+    """What the predictor guesses of a word nobody told it about, without what it makes up: no «ё»
+    that was not written («шейдер», not «шейдёр»); not the few old plurals on «-а» where the same
+    word fits as one («воркера» is one worker, «доктора» are many); and whether the thing is alive
+    is open, so its plural may be done to as well as do («пишет логи»)."""
+    if "ё" not in surface:
+        readings = [r for r in readings if "ё" not in (r.lemma or "")] or readings
+    one = {r.lemma for r in readings if r.number == "singular" and r.case == "genitive"}
+    readings = [r for r in readings if not (
+        r.number == "plural" and r.gender == "masculine" and surface.endswith(("а", "я"))
+        and r.lemma in one)]
+    told = {(r.lemma, r.case, r.number) for r in readings}
+    return readings + [
+        replace(r, case="accusative", animacy="inanimate", score=r.score / 2,
+                grammemes=r.grammemes - {"nomn", "anim"} | {"accs", "inan"})
+        for r in readings if r.part_of_speech == "noun" and r.number == "plural"
+        and r.case == "nominative" and (r.lemma, "accusative", "plural") not in told]
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,10 +376,36 @@ class RussianMorphology:
 
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
         # what the book of talk says is not cached with the dictionary: it may be read anew
-        return _likelier_doing(self._parse_word(word))
+        readings = self._parse_word(word)
+        if readings and readings[0].corrected_form and not self._is_used(readings[0]):
+            readings = self._parse_word(word, corrected=False)
+        return _likelier_doing(readings)
+
+    def slip_of(self, word: str) -> str | None:
+        """The word people use that this one, in no dictionary, is one keystroke away from."""
+        if self._analyzer is None or self.knows(word):
+            return None
+        meant = self._spelling_correction(normalize_word(word))
+        readings = self.parse_word(word) if meant else ()
+        return meant if readings and readings[0].corrected_form == meant else None
+
+    def _is_used(self, reading: MorphologicalReading) -> bool:
+        """A word no dictionary has is a slip for a known one only when people use that one:
+        «кортошка» is «картошка», and «воркер» is a word of its own, since nobody talks of any
+        «волкер»."""
+        from debilgi.config import thought_heard_enabled
+        from debilgi.language.heard_forms import form_key, heard
+
+        if not thought_heard_enabled():
+            return True
+        book = heard()
+        if book is None:  # nothing is known of what people say; a surname is no slip even so
+            return not all("Surn" in item.tag
+                           for item in self._analyzer.parse(reading.corrected_form))
+        return form_key(reading.corrected_form) in book.common
 
     @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
-    def _parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
+    def _parse_word(self, word: str, corrected: bool = True) -> tuple[MorphologicalReading, ...]:
         normalized = normalize_word(word)
         if not normalized or self._analyzer is None:
             return ()
@@ -397,7 +442,7 @@ class RussianMorphology:
                 parsed,
             )
         ):
-            spelling_correction = self._spelling_correction(analysis_form)
+            spelling_correction = self._spelling_correction(analysis_form) if corrected else None
             if spelling_correction is not None:
                 corrected_form = spelling_correction
                 parsed = self._analyzer.parse(spelling_correction)
@@ -533,6 +578,14 @@ class RussianMorphology:
                 # «у Аружан»: a woman's name on a consonant keeps one form in every case
                 result[i] = tuple(replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
                                   for r in result[i] for case in sorted(asked))
+        for i, (options, after) in enumerate(pairwise(alternatives)):
+            if options and not any(r.is_known for r in options) and (likely := tuple(
+                    r for r in options if r.part_of_speech == "adjective" and r.case and any(
+                        n.part_of_speech == "noun" and not _feature_mismatches(
+                            r, n, ("case", "number", "gender")) for n in after))):
+                # «глокая куздра»: what nobody knows, in one form with the thing after it, says
+                # what that thing is like
+                result[i] = likely
         return tuple(result)
 
     def _contextual_readings(

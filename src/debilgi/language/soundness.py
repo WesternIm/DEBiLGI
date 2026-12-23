@@ -345,6 +345,15 @@ def _strange(word) -> bool:
     return not any(r.is_known for r in _readings(word))
 
 
+def _describes(word, head) -> bool:
+    """«Мемная картинка»: in the form of a quality, and in the very form of the thing after it.
+    Two words that agree show each other's place, though nobody knows one of them."""
+    form, thing = dict(word.features), dict(head.features)
+    alike = ("case", "number") if form.get("number") == "plural" else ("case", "number", "gender")
+    return word.part_of_speech == "adjective" and all(
+        form.get(k) and form.get(k) == thing.get(k) for k in alike)
+
+
 def _written_as_names(text: str) -> frozenset[str]:
     """The words with a capital that do not open a sentence."""
     from debilgi.language.unread_parts import sentences_of
@@ -365,6 +374,7 @@ def _by_words(thought, names):
                     r.is_known for r in _readings(w)) for w in (head, *argument.modifiers)):
             yield "no_word"  # «спс»
         if any(_strange(w) and w.surface.casefold() not in names
+               and not (w in argument.modifiers and _describes(w, head))
                for w in (*argument.modifiers, *argument.postmodifiers)) or (
                 _strange(head) and head.surface.casefold() not in names
                 and not argument.preposition and d.role not in {

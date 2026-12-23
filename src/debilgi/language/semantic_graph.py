@@ -671,6 +671,24 @@ def _in_full(text, *, spelled: bool = True):
         text, StructuredUtterance) else full
 
 
+def _without_slips(text):
+    """(``DEBILGI_THOUGHT_HEARD``) The line with slips of the finger put right («кортошку»)."""
+    from debilgi.config import thought_heard_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if not thought_heard_enabled():
+        return text
+    line = text.text if isinstance(text, StructuredUtterance) else text
+
+    def right(match):
+        meant = DEFAULT_MORPHOLOGY.slip_of(match[0])
+        return match[0] if meant is None else (
+            meant.capitalize() if match[0][:1].isupper() else meant)
+    put = re.sub(r"[^\W\d_]{5,}", right, line)
+    return text if put == line else analyze_structured_utterance(put) if isinstance(
+        text, StructuredUtterance) else put
+
+
 def _apart(text):
     """(``DEBILGI_THOUGHT_APART``) The line with words written together set apart."""
     from debilgi.language.run_together import apart
@@ -710,6 +728,14 @@ def read_thoughts(
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
     text = _apart(text)
+    found = _read_full(text, perspective=perspective, heard=heard, before=before)
+    if not found and (put := _without_slips(text)) is not text:
+        # a word nobody knows may be a word of its own, so the line is read as written first
+        found = _read_full(put, perspective=perspective, heard=heard, before=before)
+    return found
+
+
+def _read_full(text, *, perspective, heard, before) -> tuple[ClauseThought, ...]:
     if (full := _in_full(text)) is not text:
         # what people mostly write for another word («ток» for «только») may be the word itself:
         # where the line says nothing with the other one, it is read as it is written
