@@ -231,7 +231,9 @@ class Driver:
     @classmethod
     def load(cls, folder: Path) -> Driver:
         kept = json.loads((folder / "hand.json").read_text())
-        return cls(Hand.from_dict(kept), Reflex.load(folder / "reflex.json"),
+        chained = "chain" in json.loads((folder / "reflex.json").read_text())
+        mind = Chain if chained else Reflex
+        return cls(Hand.from_dict(kept), mind.load(folder / "reflex.json"),
                    miss=kept["miss"], usual=kept["usual"])
 
     def moment(self, frame: Iterable[Seen], pointer: tuple[float, float],

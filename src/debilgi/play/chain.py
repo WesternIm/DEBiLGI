@@ -10,10 +10,12 @@ Learned: whether anything can be taken, by which turns of the button, and what b
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from debilgi.play.reflex import Felt, Reflex, _Thing
 from debilgi.play.sight import Seen
@@ -35,6 +37,7 @@ class Chain(Reflex):
     held: _Thing | None = field(init=False, default=None)
     down: bool = field(init=False, default=False)
     done: tuple | None = field(init=False, default=None)  # a deed whose outcome is not seen yet
+    sure: bool = field(init=False, default=False)  # it knows that outcome, and need not try it
     upset: bool = field(init=False, default=False)  # it is otherwise than it was thought
     since: tuple = field(init=False, default=())  # where the pointer and the things then were
 
@@ -83,7 +86,7 @@ class Chain(Reflex):
         others = [t for t in self.things if not t.out and t is not self.held]
         if not others:
             return None
-        if self.done:  # what came of the last deed shows when it moves
+        if self.done and not self.sure:  # what came of the last deed shows when it moves
             x, y = self.since[:2] if self.since else (0.0, 0.0)
             far = [t for t in others if math.hypot((t.path[-1][0] - x) / t.size[0],
                                                    (t.path[-1][1] - y) / t.size[1]) > FAR + 0.5]
@@ -123,35 +126,58 @@ class Chain(Reflex):
 
     def _turned(self, order: _Turn, good: bool | None) -> None:
         self.body.landed(self.now - order.at)
+        if self.done:  # it did not go away from there, so that came as it thought
+            self._know(*self.done, self._now())
         now, self.down, self.since = self._now(), not self.down, ()
         if good is not None:
             self._know(now, order.state[1], 1 if good else -1)
             self.held, self.done = None, None
             return
         came = self.came.get((now, order.state[1]), {})
-        sure = next(iter(came)) if len(came) == 1 and sum(came.values()) > STEADY else None
-        self.done = (now, order.state[1]) if not isinstance(sure, tuple) else None
-        if self.done is None:  # it knows what comes of this, and looks on the way if it is so
-            self.held = None if sure[0] == -1 else (
-                self.held if self.held and self.held.kind == sure[0] else order.thing)
+        self.done, self.sure = (now, order.state[1]), False
+        if len(came) == 1 and sum(came.values()) > STEADY and isinstance(
+                then := next(iter(came)), tuple):
+            # it knows what comes of this, and sees on its way whether it is so
+            mine = [t for t in (self.held, order.thing) if t and t.kind == then[0]]
+            self.sure = then[0] == -1 or bool(mine)
+            if self.sure:
+                self.held = mine[0] if mine else None
 
     def _know(self, now: Now, kind: int, then) -> None:
         if not self.learning:
             return
         came = self.came.setdefault((now, kind), {})
         if then not in came and sum(came.values()) > STEADY:
-            # it is not as it was: neither this deed nor, when it was an end that proved otherwise,
-            # any that ended so; what the hands can do is not doubted for that
+            # An end that proves otherwise puts all known ends in doubt. What the hands can do is
+            # not doubted for that, nor is a deed that comes out now so, now so, new each time.
             ends = isinstance(then, int) or all(isinstance(one, int) for one in came)
-            for deed, known in self.came.items():
-                if deed == (now, kind) or ends and any(isinstance(one, int) for one in known):
-                    self.tried[deed] = self.tried.get(deed, 0.0) * GONE
+            for deed, known in self.came.items() if ends else ():
+                if any(isinstance(one, int) for one in known):
+                    self.tried[deed] = GONE
                     for one in known:
                         known[one] *= GONE
         for one in came:
             came[one] *= OLD
         came[then] = came.get(then, 0.0) + 1
         self.tried[now, kind] = self.tried.get((now, kind), 0.0) + 1
+
+    # -- kept between lives -----------------------------------------------------------------------
+    def save(self, path: Path) -> None:
+        Reflex.save(self, path)
+        kept = json.loads(path.read_text())
+        kept["chain"] = [[*now, kind, self.tried[now, kind], list(came.items())]
+                         for (now, kind), came in self.came.items()]
+        path.write_text(json.dumps(kept))
+
+    @classmethod
+    def load(cls, path: Path) -> Chain:
+        old = Reflex.load(path)
+        new = cls(old.lead, old.body, old.habits, old.kinds, old.waits, old.past)
+        for held, down, kind, tried, came in json.loads(path.read_text()).get("chain", ()):
+            new.tried[(held, down), kind] = tried
+            new.came[(held, down), kind] = {
+                then if isinstance(then, int) else tuple(then): often for then, often in came}
+        return new
 
 
 @dataclass(frozen=True, slots=True)
