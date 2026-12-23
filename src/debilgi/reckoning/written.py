@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.reckoning.asked import lesson_path
+from debilgi.reckoning.heaps import Tree
 from debilgi.reckoning.signs import NotKnown, Signs
 
 WRITTEN = "written:"
@@ -93,6 +94,8 @@ def answered(text: str) -> str | None:
     if "?" not in text or (known := signs()) is None or not known.same:
         return None
     text = _spelled(text)
+    if (row := long_row(text, known)) is not None:
+        return row or None
     try:
         lines = lines_of_signs(text, known)
         for _, (start, stop) in lines if len(lines) > 1 else ():
@@ -124,6 +127,52 @@ def answered(text: str) -> str | None:
         return None
     said = said.removesuffix(known.same).strip().replace("( ", "(").replace(" )", ")")
     return f"{said} {known.same} {found}"
+
+
+def long_row(text: str, known: Signs) -> str | None:
+    """«1 + 2 + 3 + … + 100», «1 + 2 + 3 + 4 и так до ста», a hundred numbers written out: a row,
+    done by a short way where one is found. ``""``: a row, but how it goes on is not known."""
+    from debilgi.reckoning import rows
+
+    sign = "|".join(map(re.escape, known.means))
+    found = re.search(rf"(?<![\w.,/^)])\d+(?:\s*(?:{sign})\s*\d+)+(?![\w(]|[.,]\d)", text)
+    if found is None:
+        return None
+    signs_in = set(re.findall(sign, found[0]))
+    terms = [int(n) for n in re.findall(r"\d+", found[0])]
+    rest, last = text[found.end():], None
+    if gap := re.match(rf"\s*({sign})\s*(?:\.{{2,}}|…)\s*({sign})\s*(\d+)(?![\w(]|[.,]\d)", rest):
+        signs_in |= {gap[1], gap[2]}
+        last, rest = int(gap[3]), rest[gap.end():]
+    elif more := re.match(r"(?i)\s*,?\s*(?:\.{2,}|…|и\s)(?:[^\W\d_]+\s+)*?до\s+(\w+)", rest):
+        # («и так до ста»: the last one is a hundred)
+        last, rest = _named(more[1]), rest[more.end():]
+        if last is None:
+            return ""
+    elif len(terms) < rows.LONG:
+        return None
+    if len(signs_in) != 1 or _goes_on(rest) or not (
+            _stands_alone(text[:found.start()], -1) and _stands_alone(rest, 0)) or re.search(
+                r"\d", text[:found.start()] + rest):
+        return ""
+    (one,) = signs_in
+    whole = rows.whole_row(terms, last, known.means[one])
+    if whole is None:
+        return "" if last is not None else None
+    said = f" {one} ".join([*map(str, terms[:3]), "…", str(terms[-1] if last is None else last)])
+    way = "" if whole.way is None else f" {known.same} " + known.say(whole.way.with_names(
+        {name: Tree(str(many)) for name, many in whole.given}))
+    return f"{said}{way} {known.same} {whole.whole}"
+
+
+def _named(word: str) -> int | None:
+    """«ста» is a hundred: how the lesson names the numbers."""
+    from debilgi.reckoning.asked import lesson
+    from debilgi.reckoning.hearing import _number
+
+    if word.isdecimal():
+        return int(word)
+    return None if (known := lesson()) is None else _number(word, known.numbers)
 
 
 def _around(text: str, taken) -> str:

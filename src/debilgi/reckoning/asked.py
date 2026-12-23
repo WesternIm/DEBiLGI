@@ -61,8 +61,12 @@ def _learnt(path: Path, _changed: int) -> Lesson:
     numbers: dict[str, int] = {}
     stories, cases = Stories(), []
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("@"):  # the rhyme one counts by
-            numbers = number_words(line[1:].split())
+        if line.startswith("@"):  # the rhyme one counts by; «@ 100 сто»: what a number is called
+            first, *words = line[1:].split()
+            if first.isdigit():
+                numbers |= dict.fromkeys(words, int(first))
+            else:
+                numbers = number_words([first, *words])
         elif line.startswith("#"):  # each part of the lesson stands on the ones before it
             stories.add(cases)
             cases = []

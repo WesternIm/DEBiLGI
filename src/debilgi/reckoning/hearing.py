@@ -27,7 +27,10 @@ def number_words(count: Iterable[str]) -> dict[str, int]:
 
 def _many(argument: ConceptArgument, numbers: Mapping[str, int]) -> tuple[int | str | None, bool]:
     """(how many, whether anything is said of it)"""
-    for word in (*argument.modifiers, *argument.postmodifiers):
+    words = (*argument.modifiers, *argument.postmodifiers)
+    if sum(w.surface.isdigit() or _number(w.surface, numbers) is not None for w in words) > 1:
+        return None, True  # («двадцать пять»: how two words go together is not known)
+    for word in words:
         if word.surface.isdigit():
             return int(word.surface), True
         if word.lemma == "сколько":
