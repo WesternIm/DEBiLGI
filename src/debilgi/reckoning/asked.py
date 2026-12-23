@@ -21,7 +21,15 @@ from debilgi.language.productive_nlg import (
     ConceptLexeme,
     SemanticDependency,
 )
-from debilgi.reckoning.hearing import _INSTEAD, _many, heard, number_words, told_of, went_past
+from debilgi.reckoning.hearing import (
+    _INSTEAD,
+    _many,
+    heard,
+    left_open,
+    number_words,
+    told_of,
+    went_past,
+)
 from debilgi.reckoning.stories import CannotBe, NotTold, Stories, Told
 
 ENV_LESSON = "DEBILGI_RECKONING_LESSON"
@@ -73,11 +81,12 @@ def told_in(story: str, question: str, numbers) -> tuple[list[Told], Told] | Non
     thoughts = []
     for sentence in re.split(r"(?<=[.!?])\s+", f"{story.strip()} {question.strip()}"):
         found = read_thoughts(sentence, perspective="other")
-        if went_past(sentence, found, numbers):
+        if not found or went_past(sentence, found, numbers):
             return None
         thoughts += found
     told = heard(thoughts, numbers)
-    if not told or not told[-1].asks or any(t.asks for t in told[:-1]):
+    if not told or not told[-1].asks or any(t.asks for t in told[:-1]) or (
+            left_open(thoughts, told, numbers)):
         return None
     return told[:-1], told[-1]
 
@@ -94,7 +103,8 @@ def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
         return None
     facts = [f for f in facts if f.clause_kind == "statement" and not f.negated]
     told = heard((*facts, question), known.numbers)
-    if not told or not told[-1].asks or any(t.asks for t in told[:-1]):
+    if not told or not told[-1].asks or any(t.asks for t in told[:-1]) or left_open(
+            [*facts, question], told, known.numbers):
         return None
     try:
         number = known.stories.answer(told[:-1], told[-1])
@@ -117,6 +127,8 @@ def _could_not(told: Told | None, facts, numbers) -> ClauseThought | None:
 
     fact = next((f for f in facts if told and (t := told_of(f, numbers)) is not None and (
         t.verb, t.many, t.holders) == (told.verb, told.many, told.holders)), None)
+    if fact is None and told and 0 <= told.doing < len(facts):
+        fact = facts[told.doing]  # («не могла купить 3 булки по 60»: what is paid follows of it)
     if fact is None or fact.predicate.lemma == "быть" or not any(
             d.role == "subject" for d in fact.dependencies):
         return None
@@ -168,7 +180,17 @@ def unheard(question: ClauseThought, lines, held) -> bool:
     for source, thought in held:
         kept.setdefault(source, []).append(thought)
     keys = {proposition_key(t) for _, t in held}
+    about = False  # the line before told of what is asked
     for source, text in lines:
+        words = {w for said in re.findall(r"[^\W\d_]+", text.casefold()) for w in may_be(said)}
+        named = bool(words & asked)
+        does = any(r.part_of_speech == "verb" for w in re.findall(r"[^\W\d_]+", text.casefold())
+                   for r in DEFAULT_MORPHOLOGY.parse_word(w)[:1])
+        if "?" not in text and does and (named or about) and source not in kept and any(
+                not read_thoughts(s, perspective="user") for s in re.split(
+                    r"(?<=[.!?])\s+", text) if re.search(r"\w", s)):
+            return True  # («Он съел почти все груши», and no word of it was understood)
+        about = named and source in kept
         if "?" in text or not went_past(text, kept.get(source, ()), known.numbers):
             continue
         # (what was told before in the same words is kept once, by the line that told it first)
@@ -176,7 +198,6 @@ def unheard(question: ClauseThought, lines, held) -> bool:
                  for t in read_thoughts(s, perspective="user") if proposition_key(t) in keys]
         if not went_past(text, (*kept.get(source, ()), *again), known.numbers):
             continue
-        words = {w for said in re.findall(r"[^\W\d_]+", text.casefold()) for w in may_be(said)}
         if words & asked or words & set(_INSTEAD):
             return True
     return False

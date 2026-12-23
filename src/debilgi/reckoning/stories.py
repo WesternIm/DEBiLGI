@@ -25,6 +25,7 @@ from debilgi.reckoning.heaps import Tree, Turns, find, trees, unlike
 
 NOW, START, NOTHING = "now", "start", "nothing"
 _ASKED = "?"
+EACH = "каждый"
 _PROBES = (211, 340, 517)  # what a letter may be, to see whether anything hangs on it
 
 
@@ -129,6 +130,11 @@ def _plainly(story, asked: Told) -> tuple[tuple[Told, ...], Told]:
             told, each=one, holders=tuple(h for h in told.holders if h[1] != one))
 
     story, asked = tuple(map(of_one, story)), of_one(asked)
+    if asked.thing and not asked.unit and len(asked.holders) == 1 and asked.holders[0][1] == EACH:
+        # («… между 3 детьми. Сколько получил каждый?»: each of those that were counted)
+        others = {t.thing for t in story if t.many is not None and t.thing != asked.thing}
+        if len(others) == 1:
+            asked = replace(asked, each=others.pop(), holders=())
     if asked.unit:
         return story, asked
     owners = {h for t in story if t.thing == asked.thing and not t.unit for _, h in t.holders}
@@ -311,8 +317,18 @@ class Stories:
         first = {}
         for told in story:
             first.setdefault(told.doing, told)
-        return tuple(replace(t, each=first[t.doing].thing) if t.place in self.of_each
-                     and not t.unit and first[t.doing] is not t else t for t in story)
+        def priced(told: Told) -> Told:
+            """«купила 3 булки по 60» says what «одна булка стоит 60» does, where a formula goes
+            from the one amount and the other."""
+            bought = _key(first[told.doing])
+            of_one = next((eval_name(n) for f in self.formulas if name_of(bought) in f.tree.names
+                           for n in f.tree.names if eval_name(n)[3]), None)
+            told = replace(told, each=first[told.doing].thing)
+            return told if of_one is None else replace(
+                told, verb=of_one[0], place=of_one[1], holders=())
+
+        return tuple(priced(t) if t.place in self.of_each and not t.unit
+                     and first[t.doing] is not t else t for t in story)
 
     # answering
 
@@ -534,7 +550,7 @@ class Stories:
                 last = max(by.values(), key=story.index)
                 used += by.values()
                 story.insert(story.index(last) + 1, Told(
-                    verb, tuple(sorted(holders)), thing, many, place))
+                    verb, tuple(sorted(holders)), thing, many, place, doing=last.doing))
         return tuple(story), used
 
     def _not_priced(self, story, used, who: str, thing: str | None) -> Told | None:

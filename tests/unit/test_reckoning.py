@@ -102,7 +102,7 @@ def test_tasks_the_lesson_never_told_are_solved_and_none_is_answered_wrong():
     for _, story, question, wanted in rows("reckoning_exam.txt"):
         got = solve(known, story, question)
         counts["right" if got == wanted else "silent" if got in "?!" else f"{story} {got}"] += 1
-    assert set(counts) <= {"right", "silent"} and counts["right"] >= 228
+    assert set(counts) <= {"right", "silent"} and counts["right"] >= 268
 
 
 @pytest.mark.parametrize("story, question, wanted", [
@@ -254,6 +254,8 @@ def test_who_he_is_was_named_before(text, doer):
     ("2^3 + 1 = ?", None), ("Сколько будет 100 - 20%?", None), ("√9 + 16 = ?", None),
     ("Сколько будет минус 5 + 8?", None), ("Сколько будет корень из 9 + 16?", None),
     ("Сколько будет 2 + 3 в квадрате?", None), ("2x + 4 = 10, чему равен x?", None),
+    ("Сколько будет 1 + 2 + 3 + 4 и так до ста?", None), ("1 + 2 + 3 и так далее?", None),
+    ("1+2+3+...+100?", None),
     ("Сколько будет «2 + 3»?", "2 + 3 = 5"), ("2 + 3 - это сколько?", "2 + 3 = 5"),
     # what is given is put in its place in the formula
     ("F = m * a. m = 5, a = 10. Чему равно F?", "F = 50"),
@@ -286,6 +288,24 @@ def test_a_sum_is_taken_whole_or_not_at_all(asked_so, said):
 ])
 def test_sorts_of_a_thing_are_held_apart(story, question, wanted):
     assert solve(asked.lesson().stories, story, question) == wanted
+
+
+@pytest.mark.parametrize("line, done_to_it", [
+    ("Повар взял половину яиц.", "?"), ("Повар взял все яйца.", "?"), ("Яйца разбились.", "?"),
+    ("Повар положил ещё столько же.", "?"), ("Повар взял половину.", "?"),
+    ("Он взял почти все яйца.", "?"), ("Повар любит яйца.", "24"), ("Повар спит.", "24"),
+])
+def test_what_was_done_and_not_understood_leaves_the_answer_open(line, done_to_it):
+    assert solve(asked.lesson().stories, f"В корзине 24 яйца. {line}",
+                 "Сколько яиц в корзине?") == done_to_it
+
+
+def test_a_line_not_understood_beside_the_heap_stops_the_reckoning():
+    (question,) = read("Сколько груш осталось у Пети?")
+    facts = [("e1", t) for t in read("У Пети было 10 груш.")]
+    told = [("e1", "У Пети было 10 груш.")]
+    assert asked.unheard(question, [*told, ("e2", "Он съел почти все груши.")], facts)
+    assert not asked.unheard(question, [*told, ("e2", "круто")], facts)
 
 
 def test_a_range_is_not_its_first_number():

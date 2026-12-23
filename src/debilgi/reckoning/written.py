@@ -113,7 +113,8 @@ def answered(text: str) -> str | None:
         rest = re.findall(r"[^\W\d_]+", around.casefold())
         if re.fullmatch(r"\d+-\d+", text[start:stop]) and rest and not any(map(_asks, rest)):
             return None  # («9-5 работаешь?»: from nine to five)
-        if not (_stands_alone(text[:start], -1) and _stands_alone(text[stop:], 0)):
+        if not (_stands_alone(text[:start], -1) and _stands_alone(text[stop:], 0)) or (
+                _goes_on(text[stop:])):
             return None
         said = line.split(f" {known.same} ")[0]  # («2 + 2 = 5?»: it is what it is)
         found = known.reckon(said)
@@ -130,6 +131,17 @@ def _around(text: str, taken) -> str:
     for start, stop in taken:
         text = text[:start] + " " * (stop - start) + text[stop:]
     return text
+
+
+def _goes_on(after: str) -> bool:
+    """«1 + 2 + 3 и так до ста»: more is said of the sum behind it than was understood."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    rest = re.split(r"[.!?]", after, maxsplit=1)[0]
+    return "…" in after or bool(re.match(r"(?i)\s*,?\s*и\s", after)) or any(
+        r.part_of_speech in {"preposition", "number"} and not _asks(word)
+        for word in re.findall(r"[^\W\d_]+", rest.casefold())
+        for r in DEFAULT_MORPHOLOGY.parse_word(word)[:1])
 
 
 def _stands_alone(side: str, at: int) -> bool:

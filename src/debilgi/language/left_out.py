@@ -309,6 +309,19 @@ _JOINS = re.compile(r"(?i)\s*,\s*(?:(?:а|и|но|да|зато)\s+)?|\s+(?:и|�
 SAME_DOER = "same_doer"
 
 
+def _as_many_more(piece: str, who) -> str:
+    """«вышли 6 человек, а вошли 4»: four of those counted before."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.scales import _counted_as
+
+    said = re.fullmatch(r"(?:а\s+|и\s+|потом\s+)*(\w+)\s+(\d+)", piece.strip().casefold())
+    if said is None or not any(m.part_of_speech == "number" for m in who.modifiers):
+        return ""
+    case, number = min(_counted_as(said[2]))
+    thing = DEFAULT_MORPHOLOGY.inflect(who.head.lemma, case=case, number=number)
+    return f"{said[1].capitalize()} {said[2]} {thing}." if thing else ""
+
+
 def by_the_same(line: str, thoughts, read, has) -> tuple:
     """«Петя отдал Оле ключ, а потом нашёл хлеб»: the thoughts of a line and, where a doing in it
     names no one who does it, that doing by whoever did the one before. ``has`` reads a clause of
@@ -345,6 +358,10 @@ def by_the_same(line: str, thoughts, read, has) -> tuple:
                 # («Саша нашла»: the doing tells who is meant by a name that is his and hers)
                 who = replace(who, head=replace(who.head, features=tuple(sorted({
                     **dict(who.head.features), "gender": form["gender"]}.items()))))
+            continue
+        if not own and who is not None and (many := _as_many_more(piece, who)) and len(
+                more := has(many)) == 1:
+            found.append(more[0])
             continue
         if not own and doing[0].lemma in {"быть", "было"} and re.match(
                 r"(?i)(?:\w+\s)?у\s", piece) and len(alone := has(piece)) == 1 and (

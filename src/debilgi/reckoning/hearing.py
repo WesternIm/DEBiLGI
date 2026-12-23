@@ -238,6 +238,49 @@ def _meant(instead: str, people: list[tuple[str, str | None]]) -> tuple[str, ...
     return next(((who,) for who, sex in reversed(people) if sex in {of, None}), (_ASKED,))
 
 
+def left_open(thoughts: list[ClauseThought], told: list[Told], numbers: Mapping[str, int]) -> bool:
+    """Something was done with what is asked about, and how much of it was not heard: «взял
+    половину яиц», «груши сгнили», «положил ещё столько же». To go on as if nothing had been done
+    is to give a wrong number. ``told``: what ``heard`` made of the thoughts, the question last."""
+    (question, *_), asked = [t for t in thoughts if t.clause_kind == "question"][-1:], told[-1]
+    where = next((d.argument for d in question.dependencies if _many(d.argument, numbers)[1]), None)
+    if where is None or asked.thing is None:
+        return False
+    meant, about = _may_be(where), False
+    counted = {t.thing for t in told if t.many is not None}
+    for doing, thought in enumerate(thoughts):
+        if thought is question or thought.negated:
+            continue
+        own = [t for t in told if t.doing == doing]
+        if thought.predicate_class == "copular" or thought.predicate.lemma == "быть":
+            about = any(t.thing == asked.thing for t in own)
+            continue
+        lasts = dict(thought.predicate.features).get("aspect") == "imperfective"
+        loose = [(role, a) for role, a in map(_as_counted, thought.dependencies)
+                 if role not in {"manner", "time", MEASURE} and not _many(a, numbers)[1]]
+        for role, thing in loose:
+            named = [w for w in (thing.head, *thing.postmodifiers) if meant & frozenset(
+                r.lemma for r in _nouns(w.surface.casefold()))]
+            if not named or lasts and (role == "subject" or thought.semantic_time.tense != "past"):
+                continue
+            if named[0] is not thing.head or role != "direct_object":
+                return True
+        things = [a for r, a in loose if r == "direct_object" and not a.preposition]
+        if about and not lasts and not any(t.many is not None for t in own) and (
+                dict(thought.predicate.features).get("transitivity") == "transitive") and (
+                    not things or all(a.head.lemma not in counted and not meant & _may_be(a)
+                                      and a.head.part_of_speech != "pronoun" for a in things)):
+            return True  # said right after them, it may be of them («съел половину»)
+        about = any(t.thing == asked.thing for t in own)
+    return False
+
+
+def _nouns(word: str):
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return [r for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.part_of_speech == "noun"]
+
+
 def went_past(line: str, thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> bool:
     """An amount of the line is in none of its thoughts: a part of the story was not heard, and
     what is reckoned without it would be wrong."""
