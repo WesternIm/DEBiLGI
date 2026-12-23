@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from os.path import commonprefix
 
 import numpy as np
 
@@ -26,6 +27,7 @@ from debilgi.language.morphology import (
     deictic_person,
     person_cell,
 )
+from debilgi.language.no_doer import done_to_by_none, needed_of_none, nobodys, of_none
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -97,6 +99,8 @@ class MeaningRecord:
     # rests on besides their word
     origin: str = ""
     rests_on: tuple[str, ...] = ()
+    # (``DEBILGI_THOUGHT_REVISION``) the message it was told in last, and where in it
+    told_last: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,7 +426,8 @@ def read_thought(
         role = "location" if _complement_role(preposition).startswith("location") else "topic"
     elif case == "dative":
         role = "indirect_object"
-    elif case in {None, "nominative"} and "subject" not in roles:
+    elif case in {None, "nominative"} and "subject" not in roles and not (
+            nobodys(thought) and token.lemma == "что"):
         role, case = "subject", "nominative"
     else:
         role, case = "direct_object", case or "accusative"
@@ -989,6 +994,10 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
 
         if being := read_being(text, perspective):
             return being
+        from debilgi.language.applied import every_such
+
+        if all_so := every_such(line, perspective):
+            return all_so
     if thought_parts_enabled():
         from debilgi.config import thought_conditions_enabled
         from debilgi.language.applied import as_condition
@@ -2142,6 +2151,23 @@ def _counted(token, tokens, dependencies) -> list | None:
     return None
 
 
+def _so_many_of_those(token, tokens, doing: ConceptLexeme, dependencies) -> bool:
+    """«Оля нашла ещё 2»: a number said with nothing after it, to a doing that is done to
+    something: so many of what was spoken of."""
+    from debilgi.config import thought_fragments_enabled
+
+    after = next((t for t in tokens if t.index > token.index and t.surface[:1].isalnum()), None)
+    before = tokens[token.index - 1] if token.index else None
+    if any(t.surface.strip(".,!?…:;) \"»") for t in tokens if t.index > token.index):
+        return False  # («составляет 20 %»: a mark of what they are, and not of what was spoken of)
+    return thought_fragments_enabled() and token.part_of_speech == "number" and after is None and (
+        before is not None and before.part_of_speech not in {"preposition", "number"}
+        and (token.surface.isdigit() or token.surface.isalpha())  # («15.03.2026» counts nothing)
+        and dict(doing.features).get("transitivity") == "transitive"
+        and not any(d.role in {"direct_object", "indirect_object", "action_complement"}
+                    for d in dependencies))
+
+
 def _counted_subject(tokens, held) -> list:
     """The one noun right after a number (``DEBILGI_THOUGHT_FRAGMENTS``), as the subject."""
     from debilgi.config import thought_fragments_enabled
@@ -2589,6 +2615,14 @@ def _put(thought: ClauseThought, old: ConceptArgument, new: ConceptArgument) -> 
         else d for d in thought.dependencies))
 
 
+def _of_one_root(a: str, b: str) -> bool:
+    """«Закрыто?» and «открыто», «добрый?» and «недобрый»: words that only open otherwise are of
+    one thing, so what is the one is not the other."""
+    a, b = (w[:-2] if w.endswith(("ый", "ий", "ой")) else w for w in (a, b))
+    shared = len(commonprefix((a[::-1], b[::-1])))
+    return shared >= 3 and shared >= 0.6 * max(len(a), len(b))
+
+
 def _corrected_by(question: ClauseThought, fact: ClauseThought,
                   asked: ClauseThought) -> ClauseThought | None:
     """A yes/no question set right by a record about the same one that holds something else in
@@ -2600,6 +2634,8 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
             or dict(fact.predicate.features).get("tense", "present")
             != dict(question.predicate.features).get("tense", "present")):
         return None
+    from debilgi.config import thought_parts_enabled
+
     held = {d.role: d.argument for d in fact.dependencies}
     if not {d.role for d in question.dependencies} <= set(held):
         return None  # what else the record holds (when: «теперь») does not matter here
@@ -2608,6 +2644,13 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
     if len(other) != 1 or other[0] == "subject":
         return None
     role = other[0]
+    if thought_parts_enabled() and role == "predicate_complement" and "adjective" in {
+            next(d.argument for d in question.dependencies
+                             if d.role == role).head.part_of_speech,
+            held[role].head.part_of_speech} and not _of_one_root(next(
+                d.argument for d in question.dependencies if d.role == role).head.lemma,
+                held[role].head.lemma):
+        return None  # that Oleg is a doctor, or tall, says nothing of whether he is clever
     if _COMPARED in held[role].head.features and role == "predicate_complement" or (
             role == "comparison"):
         return None  # that he is older than someone says nothing of «старый?», nor of others
@@ -2997,6 +3040,12 @@ def moves_on_records(
                                    single=single)
         if turned and turned[0][0] == "answer":
             return turned
+    if thought_apply_enabled() and (not moves or moves[0][0] == "unknown") and (
+            other := _with_whom(question)) is not None:
+        kept = _moves_on_records(other, facts, posed=posed, rules=rules, alike=alike,
+                                 single=single)
+        if kept and kept[0][0] == "answer":
+            return kept
     if thought_parts_enabled() and (not moves or moves[0][0] == "unknown") and (
             doing := _what_is_done(question, facts)) is not None:
         return (("answer", doing),)
@@ -3067,6 +3116,18 @@ def _who_is_that(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
             found.setdefault(proposition_key(fact), replace(fact, evidence=(
                 *question.evidence, f"answer_on:{proposition_key(fact)!r}")))
     return tuple(found.values())
+
+
+def _with_whom(question: ClauseThought) -> ClauseThought | None:
+    """«Где ключ?» may be answered by who has it («Ключ у Пети»)."""
+    where = next((d for d in question.dependencies if d.role == "location"), None)
+    if question.predicate.lemma != "быть" or question.focus_role != "location" or where is None or (
+            where.argument.head.lemma != "где"):
+        return None
+    who = ConceptArgument(ConceptLexeme("кто", "кого", "pronoun", (("case", "genitive"),)),
+                          preposition="у", grammatical_case="genitive")
+    return replace(question, focus_role="topic", dependencies=tuple(
+        SemanticDependency("topic", who) if d is where else d for d in question.dependencies))
 
 
 def _the_other_way(question: ClauseThought) -> ClauseThought | None:
@@ -3152,9 +3213,15 @@ def _moves_on_records(
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
         return [("step", f) for f in used if _identities((f,))]
 
+    from debilgi.config import thought_apply_enabled
+
     told = facts
     if single is not None:
         # facts in told order: what a later word said the other way of no longer stands
+        if thought_apply_enabled():
+            from debilgi.language.aftermath import lived_through
+
+            facts = lived_through(facts, alike)  # («пошла в сад»: so she is there)
         facts = standing_facts(facts)
         from debilgi.config import thought_being_enabled
 
@@ -3225,15 +3292,15 @@ def _moves_on_records(
 
             if (changed := changed_with(question, facts)) is not None:
                 return (("guess" if "guess" in changed.evidence else "answer", changed),)
-    from debilgi.config import thought_apply_enabled
-
-    if thought_apply_enabled() and not applying and not answers and not corrections:
+    if thought_apply_enabled() and not applying and not answers:
         from debilgi.language.applied import applied
 
         # what was told of its kind, or under a condition that is met, answers of the one
         if taken := applied(question, with_held if single is None else (
                 *facts, *(f for f in with_held if f.clause_kind == CONTENT_ROLE))):
-            answers, corrections, asks = search((*facts, *taken))
+            # (what was told of the one itself sets the question right before what follows does)
+            answers, following, asks = search((*facts, *taken))
+            corrections = corrections or following
     if len(answers) > 1 and (named := {
             k: v for k, v in answers.items() if _says_what_it_is(question, v[0])}):
         answers = named  # what it is comes before what it is like
@@ -4438,7 +4505,7 @@ def parse_proposition(
               and not (marker_free and t.semantic_role == "pragmatic_marker")]
     if len(finite) > 1:
         return None
-    predicate = finite[0] if finite else None
+    predicate = finite[0] if finite else needed_of_none(c, tokens) if language else None
     auxiliary = None
     if future_auxiliary and predicate is not None and predicate.lemma == "быть":
         actions = [t for t in tokens if "INFN" in t.grammemes and t.lemma != "быть"]
@@ -4462,7 +4529,10 @@ def parse_proposition(
             and not (thought_parts_enabled() and person_source is not None and dict(
                 person_source.grammatical_features).get("number") == "plural")
             and (person_source is None or dict(person_source.grammatical_features).get(
-                "person") in {None, "third"})):
+                "person") in {None, "third"})
+            # («что удалось поймать?»: it asks what was done to, no one does it)
+            and not (language and tokens[c.question_target_index].lemma == "что" and any(
+                "INFN" in t.grammemes for t in tokens) and of_none(person_source, c, tokens))):
         # (roles) «кто пьёт кофе?», «кто живёт в Москве?»: the analyzer saw no subject, and the
         # asked word in the nominative is the doer asked about; a noun it saw as the object
         # («кофе», which reads nominative too) is not taken for the doer. A verb of the first
@@ -4532,6 +4602,12 @@ def parse_proposition(
         # it for its subject; no thought is better than «Влад зовёт тебя». The «есть» of having
         # does not change with number («у тебя есть друзья?»)
         return None
+    if predicate is not None and predicate.part_of_speech == "predicate":
+        subjects = []  # «хлопать надо двумя руками»: nothing there does the needing
+    if language and len(subjects) == 1 and not c.direct_object_indices and done_to_by_none(
+            subjects[0], person_source, tokens):
+        # («масло класть не понадобится»: it is what is put, and nobody does the needing)
+        demoted, subjects = (subjects[0].index,), []
     if len(subjects) > 1:
         return None
     objects = tuple(c.direct_object_indices)
@@ -4594,6 +4670,8 @@ def parse_proposition(
             or any(i < person_source.index for i in (
                 *c.direct_object_indices, *c.indirect_object_indices))):
         subject = unnamed
+    elif language and of_none(person_source, c, tokens):
+        subject = None  # «мне пришлось уйти»: nobody does it, it befalls one
     elif fallback_subject and may_do(fallback_subject, person_source) and not (
             _so_around(person_source, tokens) or _none_there(
                 fallback_subject, person_source, tokens)):
@@ -4622,7 +4700,7 @@ def parse_proposition(
             grammatical_case="nominative" if language else None)
     else:
         return None
-    dependencies = [SemanticDependency("subject", subject)]
+    dependencies = [SemanticDependency("subject", subject)] if subject is not None else []
     if auxiliary is not None:
         used.update((auxiliary.index, predicate.index))
         predicate_lexeme = replace(
@@ -4883,6 +4961,9 @@ def parse_proposition(
             continue
         elif (counted := _counted(token, tokens, dependencies)) is not None:
             dependencies = counted
+        elif _so_many_of_those(token, tokens, predicate_lexeme, dependencies):
+            dependencies.append(SemanticDependency("direct_object", ConceptArgument(
+                _lexeme(token, perspective, possessive_deixis))))
         else:
             return None
     if tree and action_index is not None:
@@ -4901,6 +4982,8 @@ def parse_proposition(
                 ("mood", "conditional"),
             ),
         )
+    if subject is None and not dependencies:
+        return None  # «не повезло!»: of whom, or of what, is not said
     return ClauseThought(
         predicate_lexeme,
         tuple(dependencies),

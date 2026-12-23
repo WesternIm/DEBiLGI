@@ -1340,12 +1340,17 @@ class SafeMentionReplyService:
                 from debilgi.config import (
                     thought_dispute_enabled,
                     thought_numbers_enabled,
+                    thought_parts_enabled,
                     thought_revision_enabled,
                 )
+                from debilgi.language.left_out import WHO_BEFORE
 
                 if thought_numbers_enabled() and "сколько" in context.written_prompt.casefold():
                     context = replace(
                         context, own_lines=await self._proposition_memory.own_lines(event))
+                if thought_parts_enabled() and WHO_BEFORE.search(context.written_prompt):
+                    context = replace(context, lines_before=(
+                        await self._proposition_memory.lines_before(event)))
                 if thought_dispute_enabled() or thought_revision_enabled():
                     # (dispute) where people here keep one thing: another thing there, even
                     # without «нет», says otherwise

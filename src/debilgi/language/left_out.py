@@ -485,6 +485,7 @@ _WHOSE = {"его": ("singular", {"masculine", "neuter"}), "её": ("singular", 
           "ее": ("singular", {"feminine"}), "их": ("plural", None)}
 
 
+WHO_BEFORE = re.compile(r"(?i)\b(он|она|они|него|неё|нее|ему|ей|них|им)\b")
 _WHO = {"он": ("singular", "masculine"), "она": ("singular", "feminine"), "они": ("plural", None)}
 
 
@@ -496,7 +497,7 @@ def who_it_was(line: str, thoughts) -> tuple:
     """«Петя дома. Потом он ушёл.»: who «он» is was named before, in the same message. It is put in
     where one alone can be meant; where two can, it stays open."""
     thoughts, told = tuple(thoughts), []
-    if len(thoughts) < 2 or not re.search(r"(?i)\b(он|она|они|него|неё|нее|ему|ей|них|им)\b", line):
+    if len(thoughts) < 2 or not WHO_BEFORE.search(line):
         return thoughts
     for thought in thoughts:
         roles = {d.role for d in thought.dependencies}
@@ -522,6 +523,12 @@ def who_it_was(line: str, thoughts) -> tuple:
                         and ("direct_object" not in roles and d.role == "subject"
                              or features.get("animacy") == "animate")):
                     meant[one.head.lemma] = one if role in _SPOKEN_OF else None
+            # («Маша пошла в школу, потом она уехала»: who does things is no school)
+            someone = [k for k, one in meant.items() if one is not None and dict(
+                one.head.features).get("animacy") == "animate"]
+            if d.role == "subject" and thought.predicate.lemma != "быть" and len(someone) == 1 and (
+                    all(one is None for k, one in meant.items() if k not in someone)):
+                meant = {someone[0]: meant[someone[0]]}
             if len(meant) != 1 or None in meant.values():
                 places.append(d)
                 continue

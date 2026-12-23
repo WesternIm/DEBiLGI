@@ -283,9 +283,13 @@ def test_a_sum_is_taken_whole_or_not_at_all(asked_so, said):
     ("У Пети было 7 красных яблок и 4 зелёных яблока. Петя отдал Оле 2 красных яблока.",
      "Сколько зелёных яблок осталось у Пети?", "4"),
     ("Повар съел 2 тарелки супа и 3 тарелки каши.", "Сколько тарелок каши съел повар?", "3"),
-    # out of what he took them was not said
     ("В бочке было 80 литров воды. Садовник взял 25 литров воды.",
+     "Сколько литров воды осталось в бочке?", "55"),
+    # out of which of them he took it was not said
+    ("В бочке было 80 литров воды. В баке было 60 литров воды. Садовник взял 25 литров воды.",
      "Сколько литров воды осталось в бочке?", "?"),
+    # (found, they are not out of the heap told of)
+    ("У Глеба было 20 шаров. Клоун нашёл 7 шаров.", "Сколько шаров у Глеба?", "20"),
 ])
 def test_sorts_of_a_thing_are_held_apart(story, question, wanted):
     assert solve(asked.lesson().stories, story, question) == wanted

@@ -2370,6 +2370,13 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             for t in r.conclusions):
         return ()
     heard = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    if context.lines_before:  # («Маша в саду.» … «Где она?»)
+        from debilgi.language.left_out import who_it_was
+
+        before = [t for said in context.lines_before
+                  for t in read_thoughts(said, perspective="user")]
+        heard = who_it_was(context.written_prompt or context.prompt, (*before, *heard))[
+            len(before):]
     asked = [t for t in heard if t.clause_kind == "question"]
     told = [t for t in heard if t.clause_kind == "statement"]
     from debilgi.config import thought_either_enabled, thought_scales_enabled
@@ -2435,7 +2442,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         # (revision) the records in the order they were told, and the places people here keep
         # one thing in: what a later word said the other way, or put another thing in, stands
         held = sorted(held, key=lambda item: (
-            item[0].source_event_id == now, _told_order(item[0].source_event_id)))
+            item[0].source_event_id == now, _told_order((item[0].told_last or (
+                item[0].source_event_id,))[0]), (item[0].told_last or (0, 0))[1]))
         single = frozenset((verb, role) for verb, role, _ in context.single_places)
     moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                              alike=alike if vectors is not None else None, single=single)

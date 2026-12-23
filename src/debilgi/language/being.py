@@ -477,8 +477,9 @@ def of_being(thought: ClauseThought) -> bool:
 def no_ones(thought: ClauseThought) -> bool:
     """A state that is somewhere or with someone, and that no one does («холодно»)."""
     from debilgi.config import thought_being_enabled
+    from debilgi.language.no_doer import nobodys
 
-    return thought_being_enabled() and of_being(thought) and all(
+    return nobodys(thought) or thought_being_enabled() and of_being(thought) and all(
         d.role != "subject" for d in thought.dependencies)
 
 

@@ -142,6 +142,23 @@ def count_meaning_evidence(rows) -> MeaningSupport:
     )
 
 
+def _place_in(text: str, thought) -> int:
+    """Where in a message a thought of it is told: after the last of its words, in the sentence
+    that has most of them."""
+    from debilgi.language.unread_parts import sentences_of
+
+    words = {w.surface.casefold() for w in (thought.predicate, *(
+        d.argument.head for d in thought.dependencies)) if w.surface}
+    best, passed = (0, 0), 0
+    for sentence in sentences_of(text) or [text]:
+        said = [w.casefold() for w in re.findall(r"[^\W_]+", sentence)]
+        met = [i for i, w in enumerate(said) if w in words]
+        if met and len(words & set(said)) >= best[0]:  # (told twice, it is told the later time)
+            best = (len(words & set(said)), passed + met[-1])
+        passed += len(said)
+    return best[1]
+
+
 def _written(event: Event) -> str:
     """The message as written, its capitals kept (names are known by them)."""
     from debilgi.language.entities import render_message_content
@@ -187,6 +204,7 @@ def _takes_back(event: Event) -> bool:
     return False
 
 
+_LINES_BEFORE = 3  # how far back «он» may have been named
 _WHOSE_WORDS = frozenset({"его", "её", "ее", "их"})
 
 
@@ -1423,6 +1441,7 @@ class PropositionMemory:
                 # list;
                 # a clause about anything else («народу было тьма») waits for a line of its own
                 from debilgi.language.being import of_being
+                from debilgi.language.no_doer import nobodys
 
                 # (a reason told is told as well as what it brought: «…, потому что сосед шумел»)
                 caused = {proposition_key(t) for r in extract_meanings(structure, event.event_id)
@@ -1431,7 +1450,7 @@ class PropositionMemory:
                         if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or (
                             _of_unheard_name(t, structure, _written(event))) or (
                             proposition_key(t) in caused) or (
-                            thought_being_enabled() and of_being(t)) or any(
+                            thought_being_enabled() and of_being(t)) or nobodys(t) or any(
                             e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
                             d.role == "subject" and unnamed_doer(d.argument)
                             for d in t.dependencies))
@@ -1500,6 +1519,8 @@ class PropositionMemory:
                 # must not come back as a report about the one asked (stage 4.32).
                 records = [r for r in records if not _asks_only(r.text)]
             thoughts.extend(t for record in records for t in record.conclusions)
+        if thought_parts_enabled() and thoughts:
+            thoughts = await self._of_whom_before(event, thoughts)
         from debilgi.language.lexicon import LexiconService
 
         canon = await LexiconService.for_meaning(self._database).canonical_lemmas(event.guild_id)
@@ -2848,7 +2869,10 @@ class PropositionMemory:
                     )
                 )
                 times[claim.claim_id] = claim.source_time
-        from debilgi.config import thought_knowledge_enabled
+        from debilgi.config import thought_knowledge_enabled, thought_revision_enabled
+
+        if thought_revision_enabled():
+            result = await self._where_told(event, result)
 
         if thought_knowledge_enabled():
             # (knowledge) only what stands now: not what the person has since said otherwise
@@ -2870,6 +2894,26 @@ class PropositionMemory:
                 tuple((r["source_time"], thought_from_data(json.loads(r["thought_json"])),
                        r["source_event_id"]) for r in said), event.actor_id)
         return tuple(result)
+
+    async def _where_told(self, event: Event, records: list) -> list:
+        """The records with the message each was told in last and its place there: «Маша пошла в
+        сад. Маша пошла в школу.» are told one after the other, and what was said again («Маша
+        пошла в сад») is told anew."""
+        claimed = [r.claim_ids[0] for r in records if r.claim_ids]
+        if not claimed:
+            return records
+        marks = ",".join("?" * len(claimed))
+        last = {row["claim_id"]: (row["source_event_id"], json.loads(row["payload_json"]))
+                for row in await self._database.fetchall(
+                    f"""SELECT x.claim_id, x.source_event_id, e.payload_json
+                        FROM meaning_evidence x JOIN events e ON e.event_id = x.source_event_id
+                        WHERE x.claim_id IN ({marks}) AND x.actor_id = ? AND e.occurred_at < ?
+                        ORDER BY e.occurred_at, x.source_event_id""",
+                    (*claimed, event.actor_id, event.utc_timestamp.isoformat()))}
+        return [r if not r.claim_ids or r.claim_ids[0] not in last else replace(r, told_last=(
+            last[r.claim_ids[0]][0], _place_in(
+                str(last[r.claim_ids[0]][1].get("content") or ""), r.conclusions[0])))
+            for r in records]
 
     async def _deleted_messages(self, event: Event) -> frozenset[str]:
         """The messages of this channel their writers (or moderators) deleted, by the event id
@@ -2950,6 +2994,30 @@ class PropositionMemory:
             ),
         )
         return tuple(EventRepository._from_row(row) for row in rows)
+
+    async def _of_whom_before(self, event: Event, thoughts: list) -> list:
+        """«Мария в саду.» and, in a message of its own, «Она держит яблоко.»: who «она» is was
+        said just before by the same person. Where someone else has spoken since, or two could be
+        meant, it stays open."""
+        from debilgi.language.left_out import WHO_BEFORE, who_it_was
+
+        line = _written(event) or event.meaning.text
+        if not WHO_BEFORE.search(line) or source_kind(event) == "corpus_form":
+            return thoughts
+        before = [t for said in await self.lines_before(event)
+                  for t in read_thoughts(said, perspective="user")]
+        return list(who_it_was(line, (*before, *thoughts))[len(before):]) if before else thoughts
+
+    async def lines_before(self, event: Event) -> tuple[str, ...]:
+        """What the same person said just before, with no one but the agent speaking since."""
+        lines: list[str] = []
+        for turn in reversed(await self.recent_conversation(event)):
+            if turn.event_type == EventType.BOT_REPLIED:
+                continue
+            if turn.actor_id != event.actor_id or len(lines) == _LINES_BEFORE:
+                break
+            lines.append(_written(turn) or turn.meaning.text)
+        return tuple(reversed(lines))
 
     async def _observe_dialogue(self, event: Event) -> None:
         retained = await self._database.fetchone(

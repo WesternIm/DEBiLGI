@@ -49,25 +49,95 @@ def _one(argument: ConceptArgument) -> tuple:
             tuple(m.lemma for m in argument.postmodifiers))
 
 
+def every_such(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
+    """«Все синие добрые», «Каждый богатый щедрый», «Все животные живые»: two words and nothing
+    between, the first names a kind, by what they are or by what they are like, the second tells
+    of all of it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    said = re.fullmatch(r"\s*([^\W\d_]+)\s+([^\W\d_]+)(?:\s*[-—–]\s*(?:это\s+)?|\s+)([^\W\d_]+)"
+                        r"\s*([.!?]?)\s*", text)
+    if said is None:
+        return ()
+    every, kind, told = said[1].casefold(), said[2], said[3]
+
+    def readings(word: str, *parts: str) -> list:
+        return [r for r in DEFAULT_MORPHOLOGY.parse_word(word.casefold())
+                if r.part_of_speech in parts and r.is_known and r.case == "nominative"
+                and "ADJS" not in r.grammemes and "Apro" not in r.grammemes]
+
+    def share(part: str) -> float:
+        return sum(r.score for r in DEFAULT_MORPHOLOGY.parse_word(told.casefold())
+                   if r.part_of_speech == part)
+
+    if not readings(told, "adjective") or share("noun") > share("adjective"):
+        return ()  # «все кошки — животные»: that is what they are
+    alls = [r for r in DEFAULT_MORPHOLOGY.parse_word(every)
+            if r.lemma in _EVERY and r.case == "nominative"]
+    for whole in alls:
+        # a thing where the word may be one («животные»), what it is like where it may not
+        for is_ in (*readings(kind, "noun"), *readings(kind, "adjective")):
+            for so in readings(told, "adjective"):
+                if not is_.number == so.number == whole.number or is_.number == "singular" and (
+                        so.gender != is_.gender or whole.gender != is_.gender):
+                    continue
+
+                def word(reading, surface: str) -> ConceptLexeme:
+                    return ConceptLexeme(reading.lemma, surface.casefold(), reading.part_of_speech,
+                                         tuple(sorted(reading.features().items())))
+
+                return (ClauseThought(
+                    ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)),
+                    (SemanticDependency("subject", ConceptArgument(
+                        word(is_, kind), (word(whole, every),), grammatical_case="nominative")),
+                     SemanticDependency("predicate_complement", ConceptArgument(
+                         word(so, told), grammatical_case="nominative"))),
+                    confidence=0.86, predicate_class="copular",
+                    clause_kind="question" if said[4] == "?" else "statement"),)
+    return ()
+
+
 def is_a(fact: ClauseThought) -> tuple[ConceptArgument, str] | None:
-    """(one, its kind) of «Карп это рыба», «Асель врач»."""
+    """(one, its kind) of «Карп это рыба», «Асель врач»; and of «Боб синий», what it is like."""
     one, kind = _role(fact, "subject"), _role(fact, "predicate_complement")
     if (one is None or kind is None or fact.clause_kind != "statement"
             or fact.predicate_class != "copular" or not _present(fact)
             or len(fact.dependencies) != 2 or kind.preposition or kind.postmodifiers
-            or kind.head.part_of_speech != "noun" or one.head.part_of_speech != "noun"
+            or kind.head.part_of_speech not in {"noun", "adjective"}
+            or one.head.part_of_speech != "noun" and not (
+                one.head.part_of_speech == "adjective" and _of_all(one))
             or "indeclinable" in dict(kind.head.features)
-            or any(m.part_of_speech == "number" or m.lemma in _EVERY
-                   for a in (one, kind) for m in a.modifiers)):
+            or any(m.part_of_speech == "number" or m.lemma in _EVERY and (a is kind or len(
+                a.modifiers) > 1) for a in (one, kind) for m in a.modifiers)):
         return None
-    return one, kind.head.lemma
+    return replace(one, modifiers=() if _of_all(one) else one.modifiers), kind.head.lemma
+
+
+def _of_all(thing: ConceptArgument) -> bool:
+    return len(thing.modifiers) == 1 and thing.modifiers[0].lemma in _EVERY
+
+
+def _may_differ(link: ClauseThought) -> bool:
+    """«Врачи умные» has its exceptions; «Все врачи умные» and «Кошки — млекопитающие» do not."""
+    return not _of_all(_role(link, "subject")) and (
+        _role(link, "predicate_complement").head.part_of_speech != "noun")
+
+
+def _is_too(fact: ClauseThought, one: ConceptArgument) -> ClauseThought:
+    """What is told of a kind by «be», of one of them: «Олег умный» of «Все врачи умные»."""
+    from debilgi.language.semantic_graph import _agreeing_with
+
+    return replace(fact, dependencies=tuple(replace(d, argument=one if d.role == "subject" else (
+        replace(d.argument, head=_agreeing_with(d.argument.head, one.head))))
+        for d in fact.dependencies))
 
 
 def _of_kind(fact: ClauseThought, conditional: bool = False) -> tuple[str, bool] | None:
     """(the kind, told of all of it) of «Рыбы дышат жабрами», «Каждый студент сдаёт экзамен»."""
     kind = _role(fact, "subject")
     if (kind is None or kind.preposition or kind.postmodifiers or not _present(fact)
-            or kind.head.part_of_speech != "noun" or kind.head.entity_kind == "name"
+            or kind.head.part_of_speech not in {"noun", "adjective"}
+            or kind.head.entity_kind == "name"
             or any(d.role in {"time", "unread"} for d in fact.dependencies)
             or any(w.lemma in _NOW for d in fact.dependencies
                    for w in (d.argument.head, *d.argument.modifiers))):
@@ -265,7 +335,10 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
 
     links: dict = {}  # which one → (itself, [(kind, the record)])
     for fact in facts:
-        if not fact.negated and (link := is_a(fact)) is not None and link[0].head.lemma != link[1]:
+        if fact.negated:
+            continue
+        link = is_a(fact)
+        if link is not None and link[0].head.lemma != link[1]:
             links.setdefault(_one(link[0]), (link[0], []))[1].append((link[1], fact))
     lines = []  # (one, kind, the records that say so), nearer kinds first
     for one, kinds in links.values():
@@ -282,12 +355,19 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
     general: dict = {}  # kind → what was told of it, the later word first
     for fact in reversed(facts) if lines else ():
         if fact.clause_kind == "statement" and fact.predicate.lemma in doings and (
-                of := _of_kind(fact)) is not None and is_a(fact) is None:
+                of := _of_kind(fact)) is not None and (fact.negated or is_a(fact) is None):
             general.setdefault(of[0], []).append((fact, of[1]))
+    for one, _kind, why in lines if "быть" in doings else ():
+        if len(why) > 1:  # «Барсик — кошка», «Кошки — животные»: so is he
+            guess = any(map(_may_differ, why[1:])) or any("guess" in f.evidence for f in why)
+            add(replace(_is_too(why[-1], one), evidence=_based_on(
+                why, *(("guess",) if guess else ())), confidence=round(
+                    min(f.confidence for f in why) * (0.5 if guess else 0.8), 3)))
     for one, kind, why in lines:
         for fact, every in general.get(kind, ()):
             used = (*why, fact)
-            guess = not every or any("guess" in f.evidence for f in used)
+            guess = not every or any("guess" in f.evidence for f in used) or any(
+                map(_may_differ, why[1:]))
             add(replace(_said_of(fact, kind, one), evidence=_based_on(
                 used, *(("guess",) if guess else ())), confidence=round(
                     min(f.confidence for f in used) * (0.5 if guess else 0.8), 3)))

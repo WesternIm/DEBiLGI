@@ -869,6 +869,9 @@ class RussianMorphology:
 
         if thought_reading_enabled():
             score += _by_form_and_place(index, candidate, alternatives)
+            if candidate.part_of_speech == "preposition" and candidate.score > 0.9 and any(
+                    r.case in self.expected_cases(surface) for r in next_options):
+                score += 1.20  # «все по домам пошли»: what it calls for stands after it
         return score
 
     def near_known_words(self, word: str) -> tuple[str, ...]:
