@@ -534,6 +534,10 @@ def realize_thought(
     if written := next((e for e in thought.evidence if e.startswith("written:")), None):
         # (numbers) an answer in signs is said in signs («2 + 3 = 5»)
         return (ProductiveSurface(written[len("written:"):], ("subject",), 1.0, "written"),)
+    if any(d.role == "measure" for d in thought.dependencies):
+        from debilgi.language.measured import say_measured
+
+        return say_measured(thought, lambda t: realize_thought(t, patterns, limit=limit))
     condition = next((d for d in thought.dependencies if d.role == "condition"), None)
     if condition is not None:
         # what holds only under a condition is never said without it

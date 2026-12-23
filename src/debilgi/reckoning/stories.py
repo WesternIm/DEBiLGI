@@ -47,9 +47,21 @@ class Told:
     per: str | None = None  # «4 километра в час»
     each: str | None = None  # «одна груша»: what one of is told of
     asks: bool = False
+    beside: str | None = None  # «на 6 больше»: told beside another heap, and how
+    than: str | None = None  # whose that other heap is
+    lasts: bool = False  # «сидело 8 воробьёв»: it goes on, and nothing changes by it
+    doing: int = -1  # which doing of the story tells it
+
+    @property
+    def unit(self) -> str | None:
+        return self.per or self.each
 
 
 def _places(told: Told):
+    if told.beside:  # what such words mean does not hang on the doing
+        return [(f"|{told.beside}", who) for _, who in told.holders]
+    if " " in told.place:  # «купил 2 груши за 4 рубля»: to the roubles it does another thing
+        return [(f"{told.verb}/{place} {told.place}", who) for place, who in told.holders]
     return [(f"{told.verb}/{place}", who) for place, who in told.holders]
 
 
@@ -57,6 +69,8 @@ def _places(told: Told):
 # a tree of «had» and «n», or does nothing to them
 Effect = str | Tree
 _EFFECTS: tuple[Effect, ...] = (NOW, START, NOTHING, *unlike(trees(("had", "n"), 2)))
+# «на 6 больше»: how many there are comes of another heap and what was said
+_BESIDE: tuple[Effect, ...] = unlike(trees(("other", "n"), 2))
 
 
 @dataclass(frozen=True)
@@ -93,10 +107,49 @@ def _tie(one: Told, other: Told) -> frozenset:
                      if x is not None and x == y)
 
 
+def _side(told: Told, side: str) -> str | None:
+    return dict(told.holders).get(side[4:]) if side.startswith("who:") else getattr(told, side)
+
+
+def _plainly(story, asked: Told) -> tuple[tuple[Told, ...], Told]:
+    """The story with what its shape leaves to be seen. «Билет стоит 300», and tickets are counted:
+    it is told of one of them. «Улетело 3 воробья», and there is one heap of them: they were of
+    it. The same goes for what is asked («каждый внук», «сколько осталось?»)."""
+    story = tuple(story)
+    counted = {t.thing for t in (*story, asked) if t.many is not None and not t.unit}
+
+    def of_one(told: Told) -> Told:
+        one = next((h for _, h in told.holders if h in counted and h != told.thing), None)
+        return told if one is None or told.unit or told.many is None else replace(
+            told, each=one, holders=tuple(h for h in told.holders if h[1] != one))
+
+    story, asked = tuple(map(of_one, story)), of_one(asked)
+    if asked.unit:
+        return story, asked
+    owners = {h for t in story if t.thing == asked.thing and not t.unit for _, h in t.holders}
+    bare = [t for t in story if t.thing == asked.thing and not t.holders and not t.unit]
+    if asked.holders and len(asked.holders) == 1:
+        # «В автобусе ехало 20. На остановке вышли 6»: the stop is no heap of people
+        whose = asked.holders[0][1]
+        passing = {h for t in story if t.thing == asked.thing and t.place == "subject"
+                   and t.holders and not t.lasts and not t.verb.startswith("быть ")
+                   for p, h in t.holders if p.startswith("location") and h != whose}
+        owners -= passing
+    else:
+        whose, passing = next(iter(owners), ""), set()
+    if owners - {whose} or not (bare or passing or not asked.holders):
+        return story, asked
+    return tuple(replace(t, holders=(("", whose),)) if t in bare or (
+        t.thing == asked.thing and {h for _, h in t.holders} & passing) else t for t in story), (
+            asked if asked.holders else replace(asked, holders=(("", whose),)))
+
+
 @dataclass
 class Stories:
     effects: dict[str, Effect] = field(default_factory=dict)
     formulas: list[Formula] = field(default_factory=list)
+    skeleton: Tree | None = None  # «so many of a thing for one of another», whatever the words
+    of_each: set[str] = field(default_factory=set)  # «6 рядов по 4»: places that say so
     together: Tree | None = None
     turns: Turns = field(default_factory=Turns)
 
@@ -111,11 +164,13 @@ class Stories:
 
     def add(self, cases) -> None:
         """More cases: words not known yet get their meaning, those known keep theirs."""
-        cases = [(tuple(story), asked, answer) for story, asked, answer in cases]
+        cases = [(*_plainly(story, asked), answer) for story, asked, answer in cases]
         single = [c for c in cases if len({who for _, who in c[1].holders}) == 1]
         self._learn_effects(single)
         rest = [c for c in single if not self._comes_out(c)]
         self._learn_formulas(rest)
+        self._learn_skeleton()
+        self._learn_of_each([c for c in rest if not self._answered(c)])
         pairs = [c for c in cases if c not in single and len(c[1].holders) == 2]
         if pairs:
             self.together = find([({"one": a, "other": b}, answer) for story, asked, answer in pairs
@@ -131,12 +186,22 @@ class Stories:
 
     def _learn_effects(self, cases) -> None:
         """Each word its effect, so that every case comes out. A word for which more than one
-        would do stays unknown; a case no effects fit is of another sort and left out."""
+        would do stays unknown; a case no effects fit is of another sort and left out. What one
+        round settles, the next stands on."""
+        known = -1
+        while known < len(self.effects):
+            known = len(self.effects)
+            self._learn_round(cases)
+
+    def _learn_round(self, cases) -> None:
         open_ = []
         for story, asked, answer in cases:
             who, thing = asked.holders[0][1], asked.thing
+            if asked.unit or not any(t.thing == thing and not t.unit and (
+                    who in {h for _, h in t.holders}) for t in story):
+                continue  # his heap was not told of: it comes of other things
             words = {place for t in (*story, asked) for place, h in _places(t)
-                     if h == who and t.thing == thing and place not in self.effects}
+                     if h == who and t.thing == thing and self._effect(place, t) is None}
             open_.append((sorted(words), (story, asked, answer)))
         # words that meet each other in cases are settled together
         groups: list[tuple[set, list]] = []
@@ -157,8 +222,8 @@ class Stories:
     def _fitting(self, words, cases) -> list[dict[str, Effect]]:
         """All ways to give the words effects with which every case comes out."""
         needs = [({p for t in (*c[0], c[1]) for p, h in _places(t)
-                   if h == c[1].holders[0][1] and t.thing == c[1].thing} & set(words), c)
-                 for c in cases]
+                   if h == c[1].holders[0][1] and t.thing == c[1].thing
+                   and self._effect(p, t) is None} & set(words), c) for c in cases]
         words = sorted(words, key=lambda w: -sum(w in n for n, _ in needs))
         found: list[dict[str, Effect]] = [{}]
         done: set = set()
@@ -167,7 +232,7 @@ class Stories:
             ready = [c for n, c in needs if word in n and n <= done]
             grown = []
             for so_far in found:
-                for effect in _EFFECTS:
+                for effect in _BESIDE if word.startswith("|") else _EFFECTS:
                     tried = {**so_far, word: effect}
                     trial = Stories({**self.effects, **tried}, turns=self.turns)
                     if all(trial._comes_out(c) for c in ready):
@@ -196,29 +261,76 @@ class Stories:
                 ties = here if ties is None else ties & here
             self.formulas.append(Formula(out, tree, frozenset(ties)))
 
+    def _learn_skeleton(self) -> None:
+        """What formulas of other words have in common: so many of a thing go with one of another
+        («3 рубля» with «одна груша», «4 километра» with «час»). Where two different doings show
+        the same tree over the same ties, the words are not what it hangs on."""
+        seen: dict[int, tuple[Tree, set]] = {}
+        for formula in self.formulas:
+            if len(formula.tree.names) != 2 or formula.out[2] or formula.out[3]:
+                continue
+            keys = {name: eval_name(name) for name in formula.tree.names}
+            rate = next((n for n, k in keys.items() if k[2] or k[3]), None)
+            count = next((n for n, k in keys.items() if not (k[2] or k[3])), None)
+            if rate is None or count is None:
+                continue
+            out = name_of(formula.out)
+            ties = {(a, b, *t) for a, b, t in formula.ties} | {
+                (b, a, t[1], t[0]) for a, b, t in formula.ties}
+            if not {(rate, count, u, "thing") for u in ("per", "each")} & ties or (
+                    rate, out, "thing", "thing") not in ties:
+                continue
+            tree = formula.tree.with_names({rate: Tree("rate"), count: Tree("count")})
+            known = next((k for k, (t, _) in seen.items() if not unlike((t, tree))[1:]), len(seen))
+            seen.setdefault(known, (tree, set()))[1].add(keys[rate][0])
+        for tree, words in seen.values():
+            if len(words) > 1:
+                self.skeleton = tree
+
+    def _answered(self, case) -> bool:
+        try:
+            return self.answer(*case[:2]) == case[2]
+        except (NotTold, CannotBe):
+            return False
+
+    def _learn_of_each(self, cases) -> None:
+        """A place in a doing with two amounts («по 4 конфеты») says how many go with one of the
+        other, if every case that has it comes out so."""
+        for place in {t.place for story, _, _ in cases for t in story} - {"subject"}:
+            held = [c for c in cases if any(t.place == place for t in c[0])]
+            self.of_each.add(place)
+            if len(held) < 2 or not all(map(self._answered, held)):
+                self.of_each.discard(place)
+
+    def _each_said(self, story) -> tuple[Told, ...]:
+        first = {}
+        for told in story:
+            first.setdefault(told.doing, told)
+        return tuple(replace(t, each=first[t.doing].thing) if t.place in self.of_each
+                     and not t.unit and first[t.doing] is not t else t for t in story)
+
     # answering
 
     def answer(self, story, asked: Told) -> int:
-        story = tuple(story)
-        if len(asked.holders) == 2 and self.together is not None:
+        story, asked = _plainly(self._each_said(story), asked)
+        if len(asked.holders) == 2 and self.together is not None and not asked.beside:
             one, other = (self._heap_asked(story, replace(asked, holders=(h,)))
                           for h in asked.holders)
             return self.together({"one": one, "other": other})
         missing: list[NotTold] = []
-        if asked.holders:
+        for way in (self._heap_asked, self._by_formula, self._by_skeleton):
+            if way == self._heap_asked and not asked.holders:
+                continue
             try:
-                return self._heap_asked(story, asked)
+                return way(story, asked)
             except NotTold as lack:
                 missing.append(lack)
-        try:
-            return self._by_formula(story, asked)
-        except NotTold as lack:
-            raise (missing or [lack])[0] from None
+        raise missing[0] from None
 
     def _effect(self, place: str, told: Told) -> Effect | None:
         """What a word does to the heap of whoever stands at that place. How many there are is
         said the same way of anyone who has them («у Пети», «в классе»)."""
-        if place in self.effects or len(told.holders) != 1:
+        if place in self.effects or len(told.holders) != 1 or told.beside:
             return self.effects.get(place)
         said = {e for p, e in self.effects.items()
                 if p.split("/")[0] == told.verb and e in (NOW, START)}
@@ -226,24 +338,47 @@ class Stories:
 
     def _heap_asked(self, story, asked: Told) -> int:
         place, who = _places(asked)[0]
+        if asked.beside:
+            return self._how_far(story, asked)
         effect = self._effect(place, asked)
-        if effect is None or effect == NOTHING:
+        same = [t for t in story if t.thing == asked.thing and t.place == asked.place
+                and not t.unit and (place, who) in _places(t)]
+        story, used = self._grown(story, who, asked.thing)
+        aside = [(i, t) for i, t in enumerate(story) if t.beside and t.thing == asked.thing
+                 and t.verb == asked.verb and who in {h for _, h in t.holders}]
+        if effect is None and len(aside) == 1 and not same:
+            return self._beside(story, *aside[0], who)  # («Миша собрал на 5 больше, чем Коля»)
+        if effect is None:
+            # a word whose doing to the heap is not known still tells how many it was
+            return self._all_of(same or [
+                t for t in story if t.thing == asked.thing and (place, who) in _places(t)
+                and not t.unit], place)
+        if effect == NOTHING:
             raise NotTold(place)
         start = Tree("start")
         now, letters, equations = start, itertools.count(), []
         moments = [(start, None)]
         touched, changes = False, []  # (where in what doing, how many)
-        for told in story:
+        settled = False  # so many were told just now, and nothing was told to happen since
+        for at, told in enumerate(story):
             if told.thing is None and told.many is not None:
                 raise NotTold(told.verb)  # so many of what?
             if told.thing != asked.thing:
                 continue
-            if told.each is None and (not told.holders or _ASKED in {h for _, h in told.holders}):
+            if told.unit is None and (not told.holders or _ASKED in {h for _, h in told.holders}):
                 raise NotTold(f"{told.verb}: {told.thing}")  # whose they are was not said
             for where, holder in _places(told):
                 if holder != who:
                     continue
                 does = self._effect(where, told)
+                if told.beside:
+                    value = self._beside(story, at, told, who)
+                    equations.append((now, Tree(str(value))))
+                    now, touched = Tree(str(value)), True
+                    continue
+                if does is None and not touched and told.lasts and told.place == "subject" and (
+                        dict((h, p) for p, h in told.holders)[who].startswith("location")):
+                    does = START  # («На ветке сидело 8 воробьёв»: so many there were)
                 if does is None:
                     raise NotTold(where)
                 if does == NOTHING:
@@ -252,17 +387,22 @@ class Stories:
                 many = Tree(str(told.many)) if isinstance(told.many, int) else Tree(
                     f"x{next(letters)}")
                 if does == NOW:
-                    equations.append((now, many))
+                    if not settled:  # («Было 20. Стало 25»: something came that was not told)
+                        equations.append((now, many))
                     now = many
                 elif does == START:
                     equations.append((start, many))
                 else:
                     now = does.with_names({"had": now, "n": many})
                     changes.append((where, many))
+                settled = does in (NOW, START)
                 moments.append((now, told))
         if not touched:
             raise NotTold(f"{who}: {asked.thing}")
-        other = self._through(story, who, asked.thing) if effect != START else None
+        other = self._through([t for t in story if t not in used], who, asked.thing) if (
+            effect != START) else None
+        if other is None and effect != START:
+            other = self._not_priced(story, used, who, asked.thing)
         if other is not None:
             raise NotTold(f"{other.verb}: {other.thing}")
         known = self._settled(equations, moments)
@@ -272,10 +412,11 @@ class Stories:
             wanted = start
         elif told_so := [many for where, many in changes if where == place]:
             # («сколько нашёл?»): as many as was told of that very doing
-            if len(told_so) > 2 or len(told_so) == 2 and self.together is None:
+            if len(told_so) > 1 and self.together is None:
                 raise NotTold(place)
-            wanted = told_so[0] if len(told_so) == 1 else self.together.with_names(
-                dict(zip(("one", "other"), told_so, strict=True)))
+            wanted = told_so[0]
+            for more in told_so[1:]:
+                wanted = self.together.with_names({"one": wanted, "other": more})
         else:  # how many it was, by what it did to the heap
             if len(changes) > 1:
                 raise NotTold(place)  # which of them did how much is not told
@@ -285,6 +426,89 @@ class Stories:
             wanted = turned.with_names({"now": now, "had": start})
         return self._value(wanted, known, f"{who}: {asked.thing}")
 
+    def _beside(self, story, at: int, told: Told, who: str) -> int:
+        """How many «на 6 больше» makes, by the heap it was told beside."""
+        (where, _), = _places(told)
+        if (does := self._effect(where, told)) is None or not isinstance(told.many, int):
+            raise NotTold(where)
+        try:
+            other = self._other(story[:at], told, who)
+        except NotTold:  # («Рома поймал на 5 больше, чем Витя. Витя поймал 7»)
+            other = self._other((*story[:at], *story[at + 1:]), told, who)
+        if (value := does({"other": other, "n": told.many})) is None:
+            raise CannotBe(where, told)
+        return value
+
+    def _all_of(self, told, place: str) -> int:
+        if not told or not all(isinstance(t.many, int) for t in told) or (
+                len(told) > 1 and self.together is None):
+            raise NotTold(place)
+        whole = told[0].many
+        for more in told[1:]:
+            whole = self.together({"one": whole, "other": more.many})
+        return whole
+
+    def _other(self, story, told: Told, who: str) -> int:
+        """The heap that «на 6 больше» was told beside: the one named, or the only other one."""
+        plain = replace(told, beside=None, than=None, asks=True, many=_ASKED)
+        others = {h for t in story if t.thing == told.thing and not t.unit for _, h in t.holders
+                  if h != who}
+        if told.than is not None:
+            others &= {told.than}
+        if len(others) != 1:
+            raise NotTold(f"|{told.beside}")
+        (other,) = others
+        return self._heap_asked(story, replace(plain, holders=((told.holders[0][0], other),)))
+
+    def _how_far(self, story, asked: Told) -> int:
+        """«На сколько у Лены больше, чем у Кати?»: the same words told the other way round."""
+        effect, (_, who) = self.effects.get(f"|{asked.beside}"), asked.holders[0]
+        turned = effect and self.turns.solved(effect, "now", "n")
+        if not turned:
+            raise NotTold(f"|{asked.beside}")
+        mine = self._heap_asked(story, replace(asked, beside=None, than=None))
+        value = turned({"now": mine, "other": self._other(story, asked, who)})
+        if value is None:
+            raise NotTold(f"|{asked.beside}")  # it is the other way about
+        return value
+
+    def _grown(self, story, who: str, thing: str | None):
+        """(the story with what follows from its own amounts told in it, the amounts that used):
+        eight notebooks at 45 are 360 paid, and what is paid does to a heap what paying does."""
+        story, used = list(story), []
+        for formula in self.formulas:
+            verb, place, *one_of = formula.out
+            if any(one_of) or any(t.verb == verb and t.place == place and t.thing == thing
+                                  for t in story):
+                continue
+            for by in self._matches(formula, story, None):
+                sides = {(a, b): t for a, b, t in formula.ties} | {
+                    (b, a): (t[1], t[0]) for a, b, t in formula.ties}
+                out = name_of(formula.out)
+                ties = [(name, x, y) for (a, name), (x, y) in sides.items() if a == out]
+                ties += [(b, x, y) if a == out else (a, y, x)
+                         for a, b, (x, y) in formula.ties if out in (a, b)]
+                things = {_side(by[n], y) for n, x, y in ties if x == "thing"}
+                holders = {(x[4:], _side(by[n], y)) for n, x, y in ties if x.startswith("who:")}
+                many = formula.tree({n: t.many for n, t in by.items()})
+                if things != {thing} or who not in {h for _, h in holders} or many is None:
+                    continue
+                last = max(by.values(), key=story.index)
+                used += by.values()
+                story.insert(story.index(last) + 1, Told(
+                    verb, tuple(sorted(holders)), thing, many, place))
+        return tuple(story), used
+
+    def _not_priced(self, story, used, who: str, thing: str | None) -> Told | None:
+        """«Купил 8 тетрадей», and what one costs was not told: from formulas it is known that so
+        much of some other thing went with it."""
+        ways = {eval_name(n)[:2] for f in self.formulas for n in f.tree.names
+                if any((e := self.effects.get(f"{f.out[0]}/{p[4:]}")) and e != NOTHING
+                       for a, b, t in f.ties for p in t if p.startswith("who:"))}
+        return next((t for t in story if t.thing != thing and t not in used and not t.unit
+                     and (t.verb, t.place) in ways and who in {h for _, h in t.holders} and not any(
+                         o.doing == t.doing and o.thing == thing for o in story)), None)
+
     @staticmethod
     def _through(story, who: str, thing: str | None) -> Told | None:
         """What was told of the asked thing by way of another one in the same hands: a notebook
@@ -293,7 +517,7 @@ class Stories:
         dealt = {t.thing for t in story if t.thing != thing and t.many is not None and any(
             h == who for _, h in t.holders)}
         return next((t for t in story if t.thing == thing and t.many is not None and (
-            t.each in dealt or dealt & {h for _, h in t.holders})), None)
+            t.unit in dealt or dealt & {h for _, h in t.holders})), None)
 
     def _settled(self, equations, moments) -> dict[str, int]:
         """What the letters are, by what was told of the same heap twice."""
@@ -333,12 +557,40 @@ class Stories:
             raise CannotBe(what)
         return value
 
-    def _by_formula(self, story, asked: Told) -> int:
+    def _matches(self, formula: Formula, story, asked: Told | None) -> list[dict[str, Told]]:
+        """Which amounts of the story stand at the places of a formula, tied as it wants. Where
+        several would do for one («80 в час, 3 часа, потом 60 в час, 2 часа»), each goes with the
+        one told beside it."""
         told = [t for t in story if isinstance(t.many, int)]
+        wanted = asked and name_of(_key(asked))
+        names = [n for n in formula.tree.names if n != wanted]
+        found = []
+        for chosen in itertools.product(*(
+                [t for t in told if name_of(_key(t)) == name] for name in names)):
+            by = dict(zip(names, chosen, strict=True))
+            if asked:
+                by[wanted] = asked
+            if all(tie in _tie(by[a], by[b]) for a, b, tie in formula.ties if a in by and b in by):
+                found.append(by)
+        if len(found) < 2 or len(names) != 2:
+            return found
+        first, second = names
+        ones, others = ([t for t in told if any(by[n] is t for by in found)] for n in names)
+        if len({t for by in found for t in [by[second]]}) == len(found):
+            return found  # one price for several things, or each its own
+        order = sorted((story.index(t), t is not None and any(t is o for o in ones))
+                       for t in (*ones, *others))
+        if len(ones) != len(others) or any(
+                a[1] == b[1] for a, b in zip(order[::2], order[1::2], strict=True)):
+            return []
+        return [by for by in found if ones.index(by[first]) == others.index(by[second])]
+
+    def _by_formula(self, story, asked: Told) -> int:
         found = set()
-        lack = NotTold(name_of(_key(asked)))
+        wanted = name_of(_key(asked))
+        lack = NotTold(wanted)
         for formula in self.formulas:
-            out, wanted = name_of(formula.out), name_of(_key(asked))
+            out = name_of(formula.out)
             if wanted == out:
                 tree = formula.tree
             elif wanted in formula.tree.names:
@@ -347,20 +599,61 @@ class Stories:
                 continue
             if tree is None:
                 continue
-            options = [[t for t in told if name_of(_key(t)) == name] for name in tree.names]
-            for name, some in zip(tree.names, options, strict=True):
-                if not some:
+            turned = replace(formula, tree=tree)
+            for name in tree.names:
+                if not any(isinstance(t.many, int) and name_of(_key(t)) == name for t in story):
                     lack = NotTold(name)
-            for chosen in itertools.product(*options):
-                by = dict(zip(tree.names, chosen, strict=True)) | {wanted: asked}
+            matches = self._matches(turned, story, asked)
+            for by in matches:
+                chosen = by.values()
                 if any(t not in chosen and t.thing == asked.thing and {h for _, h in t.holders} & {
                         h for _, h in asked.holders} for t in story):
                     continue  # more is told of the same than the formula knows of
-                if all(tie in _tie(by[a], by[b]) for a, b, tie in formula.ties):
-                    found.add(tree({n: t.many for n, t in by.items() if n != wanted}))
+                found.add(tree({n: t.many for n, t in by.items() if n != wanted}))
         if len(found) != 1:
             raise lack
         value = found.pop()
+        if value is None:
+            raise CannotBe(name_of(_key(asked)))
+        return value
+
+    def _by_skeleton(self, story, asked: Told) -> int:
+        """The same tree in words it was never told in: «6 рядов по 4 конфеты», «напечатал»."""
+        lack = NotTold(name_of(_key(asked)))
+        if self.skeleton is None or asked.beside:
+            raise lack
+        told = [t for t in story if isinstance(t.many, int) and not t.beside]
+        rates, counts = [t for t in told if t.unit], [t for t in told if not t.unit]
+        if asked.unit:
+            pairs = [(c, w) for w in counts if w.thing == asked.thing
+                     for c in counts if c.thing == asked.unit]
+            tree, names = self.turns.solved(self.skeleton, "out", "rate"), ("count", "out")
+        else:
+            pairs = [(r, c) for r in rates if r.thing == asked.thing
+                     for c in counts if c.thing == r.unit]
+            tree, names = self.skeleton, ("rate", "count")
+            if not pairs:
+                pairs = [(r, w) for r in rates if r.unit == asked.thing
+                         for w in counts if w.thing == r.thing]
+                tree, names = self.turns.solved(self.skeleton, "out", "count"), ("rate", "out")
+        if len(pairs) != 1 or tree is None:
+            raise lack
+        one, other = pairs[0]
+        about = {asked.thing, asked.unit, one.thing, one.unit, other.thing} - {None}
+        who = {h for _, h in asked.holders}
+        if any(t.thing in about and t is not one and t is not other for t in story) or any(
+                # whoever does it does it all: another's hours are nothing to his kilometres
+                who and (hands := {h for _, h in t.holders}) and not hands & who
+                for t in (one, other)):
+            raise lack
+        # how many one has is not told by what a thing costs, unless all of it is had alike;
+        # and three sisters are not each given of what one has
+        has = all(t.verb.startswith("быть ") for t in (one, other))
+        having = asked.verb.startswith("быть ") or any(
+            self._effect(p, asked) in (NOW, START) for p, _ in _places(asked))
+        if asked.unit and has or having and not has and one.doing != other.doing:
+            raise lack
+        value = tree(dict(zip(names, (one.many, other.many), strict=True)))
         if value is None:
             raise CannotBe(name_of(_key(asked)))
         return value

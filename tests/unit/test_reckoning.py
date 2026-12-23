@@ -102,7 +102,28 @@ def test_tasks_the_lesson_never_told_are_solved_and_none_is_answered_wrong():
     for _, story, question, wanted in rows("reckoning_exam.txt"):
         got = solve(known, story, question)
         counts["right" if got == wanted else "silent" if got in "?!" else f"{story} {got}"] += 1
-    assert set(counts) <= {"right", "silent"} and counts["right"] >= 133
+    assert set(counts) <= {"right", "silent"} and counts["right"] >= 187
+
+
+@pytest.mark.parametrize("story, question, wanted", [
+    ("У Лены было 800 рублей. Одна ручка стоит 30 рублей. Лена купила 9 ручек.",
+     "Сколько рублей осталось у Лены?", "530"),  # what one formula gives is told to the next
+    ("Сок стоит 80 рублей. Хлеб стоит 50 рублей. Ира купила 2 сока и 4 хлеба.",
+     "Сколько рублей заплатила Ира?", "360"),
+    ("Автобус едет 60 километров в час. Автобус ехал 2 часа. Потом автобус едет 40 километров в "
+     "час. Автобус ехал 3 часа.", "Сколько километров проехал автобус?", "240"),
+    ("Маляр красит 4 стены в день. Маляр работал 6 дней.", "Сколько стен покрасил маляр?", "24"),
+    ("У Лены было 800 рублей. Лена купила 9 ручек.", "Сколько рублей осталось у Лены?", "?"),
+    ("Ручка стоит 30 рублей. У Лены 9 ручек.", "Сколько рублей у Лены?", "?"),
+    ("У Лены 12 роз и 3 подруги.", "Сколько роз у каждой подруги?", "?"),
+])
+def test_formulas_stand_on_one_another_and_words_new_to_them(story, question, wanted):
+    assert solve(asked.lesson().stories, story, question) == wanted
+
+
+def test_what_is_told_beside_another_heap_is_said_so():
+    (thought,) = read("У Веры на 6 бусин больше, чем у Инны.")
+    assert realize_thought(thought)[0].text == "У Веры на 6 бусин больше, чем у Инны."
 
 
 def test_a_new_word_is_understood_from_two_cases():

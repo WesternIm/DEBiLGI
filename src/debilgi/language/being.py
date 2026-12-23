@@ -101,6 +101,7 @@ class _Told:
     when: ConceptArgument | None = None
     at: ConceptArgument | None = None
     whom: ConceptArgument | None = None
+    each: ConceptArgument | None = None  # «по 4 конфеты»
     be: ConceptLexeme | None = None
     none: bool = False  # «нет», «не было»: the thing stands in the form that says it is not
     negated: bool = False
@@ -228,6 +229,11 @@ def _pieces(line: _Clause) -> ClauseThought | None:
                 told.focus = "topic"
             i = found[1]
             continue
+        if word == "по" and told.thing is not None and numbered(told.thing) and (
+                found := _how_many(line, i + 1, False)) is not None:
+            told.put("each", replace(found[0], preposition="по"))
+            i = found[1]
+            continue
         if (found := _place(line, i)) is not None:
             if not told.put("where", found[0]):
                 return None
@@ -312,7 +318,8 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
     if be.surface in {"есть", "нет"}:
         be = replace(be, features=(("tense", "present"),))
     pieces = [("subject", thing), ("indirect_object", told.whom), (_STATE, state),
-              ("topic", told.at), ("location", told.where), ("manner", told.when)]
+              ("topic", told.at), ("location", told.where), ("manner", told.when),
+              ("topic", told.each)]
     thought = line.told(be, [SemanticDependency(role, a) for role, a in pieces if a is not None],
                         told.negated)
     if told.when is not None and told.when.head.lemma in _AHEAD and told.be is None:

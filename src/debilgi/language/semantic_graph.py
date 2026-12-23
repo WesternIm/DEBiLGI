@@ -923,6 +923,14 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
         return price
     if counted := _how_many_do(line, perspective):
         return counted
+    from debilgi.config import thought_numbers_enabled
+
+    if thought_numbers_enabled():
+        from debilgi.language.measured import read_measured
+
+        if found := read_measured(line, lambda plain: read_thoughts(
+                plain, perspective=perspective)):
+            return found
     from debilgi.config import (
         thought_fragments_enabled,
         thought_parts_enabled,
@@ -2080,7 +2088,8 @@ def _counted(token, tokens, dependencies) -> list | None:
             count = ConceptLexeme(token.surface, token.surface, "number")
             of = dict(head.features)
             said = head.surface.casefold()
-            if token.surface.isdigit() and dep.argument.preposition is None and all(
+            if token.surface.isdigit() and dep.argument.preposition is None and dep.role != (
+                    "indirect_object") and all(
                     r.case in {"prepositional", "dative", "instrumental"} for r in
                     DEFAULT_MORPHOLOGY.parse_word(said) if r.part_of_speech == "noun"):
                 # («200 тенге»: no form a number asks for, so a word that keeps the one it has)

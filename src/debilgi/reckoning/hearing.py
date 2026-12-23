@@ -10,11 +10,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 
 from debilgi.language.joined import BESIDE
-from debilgi.language.productive_nlg import ClauseThought, ConceptArgument
+from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
 from debilgi.reckoning.stories import _ASKED, Told
 
 _COUNTED_PLACES = ("direct_object", "subject", "predicate_complement", "topic", "manner")
 _WHO_PLACES = frozenset({"subject", "indirect_object", "topic", "location"})
+MEASURE = "measure"  # «на 6 бусин больше»: what the amount is told beside
 
 
 def number_words(count: Iterable[str]) -> dict[str, int]:
@@ -76,38 +77,71 @@ def _per(when: str) -> str | None:
                      len(words) == 2 and words[0] == "в") else None
 
 
+def _as_counted(dependency) -> tuple[str, ConceptArgument]:
+    """«за 300 рублей», kept word for word, is so many of a thing after a preposition."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.structured_utterance import _complement_role
+
+    role, argument = dependency.role, dependency.argument
+    if role != "unread" or not (said := re.fullmatch(
+            r"([^\W\d_]+) (\d+) ([^\W\d_]+)", argument.head.surface)):
+        return role, argument
+    word = said[3].casefold()
+    thing = next((r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(word)
+                  if r.part_of_speech == "noun" and r.is_known), word)
+    where = "location" if _complement_role(said[1].casefold()).startswith("location") else "topic"
+    return where, ConceptArgument(
+        ConceptLexeme(thing, word, "noun"), (ConceptLexeme(said[2], said[2], "number"),),
+        preposition=said[1].casefold())
+
+
 def told_of(thought: ClauseThought, numbers: Mapping[str, int]) -> Told | None:
-    """The amount a thought tells of or asks for. ``None``: it tells of none."""
-    places = [(d.role, d.argument) for d in thought.dependencies]
+    """The amount a thought tells of or asks for, the first where it tells several."""
+    return next(iter(tells(thought, numbers)), None)
+
+
+def tells(thought: ClauseThought, numbers: Mapping[str, int]) -> tuple[Told, ...]:
+    """Every amount a thought tells of or asks for: «раздал 20 мячей 5 командам» tells two."""
+    measure = next((d.argument.head.lemma for d in thought.dependencies
+                    if d.role == MEASURE), None)
+    places = [(role, a) for role, a in map(_as_counted, thought.dependencies)
+              if role not in {MEASURE, "comparison"}]
     counted = [(role, a, many) for role, a in places
                for many, said in [_many(a, numbers)] if said]
     each = None
     if len(counted) > 1 and (one := next((c for c in counted if c[2] == 1), None)):
         each, counted = one[1].head.lemma, [c for c in counted if c is not one]
-    if len(counted) == 1:
-        role, thing, many = counted[0]
-    else:
+    if not counted:
         # «Петя отдал яблоки»: some of them
         some = [(r, a) for r, a in places if r == "direct_object" and not a.preposition]
-        if len(some) != 1 or counted or thought.clause_kind == "question":
-            return None
-        (role, thing), many = some[0], None
-    # «отдал Оле 2»: a bare number stands by whoever it was said after
-    bare = any(w.part_of_speech == "mark" and w.surface.isdigit() for w in thing.postmodifiers
-               ) or thing.head.part_of_speech == "pronoun"  # («8 он отдал Лёше»)
-    own = thing.head.lemma not in {"сколько"} and not bare
+        if len(some) != 1 or thought.clause_kind == "question":
+            return ()
+        counted = [(*some[0], None)]
+    counted.sort(key=lambda c: (c[1].preposition is not None, c[0] == "indirect_object"))
     verb = thought.predicate.lemma
     if thought.predicate_class == "copular" or verb == "быть":
         verb = "быть " + (thought.semantic_time.tense or dict(thought.predicate.features).get(
             "tense") or "present")
     per = next((unit for r, a in places if r == "time" and (unit := _per(a.head.surface))), None)
-    who = tuple(sorted(
-        (f"{r} {a.preposition or ''}".strip(), a.head.lemma) for r, a in (
-            (role.removeprefix(BESIDE), a) for role, a in places)
-        if r in _WHO_PLACES and (a is not thing or bare) and a.head.lemma != each))
-    return Told(verb, who, thing.head.lemma if own else None, many,
-                "" if bare or role == "manner" else role, per, each,
-                thought.clause_kind == "question")
+    than = next((d.argument.head.lemma for d in thought.dependencies
+                 if measure and d.role == "comparison"), None)
+    found = []
+    for role, thing, many in counted:
+        # «отдал Оле 2»: a bare number stands by whoever it was said after
+        bare = any(w.part_of_speech == "mark" and w.surface.isdigit() for w in thing.postmodifiers
+                   ) or thing.head.part_of_speech == "pronoun"  # («8 он отдал Лёше»)
+        own = thing.head.lemma not in {"сколько"} and not bare
+        who = tuple(sorted(
+            (f"{r} {a.preposition or ''}".strip(), a.head.lemma) for r, a in (
+                (role.removeprefix(BESIDE), a) for role, a in places)
+            if r in _WHO_PLACES and (a is thing and bare or all(a is not c[1] for c in counted))
+            and a.head.lemma != each))
+        found.append(Told(
+            verb, who, thing.head.lemma if own else None, many,
+            "" if bare or role == "manner" else f"{role} {thing.preposition or ''}".strip(),
+            per, each, thought.clause_kind == "question", measure, than,
+            dict(thought.predicate.features).get("aspect") == "imperfective"))
+    return tuple(found)
 
 
 def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list[Told]:
@@ -117,16 +151,16 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
     thing, before_it = None, []
     knows: dict[str, frozenset[str]] = {}
     known: dict[str, frozenset[str]] = {}
-    for thought in thoughts:
-        if (one := told_of(thought, numbers)) is None:
-            continue
+    for doing, thought, one in (
+            (i, t, one) for i, t in enumerate(thoughts) for one in tells(t, numbers)):
+        one = replace(one, doing=doing)
         said = next((d.argument for d in thought.dependencies
                      if d.argument.head.lemma == one.thing), None)
         if said is not None:
             one = replace(one, thing=_same_thing(one.thing, _may_be(said), known))
         before = told[-1] if told else None
         if one.asks and before is not None and before.asks and replace(
-                one, holders=before.holders) == before:
+                one, holders=before.holders, doing=before.doing) == before:
             # «Сколько у Пети и Оли?»: the mind asks it of each, and it is asked of both
             told[-1] = replace(before, holders=(*before.holders, *one.holders))
             continue
@@ -139,7 +173,8 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
         one = replace(one, thing=one.thing or thing, holders=tuple(
             (place, who) for place, h in one.holders
             for who in (_meant(h, before_it) if h in _INSTEAD else (named.get(h, h),))))
-        thing = one.thing or thing
+        if not told or told[-1].doing != doing:
+            thing = one.thing or thing
         # whoever does the doing is spoken of next, before the others in it
         first = [named[h] for place, h in one.holders if h in named and place != "subject"]
         first += [named[h] for place, h in one.holders if h in named and place == "subject"]
@@ -164,8 +199,8 @@ def _meant(instead: str, people: list[tuple[str, str | None]]) -> tuple[str, ...
 def went_past(line: str, thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> bool:
     """An amount of the line is in none of its thoughts: a part of the story was not heard, and
     what is reckoned without it would be wrong."""
-    kept = [w for t in thoughts for d in t.dependencies if d.role != "unread" for w in (
-        d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)]
+    kept = [w for t in thoughts for role, a in map(_as_counted, t.dependencies)
+            if role != "unread" for w in (a.head, *a.modifiers, *a.postmodifiers)]
     words = {w.surface.casefold() for w in kept}
     if any((_number(w, numbers) or 0) > 1 and w not in words
            for w in re.findall(r"[^\W\d_]+", line.casefold())):

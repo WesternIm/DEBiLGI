@@ -51,15 +51,19 @@ def lesson() -> Lesson | None:
 @lru_cache(maxsize=2)
 def _learnt(path: Path, _changed: int) -> Lesson:
     numbers: dict[str, int] = {}
-    cases = []
+    stories, cases = Stories(), []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("@"):  # the rhyme one counts by
             numbers = number_words(line[1:].split())
-        elif line.strip() and not line.startswith("#"):
+        elif line.startswith("#"):  # each part of the lesson stands on the ones before it
+            stories.add(cases)
+            cases = []
+        elif line.strip():
             story, question, answer = line.split("|")
             if (case := told_in(story, question, numbers)) is not None:
                 cases.append((*case, int(answer)))
-    return Lesson(numbers, Stories.learn(cases))
+    stories.add(cases)
+    return Lesson(numbers, stories)
 
 
 def told_in(story: str, question: str, numbers) -> tuple[list[Told], Told] | None:
