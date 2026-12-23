@@ -699,10 +699,23 @@ def read_thoughts(
     if (full := _in_full(text)) is not text:
         # what people mostly write for another word («ток» for «только») may be the word itself:
         # where the line says nothing with the other one, it is read as it is written
+        # (and so it is where the other one leaves the doer unsaid: «Ток увеличился?»)
         found = _read_line(full, perspective=perspective, heard=heard, before=before)
-        if found or not _of_its_own(text := _in_full(text, spelled=False), full):
+        if (found and _doer_said(found, full)) or not _of_its_own(
+                text := _in_full(text, spelled=False), full):
             return found
+        written = _read_line(text, perspective=perspective, heard=heard, before=before)
+        return written if not found or written and _doer_said(written, text) else found
     return _read_line(text, perspective=perspective, heard=heard, before=before)
+
+
+def _doer_said(thoughts, text) -> bool:
+    """Whether each of the thoughts has its doer among the words of the line."""
+    words = _words_of(text.text if isinstance(text, StructuredUtterance) else text)
+    lemmas = words | {r.lemma for w in words for r in _morphology().parse_word(w)}
+    turned = {"я": "ты", "ты": "я", "вы": "мы", "мы": "вы"}
+    return all({doer, turned.get(doer)} & lemmas for t in thoughts for d in t.dependencies
+               if d.role == "subject" and (doer := d.argument.head.lemma))
 
 
 def _of_its_own(text, full) -> bool:
@@ -725,8 +738,9 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
 
     if thought_scales_enabled() and thought_parts_enabled():
         from debilgi.language.scales import read_ordered
+        from debilgi.language.together import read_together
 
-        if ordered := read_ordered(text, perspective):
+        if ordered := read_ordered(text, perspective) or read_together(text, perspective):
             return ordered
     from debilgi.config import thought_being_enabled
 
@@ -2735,6 +2749,11 @@ def _moves_on_records(
             answers, corrections, asks = search(ordered)
         elif ordered:
             answers, corrections, asks = search((*facts, *ordered))
+        if not answers and not corrections:
+            from debilgi.language.together import follows as changed_with
+
+            if (changed := changed_with(question, facts)) is not None:
+                return (("guess" if "guess" in changed.evidence else "answer", changed),)
     from debilgi.config import thought_apply_enabled
 
     if thought_apply_enabled() and not applying and not answers and not corrections:
@@ -4787,11 +4806,11 @@ def extract_meanings(
             continue
         if parts and thought_scales_enabled():
             from debilgi.language.scales import read_ordered
+            from debilgi.language.together import read_together
 
-            if told := tuple(t for t in read_ordered(
-                    structure if structure is not None and sentence == text else sentence,
-                    perspective)
-                             if t.clause_kind == "statement"):
+            line = structure if structure is not None and sentence == text else sentence
+            if told := tuple(t for t in read_ordered(line, perspective) or read_together(
+                    line, perspective) if t.clause_kind == "statement"):
                 results.append(_record(source_event_id, sentence, "fact", (), told))
                 continue
         if any(mark in sentence for mark in ('"', "«", "»", "№")) and held_in_parts(sentence):

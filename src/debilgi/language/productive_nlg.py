@@ -554,8 +554,9 @@ def realize_thought(
     if called is not None:
         return called
     from debilgi.language.being import said as said_being
+    from debilgi.language.together import said as said_changing
 
-    if (words := said_being(thought)) is not None:
+    if (words := said_being(thought) or said_changing(thought)) is not None:
         return (ProductiveSurface(
             text=_close_sentence(thought, words), confidence=thought.confidence,
             role_order=tuple(d.role for d in thought.dependencies), source="being",

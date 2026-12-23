@@ -489,8 +489,9 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     reading does not justify changing the intended proposition.
     """
     from debilgi.language.being import says_it
+    from debilgi.language.together import says_it as says_change
 
-    if says_it(thought, text):
+    if says_it(thought, text) or says_change(thought, text):
         return ()
     structure = analyze_structured_utterance(text)
     observed = {t.lemma.casefold() for t in structure.tokens}

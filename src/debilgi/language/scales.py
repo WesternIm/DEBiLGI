@@ -242,21 +242,34 @@ def read_ordered(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
     if _guess_read(text):
         return ()  # «скорее всего» compares nothing
     structure = analyze_structured_utterance(text) if isinstance(line, str) else line
-    large, at = set(), 0
-    for t in structure.tokens:  # (a token keeps its word in small letters)
-        found_at = text.casefold().find(t.surface.casefold(), at)
-        if found_at >= 0:
-            at = found_at + len(t.surface)
-            if text[found_at:found_at + 1].isupper():
-                large.add(t.index)
+    large = _written_large(structure)
     found = []
     for tokens, asked in _parts(structure.tokens):
-        line = _Line(tokens, perspective, asked, structure, frozenset(large))
+        line = _Line(tokens, perspective, asked, structure, large)
         read = _offered(line) or _asked_measure(line) or _compared(line) or _counted(line)
         if not read:
             return ()
         found.extend(read)
     return tuple(found)
+
+
+def _written_large(structure) -> frozenset[int]:
+    """The tokens written with a capital letter (a token keeps its word in small ones)."""
+    text, large, at = structure.text, set(), 0
+    for t in structure.tokens:
+        found_at = text.casefold().find(t.surface.casefold(), at)
+        if found_at >= 0:
+            at = found_at + len(t.surface)
+            if text[found_at:found_at + 1].isupper():
+                large.add(t.index)
+    return frozenset(large)
+
+
+def lemmas_of(text: str) -> list[str]:
+    """The first dictionary form of each word of a line."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return [DEFAULT_MORPHOLOGY.parse_word(w)[0].lemma for w in re.findall(r"[^\W\d_]+", text)]
 
 
 def _may_compare(text: str) -> bool:
@@ -437,13 +450,63 @@ def _places(thought: ClauseThought) -> dict:
 def _scale(thought: ClauseThought):
     """The scale a comparison speaks of: the quality, and the doing it is a quality of."""
     held = _places(thought)
+    if thought.predicate.lemma == "стать" and "comparison" not in held:
+        return None  # «вода стала теплее»: than it was (``together``)
     for role in ("predicate_complement", "manner"):
         a = held.get(role)
-        if a is not None and (COMPARATIVE in a.head.features or role == "predicate_complement"
-                              and any(m.lemma == _MOST for m in a.modifiers)):
-            return (thought.predicate.lemma, a.head.lemma, dict(
+        if a is None:
+            continue
+        most = role == "predicate_complement" and any(m.lemma == _MOST for m in a.modifiers)
+        quality = a.head.lemma if a.head.part_of_speech != "noun" else next((
+            m.lemma for m in a.modifiers if m.lemma != _MOST
+            and m.part_of_speech == "adjective"), None)  # «самая высокая гора»
+        if quality and (most or COMPARATIVE in a.head.features):
+            return (thought.predicate.lemma, quality, dict(
                 thought.predicate.features).get("tense", "present"))
     return None
+
+
+def _top(thought: ClauseThought) -> tuple | None:
+    """Of what kind, and where, one is told or asked to be over all: «самая высокая гора»,
+    «выше всех в классе» → (kind, place); ``None`` when no such thing is said."""
+    held = _places(thought)
+    if _scale(thought) is None or set(held) - {
+            "subject", "predicate_complement", "manner", "comparison", "location"}:
+        return None
+    what, who = held.get("predicate_complement"), held.get("subject")
+    if not ("comparison" in held and held["comparison"].head.lemma == _ALL or what is not None
+            and any(m.lemma == _MOST for m in what.modifiers)):
+        return None
+    kind = what.head.lemma if what is not None and what.head.part_of_speech == "noun" else (
+        who.head.lemma if who is not None and any(m.lemma == "какой" for m in who.modifiers)
+        else None)
+    return kind, _who(held["location"]) if "location" in held else None
+
+
+def _told_top(question: ClauseThought, scale, facts) -> tuple:
+    """What one told to be over all («Аня самая высокая») says to a question on that scale:
+    who it is, and, as a guess, that he is over anyone else named."""
+    held, asked = _places(question), _top(question)
+    told = [(f, _top(f)) for f in facts if f.clause_kind == "statement" and not f.negated
+            and _scale(f) == scale and _top(f) is not None and "subject" in _places(f)]
+    if asked is None:
+        one, other = held["subject"], held.get("comparison")
+        for fact, (kind, place) in reversed(told):
+            top = _who(_places(fact)["subject"])
+            if kind is not None or place is not None or other is None:
+                continue  # of a class or a kind: whether the one asked of is there is not known
+            if top in {_who(one), _who(other)} and _who(one) != _who(other):
+                return (_made(question, one, other, top != _who(one), (fact,), True),)
+        return ()
+    for fact, top in reversed(told):  # the one told last
+        if top != asked:
+            continue
+        subject = _places(fact)["subject"]
+        if question.focus_role is None and _who(subject) != _who(held["subject"]):
+            return (_made(question, held["subject"], held.get("comparison"), True, (fact,),
+                          False),)
+        return (_made(question, subject, held.get("comparison"), False, (fact,), False),)
+    return ()
 
 
 def _number(argument: ConceptArgument) -> Fraction | None:
@@ -623,6 +686,21 @@ def follows(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
         return ()
     if "comparison" in held and _number(held["comparison"]) is not None:
         return _against_amount(question, facts)
+    by_top = _told_top(question, scale, facts)
+    if by_top and _top(question) is not None:
+        return by_top
+    found = _by_order(question, facts, scale, held)
+    if _top(question) is None and by_top and not any(
+            _who(_places(f)["subject"]) == _who(held["subject"])
+            and _who(_places(f)["comparison"]) == _who(held["comparison"]) for f in found):
+        found += by_top
+    return found
+
+
+def _by_order(question, facts, scale, held) -> tuple[ClauseThought, ...]:
+    """What pairs and numbers told on one scale, and on those tied to it, say."""
+    if (of := _top(question)) is not None and of != (None, None):
+        return ()  # who of them is in the class, or a mountain, was not told
     orders = _orders(facts)
     scale, asked_way = _same_way(scale)
     pairs = {s: o.pairs() for s, o in orders.items()}
@@ -709,9 +787,16 @@ def _made(shape, who, whom, negated: bool, records, guess: bool) -> ClauseThough
 def told_to(text: str, claims) -> tuple | None:
     """Those of ``claims`` that answer a question this module reads, or None when it is no such
     question. What only follows from them is for the search (``follows``)."""
-    from debilgi.language.semantic_graph import _answered_by
+    from debilgi.language.semantic_graph import _answered_by, read_thoughts
+    from debilgi.language.together import read_together
 
     asked = read_ordered(text)
+    if not asked and _MOST in lemmas_of(text):
+        # «Кто самый высокий?»: «Оля выше Кати» alone is no answer to it
+        most = read_thoughts(text, perspective="user")
+        asked = most if all(_top(t) is not None for t in most) else ()
+    if not asked:
+        asked = read_together(text)
     if not asked or any(t.clause_kind != "question" for t in asked):
         return None
     people = {"я", "ты", "мы", "вы"}  # what is asked of the two in talk is not searched further
