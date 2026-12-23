@@ -8,6 +8,11 @@ is an equation («отдал 2, осталось 3»), and it is turned round li
 
 What no single heap holds (a price, a speed, two heaps together) is found as a dependence between
 the amounts of a story (``Formula``): which of them, and tied by what. It too is turned round.
+What one formula gives is told to the next, back from what is asked («500, купил 8 по 45, сколько
+осталось?»). Formulas made alike (a price, a speed, rows) have one skeleton, and it is known again
+in words the lesson never had («печатает 12 листов в минуту»). What is told beside another heap
+(«на 6 больше») is reckoned from that heap. Where a part of the story may touch the heap asked of
+and nobody told how, the answer is not known.
 """
 
 from __future__ import annotations

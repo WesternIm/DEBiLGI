@@ -102,7 +102,7 @@ def test_tasks_the_lesson_never_told_are_solved_and_none_is_answered_wrong():
     for _, story, question, wanted in rows("reckoning_exam.txt"):
         got = solve(known, story, question)
         counts["right" if got == wanted else "silent" if got in "?!" else f"{story} {got}"] += 1
-    assert set(counts) <= {"right", "silent"} and counts["right"] >= 187
+    assert set(counts) <= {"right", "silent"} and counts["right"] >= 228
 
 
 @pytest.mark.parametrize("story, question, wanted", [
