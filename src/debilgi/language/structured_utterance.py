@@ -9,7 +9,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from functools import lru_cache
 
 from debilgi.language.abbreviations import (
     abbreviation_mentions,
@@ -22,6 +21,7 @@ from debilgi.language.function_words import service_word_reason
 from debilgi.language.grammar import role
 from debilgi.language.lexicon import WordAnalysis
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, MorphologicalReading
+from debilgi.language.own_talk import by_voice
 from debilgi.language.pragmatics import analyze_pragmatics
 from debilgi.language.syntax_backend import enrich_structure
 from debilgi.language.tokenizer import normalize_chat_token, normalize_word
@@ -276,7 +276,7 @@ def analyze_structured_utterance(
     return _analyze_structure(text, lexical_analyses, entity_analysis, names=names, whole=whole)
 
 
-@lru_cache(maxsize=2048)
+@by_voice(2048)
 def _cached_structure(text: str, names: bool = False, whole: bool = False) -> StructuredUtterance:
     return _analyze_structure(text, names=names, whole=whole)
 
@@ -2263,7 +2263,7 @@ def _can_be_accusative(card: TokenInterpretation) -> bool:
     )
 
 
-@lru_cache(maxsize=512)
+@by_voice(512)
 def bind_utterance(
     structure: StructuredUtterance,
     *,

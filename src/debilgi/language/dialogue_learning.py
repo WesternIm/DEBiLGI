@@ -24,6 +24,7 @@ from debilgi.language import syntax_backend
 from debilgi.language.dialogue_acts import analyze_dialogue_act, analyze_turn_form
 from debilgi.language.dialogue_state import unbound_anaphors
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.own_talk import by_voice
 from debilgi.language.pragmatics import analyze_pragmatics
 from debilgi.language.productive_nlg import identity_graph
 from debilgi.language.structured_utterance import (
@@ -1254,7 +1255,7 @@ class ObservedDialogueForm:
                 else "hypothesis")
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def turn_features(text: str) -> frozenset[str]:
     """Describe grammar and event tone independently of a candidate answer."""
     payload = _ANALYSIS_PAYLOADS.get(("features", text))
@@ -1384,7 +1385,7 @@ def activate_transformation(rule, current, *, bridge=False, memory=None):
     return spread_activation({f: 1.0 for f in required & current}, edges).get("target", 0.0)
 
 
-@lru_cache(maxsize=32768)
+@by_voice(32768)
 def exchange_analysis(text: str):
     payload = _ANALYSIS_PAYLOADS.get(("exchange", text))
     if payload is not None:
@@ -1422,7 +1423,7 @@ def exchange_analysis(text: str):
     return structure, kind, features
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def reactive_act(text: str) -> str | None:
     """Describe a turn's social function, without choosing response words."""
     payload = _ANALYSIS_PAYLOADS.get(("reaction", text))
@@ -1492,7 +1493,7 @@ def reactive_act(text: str) -> str | None:
     return None
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def reaction_register(text: str) -> tuple[str, ...]:
     pragmatic = analyze_pragmatics(text)
     return tuple(sorted(
@@ -6514,7 +6515,7 @@ class DialogueStructureLearning:
                 tuple(rule.get("exceptions", ())))
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def cached_response_forms(prompt: str, answer: str):
     text = json.dumps([prompt, answer], ensure_ascii=False)
     payload = _ANALYSIS_PAYLOADS.get(("forms", text))
@@ -7295,7 +7296,7 @@ def realize_observed_form(form: ObservedDialogueForm, prompt: str) -> str | None
     return text[:1].upper() + text[1:] + ("?" if form.clause_kind == "question" else ".")
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def _question_units(source_id, text):
     """Human question clauses projected to grammar and typed content variables."""
     payload = _ANALYSIS_PAYLOADS.get(("units", text))
@@ -7676,7 +7677,7 @@ def _shape_of(line: str):
     return _shape_read(line, flags)
 
 
-@lru_cache(maxsize=8192)
+@by_voice(8192)
 def _shape_read(line: str, _flags: tuple):
     """``_shape_of`` kept per line and per set of reader flags."""
     from debilgi.language.semantic_graph import read_thoughts

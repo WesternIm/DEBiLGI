@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from debilgi.events.models import Event
 from debilgi.experience.models import PreparedReply
 from debilgi.language.clarification_policy import requests_word_definition
+from debilgi.language.own_talk import heard_on
 from debilgi.language.tokenizer import tokenize
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,8 @@ class ReplyWorkflow:
 
     async def prepare(self, event: Event) -> PreparedReply | None:
         try:
-            return await self._prepare(event)
+            with heard_on(event.guild_id):
+                return await self._prepare(event)
         finally:
             if finish := getattr(self._pipeline, "finish_response", None):
                 finish(event.event_id)

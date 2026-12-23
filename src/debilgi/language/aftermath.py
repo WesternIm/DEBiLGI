@@ -17,10 +17,16 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, SemanticDependency
+from debilgi.language.productive_nlg import (
+    ClauseThought,
+    ConceptArgument,
+    SemanticDependency,
+    serves_as_heard,
+)
 
 ENV_LESSON = "DEBILGI_AFTERMATH_LESSON"
 _ROOT = Path(__file__).resolve().parents[3]
+_LIKE = 0.5  # so near in use, by a trial that left each known doing out in turn
 _ENOUGH = 3  # so many different doings that all go one way speak for a new one
 # they may stand by any doing and are looked at only where a case hangs on them
 _BESIDES = frozenset({"manner", "time", "frequency", "degree", "topic", "indirect_object"})
@@ -154,7 +160,42 @@ class Lesson:
                 near = {follows for verb, follows in by.items()
                         if alike(doing.predicate.lemma, verb)}
                 guess = near.pop() if len(near) == 1 else None
+            if guess is None and (near := _by_use(doing.predicate.lemma, by)) is not None:
+                guess = near
         return None if guess is None else (guess, True)
+
+
+def _by_use(verb: str, known: dict) -> After | None:
+    """What is left behind by the two doings people use most like this one, where they agree:
+    «поехала в парк» stands among the words «уехала» and «пошла» do."""
+    from debilgi.language.heard_forms import company_path
+
+    try:
+        used = _used(company_path(), company_path().stat().st_mtime_ns)
+    except OSError:
+        return None  # no book of what words keep company with
+    if verb not in used:
+        return None
+    near = sorted(((float(used[verb] @ used[other]), other) for other in known
+                   if other in used), reverse=True)[:2]
+    follows = {known[other] for _, other in near}
+    return next(iter(follows)) if (
+        len(near) == 2 and sum(n for n, _ in near) / 2 >= _LIKE and len(follows) == 1) else None
+
+
+@lru_cache(maxsize=2)
+def _used(path: Path, _changed: int) -> dict:
+    """A doing → the company it keeps in all its forms."""
+    from debilgi.language.heard_forms import Company
+
+    company, forms = Company.load(path), defaultdict(list)
+    for at, word in enumerate(company.words):
+        read = DEFAULT_MORPHOLOGY.best(word)
+        if read is not None and read.part_of_speech == "verb":
+            forms[read.lemma].append(at)
+    found = {verb: company.vectors[at].sum(0) for verb, at in forms.items()}
+    return {verb: vector / (float(vector @ vector) ** 0.5 + 1e-9)
+            for verb, vector in found.items()}
 
 
 def learn(cases) -> Lesson:
@@ -380,6 +421,9 @@ def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
     preposition = thing.preposition if place.preposition == "=" else place.preposition
 
     def form(word):
+        if case == "nominative" and serves_as_heard(word, case, number):
+            return replace(word, features=tuple(sorted(
+                {**dict(word.features), "case": case}.items())))
         said = DEFAULT_MORPHOLOGY.inflect(word.lemma, case=case, number=number)
         if case == "prepositional" and preposition in {"в", "во", "на"}:  # «в саду», not «в саде»
             other = DEFAULT_MORPHOLOGY.inflect(word.lemma, case="dative", number=number)

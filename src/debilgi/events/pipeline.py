@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from debilgi.events.models import Event
 from debilgi.events.repository import EventRepository, ProcessingStatus
+from debilgi.language.own_talk import heard_on
 
 EventHandler = Callable[[Event], Awaitable[None]]
 
@@ -178,7 +179,8 @@ class EventPipeline:
         index, retries = 0, 0
         while index < len(handlers):
             try:
-                await handlers[index](event)
+                with heard_on(event.guild_id):
+                    await handlers[index](event)
                 index += 1
             except Exception as exc:
                 if not await self._repository.retry_processing(

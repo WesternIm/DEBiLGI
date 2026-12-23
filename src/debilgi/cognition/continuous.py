@@ -1270,11 +1270,11 @@ class ContinuousCognitionService:
         never what is true; nothing transfers between servers."""
         from debilgi.cognition import word_weight
         from debilgi.config import thought_image_enabled, thought_weight_enabled
-        from debilgi.language import distributional
+        from debilgi.language import distributional, own_talk
 
         vectors, images = distributional.enabled(), thought_image_enabled()
-        weights = thought_weight_enabled()
-        if not vectors and not images and not weights:
+        weights, grows = thought_weight_enabled(), own_talk.enabled()
+        if not vectors and not images and not weights and not grows:
             return 0
         running = getattr(self, "_vector_task", None)
         if running is not None and not running.done():
@@ -1285,7 +1285,8 @@ class ContinuousCognitionService:
         stale = [row[0] for row in guilds
                  if (vectors and distributional.stale(row[0]))
                  or (images and distributional.stale_images(row[0]))
-                 or (weights and word_weight.stale(row[0]))]
+                 or (weights and word_weight.stale(row[0]))
+                 or (grows and own_talk.stale(row[0]))]
         if not stale:
             return 0
 
@@ -1301,6 +1302,9 @@ class ContinuousCognitionService:
                         await distributional.rebuild_images(self._database, guild_id)
                     if weights and word_weight.stale(guild_id):
                         await word_weight.rebuild(self._database, guild_id)
+                    if grows and own_talk.stale(guild_id):
+                        logger.info("sleep=books_grown guild=%s %s", guild_id,
+                                    await own_talk.rebuild(self._database, guild_id))
                 except Exception:
                     logger.exception("sleep=word_vectors_failed guild=%s", guild_id)
 
