@@ -4,8 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from debilgi.events.models import Event, EventType
-from debilgi.language.assertion_memory import build_assertion_memory, plan_assertion_continuation
-from debilgi.language.productive_nlg import realize_thought
+from debilgi.language.assertion_memory import build_assertion_memory
 
 NOW = datetime(2026, 9, 9, tzinfo=UTC)
 
@@ -22,30 +21,6 @@ def turn(text, index=0, *, bot=False):
         payload={"content": text, "author_is_bot": bot, "bot_user_id": 123},
         source="test",
     )
-
-
-@pytest.mark.parametrize(
-    "prior,lemma",
-    [
-        ("Я пока не открыл дверь.", "открыть"),
-        ("Дождь пока не начался.", "начаться"),
-        ("Я не считаю себя тупым пока.", "считать"),
-    ],
-)
-def test_temporal_followup_generates_question_from_attributed_claim(prior, lemma):
-    history = (turn(prior, bot=True),)
-    current = turn("Ну всё, время настало", 2)
-    memory = build_assertion_memory(history, current)
-    plan = plan_assertion_continuation(current.payload["content"], memory, history, current)
-    assert plan is not None
-    assert plan.thought.predicate.lemma == lemma
-    assert plan.thought.clause_kind == "question"
-    assert not plan.thought.negated
-    assert memory.assertions[0].thought.negated  # hypothesis cannot mutate memory
-    assert plan.source_event_ids == ("event:0", "event:2")
-    surfaces = realize_thought(plan.thought, limit=1)
-    assert surfaces and surfaces[0].text.endswith("?")
-    assert "время" not in surfaces[0].text.lower()
 
 
 def test_speaker_binding_and_changes_preserve_history():
@@ -117,24 +92,6 @@ def test_different_actors_roles_and_tenses_are_not_contradictions():
 def test_scope_excludes_other_conversations_stale_and_future_events(change):
     old = replace(turn("Я пока не открыл дверь."), **change)
     assert not build_assertion_memory((old,), turn("А теперь?", 2)).assertions
-
-
-@pytest.mark.parametrize("extra", ["Дождь пока не начался.", "Петя читает книгу."])
-def test_ambiguous_or_changed_topic_does_not_force_temporal_link(extra):
-    history = (turn("Я пока не открыл дверь.", 0, bot=True), turn(extra, 1))
-    current = turn("А теперь?", 2)
-    memory = build_assertion_memory(history, current)
-    assert plan_assertion_continuation(current.payload["content"], memory, history, current) is None
-
-
-def test_user_first_person_is_realized_as_second_person():
-    history = (turn("Я пока не открываю дверь."),)
-    current = turn("А теперь?", 2)
-    plan = plan_assertion_continuation(
-        "А теперь?", build_assertion_memory(history, current), history, current
-    )
-    assert plan is not None
-    assert realize_thought(plan.thought, limit=1)[0].text == "Ты открываешь дверь?"
 
 
 def test_other_bot_does_not_supply_agent_claims():

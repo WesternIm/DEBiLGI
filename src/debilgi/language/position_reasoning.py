@@ -18,21 +18,12 @@ from debilgi.experience.feedback import DEFAULT_FEEDBACK_ATTRIBUTOR
 from debilgi.language.content import content_lemmas, content_tokens
 from debilgi.language.dialogue_acts import DialogueActFrame
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-from debilgi.language.productive_nlg import (
-    ClauseThought,
-    ConceptArgument,
-    ConceptLexeme,
-    DependencyPattern,
-    ProductiveSurface,
-    SemanticDependency,
-    realize_thought,
-)
 from debilgi.language.tokenizer import tokenize
 from debilgi.personality.perspective import PersonalityPerspective
 from debilgi.storage.database import Database
 
 if TYPE_CHECKING:
-    from debilgi.language.communication import PlannedSurface, ResponseComposer
+    pass
 
 _POSITION_PREDICATES = frozenset({"быть", "считать", "думать", "полагать"})
 
@@ -349,87 +340,6 @@ class PositionReasoningService:
         )
 
 
-def realize_position(
-    decision: PositionDecision,
-    patterns: tuple[DependencyPattern, ...] = (),
-    *, composer: ResponseComposer | None = None,
-) -> tuple[ProductiveSurface | PlannedSurface, ...]:
-    """Express a decision through dependencies rather than an answer string."""
-
-    negated = decision.stance != "support"
-    dependencies: list[SemanticDependency] = [
-        SemanticDependency(
-            "subject",
-            ConceptArgument(
-                ConceptLexeme(
-                    "я",
-                    "я",
-                    "pronoun",
-                    (("number", "singular"), ("person", "first")),
-                )
-            ),
-        ),
-        SemanticDependency("direct_object", _target_argument(decision.target)),
-        SemanticDependency(
-            "predicate_complement",
-            ConceptArgument(ConceptLexeme(decision.quality, decision.quality, "noun")),
-        ),
-    ]
-    learned_patterns = patterns
-    if decision.expression_mode == "qualified":
-        dependencies.append(
-            SemanticDependency(
-                "manner",
-                ConceptArgument(ConceptLexeme("пока", "пока", "adverb")),
-            )
-        )
-        learned_patterns = (
-            DependencyPattern(
-                (
-                    "subject",
-                    "manner",
-                    "negation",
-                    "predicate",
-                    "direct_object",
-                    "predicate_complement",
-                ),
-                confidence=0.98,
-                evidence_count=8,
-                source="qualified_position_information_structure",
-                focus_role="predicate_complement",
-                negation_mode="required",
-            ),
-            *patterns,
-        )
-    thought = ClauseThought(
-        predicate=ConceptLexeme(
-            "считать",
-            "считаю",
-            "verb",
-            (("tense", "present"), ("number", "singular"), ("person", "first")),
-        ),
-        dependencies=tuple(dependencies),
-        negated=negated,
-        response_polarity=not negated,
-        focus_role="predicate_complement",
-        confidence=decision.confidence,
-        evidence=decision.evidence,
-    )
-    surfaces = (composer.express(thought, learned_patterns, limit=4) if composer
-                else realize_thought(thought, learned_patterns, limit=4))
-    if composer and composer.deferred:
-        return surfaces
-    if decision.expression_mode != "qualified":
-        return surfaces
-    return tuple(
-        surface
-        for surface in surfaces
-        if "manner" in surface.role_order
-        and surface.role_order.index("manner")
-        < surface.role_order.index("predicate")
-    )
-
-
 def _position_request(frame: DialogueActFrame | None) -> tuple[str, str] | None:
     if (
         frame is None
@@ -522,54 +432,6 @@ def _is_negated(text: str) -> bool:
         if item[:1].isalnum()
     }
     return bool(words & {"не", "нет", "никогда", "ни"})
-
-
-def _target_argument(target: str) -> ConceptArgument:
-    reading = DEFAULT_MORPHOLOGY.best(target)
-    if reading is not None and reading.is_known:
-        is_proper_name = bool(
-            reading.grammemes
-            & {
-                "Name",
-                "Surn",
-                "Patr",
-                "Geox",
-                "Orgn",
-                "Trad",
-            }
-        )
-        lemma = reading.lemma.capitalize() if is_proper_name else reading.lemma
-        surface = target.capitalize() if is_proper_name else target
-        return ConceptArgument(
-            ConceptLexeme(
-                lemma,
-                surface,
-                reading.part_of_speech,
-                tuple(
-                    (name, value)
-                    for name, value in (
-                        ("number", reading.number),
-                        ("gender", reading.gender),
-                        ("animacy", reading.animacy),
-                    )
-                    if value is not None
-                ),
-            )
-        )
-    return ConceptArgument(
-        ConceptLexeme(
-            "он",
-            "его",
-            "pronoun",
-            (
-                ("case", "accusative"),
-                ("number", "singular"),
-                ("gender", "masculine"),
-                ("person", "third"),
-            ),
-        ),
-        grammatical_case="accusative",
-    )
 
 
 def _position_key(target: str, quality: str) -> str:

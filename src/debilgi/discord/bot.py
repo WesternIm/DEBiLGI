@@ -67,7 +67,6 @@ from debilgi.language.semantic_consultant import (
     CloudflareWorkersAIConsultant,
     SemanticConsultationService,
 )
-from debilgi.language.semantics import SemanticMemoryRepository
 from debilgi.language.sentence_understanding import UtteranceUnderstandingRepository
 from debilgi.language.short_acts import ShortSpeechActService
 from debilgi.language.usage_learning import LexicalUsageLearningService
@@ -148,7 +147,6 @@ class DebilgiBot(commands.Bot):
             context_turn_limit=settings.discourse_context_turns,
             content_character_limit=settings.language_context_chars,
         )
-        self.semantic_memory = SemanticMemoryRepository(database)
         self.proposition_memory = PropositionMemory(database)
         self.causal_reasoning = CausalReasoningRepository(database)
         self.lexicon = LexiconService(
@@ -336,22 +334,14 @@ class DebilgiBot(commands.Bot):
         self.reply_service = SafeMentionReplyService(
             self.cognitive_repository,
             self.memory,
-            self.archive_repository,
             self.personality_expression,
             self.experience_consolidator,
             self.initiative_policy,
             social_reactions=self.social_reaction_repository,
-            reflection=self.reflection_engine,
-            literacy=self.literacy_engine,
-            discourse_memory=self.discourse_memory,
-            semantic_memory=self.semantic_memory,
             knowledge_service=self.knowledge_service,
             lexicon=self.lexicon,
-            conversation_memory=self.conversation_memory,
-            long_term_memory=self.long_term_memory,
             self_dataset=self.self_dataset,
             open_questions=self.open_language_questions,
-            usage_learning=self.lexical_usage_learning,
             arbitration_repository=self.arbitration_repository,
             context_gate=self.context_gate,
             semantic_assimilation=self.semantic_assimilation,
@@ -399,7 +389,6 @@ class DebilgiBot(commands.Bot):
             ],
             post_handlers=[
                 self.long_term_memory.observe,
-                self.semantic_memory.observe,
                 self.causal_reasoning.observe,
                 self.open_language_questions.observe,
                 self.russian_reference.observe,

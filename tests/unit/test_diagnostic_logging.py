@@ -20,8 +20,6 @@ def test_separate_diagnostic_log_files_are_created(tmp_path: Path) -> None:
         "debilgi.morphology_disambiguation": "morphology-disambiguation.log",
         "debilgi.spelling_correction": "spelling-correction.log",
         "debilgi.structured_utterance": "structured-utterance.log",
-        "debilgi.sense_resolution": "sense-resolution.log",
-        "debilgi.meaning_plan": "meaning-plan.log",
         "debilgi.dialogue_state": "dialogue-state.log",
         "debilgi.response_trace": "response-trace.log",
         "debilgi.learning_quality": "learning-quality.log",

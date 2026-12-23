@@ -15,8 +15,7 @@ from debilgi.language.abbreviations import (
     is_abbreviation_candidate,
     normalize_abbreviation,
 )
-from debilgi.language.content import content_lemmas
-from debilgi.language.lexicon import UnknownKind, WordAnalysis
+from debilgi.language.lexicon import WordAnalysis
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.tokenizer import tokenize
 from debilgi.social.signals import APPROVAL, DISAPPROVAL
@@ -82,44 +81,6 @@ class RecoveryEvidence:
     context_messages: tuple[str, ...] = ()
 
 
-def compose_dialogue_reply(evidence: RecoveryEvidence) -> str | None:
-    """Return only an irreducible conversational protocol response."""
-
-    normalized = _normalized(evidence.prompt)
-    if _ATTENTION_CALL_RE.fullmatch(normalized):
-        return "Я здесь. Говори."
-    predicate = _SECOND_PERSON_PREDICATE_RE.fullmatch(normalized)
-    reversed_predicate = _REVERSED_SECOND_PERSON_PREDICATE_RE.fullmatch(normalized)
-    implied_predicate = _IMPLIED_SECOND_PERSON_PREDICATE_RE.fullmatch(normalized)
-    if (
-        predicate is not None
-        or reversed_predicate is not None
-        or (
-            implied_predicate is not None
-            and _is_implied_second_person_predicate(
-                implied_predicate.group("trait")
-            )
-        )
-    ):
-        match = predicate or reversed_predicate or implied_predicate
-        assert match is not None
-        surface = match.group("trait")
-        analysis = _analysis_for(surface, evidence.analyses)
-        lemma = analysis.lemma if analysis and analysis.lemma else surface
-        if _is_semantic_self_state_trait(lemma):
-            return None
-        negated = bool(
-            predicate is not None
-            and predicate.groupdict().get("negation")
-        )
-        label = f"не {lemma}" if negated else lemma
-        return (
-            f"Ты оцениваешь меня как «{label}». "
-            "На каком ответе основана эта оценка?"
-        )
-    return None
-
-
 def lexical_lookup_target(prompt: str) -> str | None:
     """Extract the lexical subject of an explicit definition request."""
 
@@ -167,126 +128,10 @@ def is_social_routine(prompt: str) -> bool:
     )
 
 
-def is_clarification_request(prompt: str) -> bool:
-    """Return whether a short turn challenges the preceding answer."""
-
-    return _CLARIFICATION_RE.fullmatch(_normalized(prompt)) is not None
-
-
-def compose_recovery(evidence: RecoveryEvidence) -> str:
-    """Use evidence first and keep the remaining repair language minimal."""
-
-    normalized = _normalized(evidence.prompt)
-    words = _words(normalized)
-    direct = compose_dialogue_reply(evidence)
-    if direct is not None:
-        return direct
-    if _CLARIFICATION_RE.fullmatch(normalized):
-        return "Предыдущий ответ не сработал. Сформулируй вопрос ещё раз."
-    if _DIFFICULT_TO_EXPLAIN_RE.fullmatch(normalized):
-        return "Скажи сначала, что произошло и что в этом главное."
-    if _DO_NOT_LAUGH_RE.fullmatch(normalized):
-        return "Хорошо, без шуток."
-    if _WELLBEING_RE.fullmatch(normalized):
-        return "Я в работе. А ты как?"
-    if words & _THANKS:
-        return "Пожалуйста."
-    if len(words) <= 6 and words & APPROVAL:
-        return "Понял."
-    if len(words) <= 6 and words & DISAPPROVAL:
-        return "Понял. Пересобираю ответ."
-
-    fact = _best_fact(evidence.prompt, evidence.facts)
-    if fact:
-        return fact.rstrip()
-
-    ambiguous = next(
-        (
-            item
-            for item in evidence.analyses
-            if item.unknown_kind == UnknownKind.AMBIGUOUS_CONTEXT
-            and len(item.dictionary_meanings) > 1
-        ),
-        None,
-    )
-    if ambiguous is not None:
-        variants = "; ".join(ambiguous.dictionary_meanings[:3])
-        return (
-            f"У «{ambiguous.surface_form}» несколько найденных значений: "
-            f"{variants}. Уточни нужное."
-        )
-
-    unknown = next(
-        (item for item in evidence.analyses if item.unknown_kind is not None),
-        None,
-    )
-    if unknown is not None:
-        similar = dict(evidence.similar_words).get(unknown.normalized_form, ())
-        if similar:
-            options = ", ".join(f"«{word}»" for word in similar[:3])
-            return (
-                f"После поиска для «{unknown.surface_form}» остались "
-                f"ближайшие варианты: {options}. Уточни написание."
-            )
-        return unknown_word_fallback(unknown.surface_form, 0)
-
-    selected = next(
-        (item for item in evidence.analyses if item.selected_meaning),
-        None,
-    )
-    if selected is not None:
-        return f"«{selected.surface_form}» здесь означает: {selected.selected_meaning}."
-
-    topics = content_lemmas(evidence.prompt)
-    if topics:
-        return f"Уточни, что именно ты спрашиваешь о «{topics[-1]}»."
-    return "Сформулируй вопрос ещё раз одним полным предложением."
-
-
-def unknown_word_fallback(word: str, variant: int) -> str:
-    """Report a terminal lookup failure; ``variant`` remains API-compatible."""
-
-    del variant
-    safe_word = word.strip().strip("«»\"'")[:64] or "это слово"
-    return f"Поиск не дал значения для «{safe_word}». Уточни написание."
-
-
 def is_identity_question(prompt: str) -> bool:
     """Recognize identity prompts without prescribing their answer."""
 
     return _IDENTITY_QUESTION_RE.fullmatch(_normalized(prompt)) is not None
-
-
-def _best_fact(prompt: str, facts: tuple[str, ...]) -> str | None:
-    prompt_terms = set(content_lemmas(prompt))
-    ranked = sorted(
-        (fact.strip() for fact in facts if fact.strip()),
-        key=lambda fact: (
-            len(prompt_terms & set(content_lemmas(fact))),
-            -len(fact),
-        ),
-        reverse=True,
-    )
-    return ranked[0] if ranked else None
-
-
-def _analysis_for(
-    surface: str,
-    analyses: tuple[WordAnalysis, ...],
-) -> WordAnalysis | None:
-    normalized = surface.casefold().replace("ё", "е")
-    return next(
-        (
-            item
-            for item in analyses
-            if normalized
-            in {
-                item.normalized_form,
-                (item.lemma or "").replace("ё", "е"),
-            }
-        ),
-        None,
-    )
 
 
 def _is_implied_second_person_predicate(surface: str) -> bool:

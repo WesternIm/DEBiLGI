@@ -369,6 +369,15 @@ def thought_whole_line_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_wonder_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WONDER``: a question about what was just told comes from the thought it
+    was understood as: the agent asks for a place people ask about with that doing and the
+    person left empty («Я учусь» → «Где ты учишься?»), in place of the questions glued from
+    pieces of other people's lines. Needs the book ``book.asks.json``; off or without it nothing
+    changes."""
+    return os.environ.get("DEBILGI_THOUGHT_WONDER", "").strip().lower() in _ON
+
+
 def thought_heard_enabled() -> bool:
     """``DEBILGI_THOUGHT_HEARD=1``: what a book of real talk taught about forms is used in reading
     («тож» is «тоже», «походу» is no thing), and a reading its neighbours speak against is not
@@ -532,7 +541,7 @@ THOUGHT_FLAGS = (
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
-    "WHOLE_LINE", "WIDE",
+    "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
@@ -553,6 +562,7 @@ THOUGHT_NEEDS = {
     "RULES": ("LANGUAGE", "INFERENCE"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),
+    "WONDER": ("LANGUAGE",),
 }
 _ON = frozenset({"1", "true", "yes", "on"})
 

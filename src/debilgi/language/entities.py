@@ -219,47 +219,6 @@ def identity_thought(prompt: str, payload: Mapping[str, Any]) -> ClauseThought |
     )
 
 
-def identity_reply(prompt: str, payload: Mapping[str, Any]) -> str | None:
-    """Answer explicit Discord identity questions from gateway facts, not guesses."""
-
-    normalized = _normalized_identity_prompt(prompt)
-    if _SPEAKER_IDENTITY_RE.fullmatch(normalized):
-        record = payload.get("author_identity")
-        return f"Ты — {_describe_identity(record)}." if isinstance(record, Mapping) else None
-    if _BOT_IDENTITY_RE.fullmatch(normalized):
-        record = payload.get("bot_identity")
-        return (
-            f"В этом Discord я — {_describe_identity(record)}."
-            if isinstance(record, Mapping)
-            else None
-        )
-    match = _WHO_IS_RE.fullmatch(normalized)
-    if match is None:
-        return None
-    target = match.group(1).strip(" @#.,!?…").casefold()
-    candidates = (
-        payload.get("author_identity"),
-        payload.get("bot_identity"),
-        payload.get("reply_to_author_identity"),
-        *_mapping_sequence(payload.get("mentioned_users")),
-    )
-    for record in candidates:
-        if not isinstance(record, Mapping):
-            continue
-        aliases = {alias.casefold().lstrip("@") for alias in _identity_aliases(record)}
-        if target in aliases:
-            return f"Это {_describe_identity(record)}."
-    return None
-
-
-def _describe_identity(raw: Mapping[str, Any]) -> str:
-    display = _identity_label(raw)
-    username = raw.get("username")
-    if isinstance(username, str) and username and username != display:
-        return f"{display} (@{username})"
-    return f"@{username}" if isinstance(username, str) and username else display
-
-
 def _normalized_identity_prompt(prompt: str) -> str:
     normalized = " ".join(
         prompt.casefold().replace("ё", "е").strip(" .!…,:;").split()

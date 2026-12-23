@@ -7,14 +7,11 @@ and may support local deductions without promoting those deductions to truth.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from uuid import uuid4
 
-from debilgi.language.content import content_lemmas
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.storage.database import Database
 
@@ -196,28 +193,6 @@ class AbstractReasoningService:
     def __init__(self, database: Database) -> None:
         self._database = database
 
-    async def observe_turn(
-        self,
-        *,
-        guild_id: int,
-        channel_id: int | None,
-        source_event_id: str,
-        prompt: str,
-        context_messages: tuple[str, ...] = (),
-        observed_at: datetime | None = None,
-    ) -> MentalModel | None:
-        model = build_mental_model(
-            prompt,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            source_event_id=source_event_id,
-            context_messages=context_messages,
-        )
-        if model is None:
-            return None
-        await self.remember(model, observed_at=observed_at)
-        return model
-
     async def remember(
         self,
         model: MentalModel,
@@ -368,143 +343,6 @@ class AbstractReasoningService:
         return inserted
 
 
-def build_mental_model(
-    prompt: str,
-    *,
-    guild_id: int = 0,
-    channel_id: int | None = None,
-    source_event_id: str | None = None,
-    context_messages: tuple[str, ...] = (),
-) -> MentalModel | None:
-    """Extract an abstract working model from explicit premises."""
-
-    normalized = " ".join(prompt.casefold().replace("ё", "е").split())
-    mode = _detect_mode(normalized)
-    relations = list(_spatial_relations(normalized))
-    metaphor = _METAPHOR_RE.search(normalized)
-    if metaphor is not None:
-        relations.append(
-            AbstractRelation(
-                _lemma(metaphor.group("subject"), expected_case="nominative"),
-                "maps_to",
-                _lemma(metaphor.group("object"), expected_case="nominative"),
-                0.72,
-                evidence=("explicit_analogy",),
-            )
-        )
-        mode = "metaphorical"
-    focus_match = _WHERE_RE.search(normalized)
-    focus = (
-        _lemma(focus_match.group("focus"), expected_case="nominative")
-        if focus_match is not None
-        else None
-    )
-
-    contextual_assumptions: list[str] = []
-    if focus is not None:
-        contextual_relations, contextual_modes, contextual_assumptions = (
-            _connected_context_relations(focus, context_messages)
-        )
-        known_relation_keys = {
-            (item.subject, item.relation, item.object)
-            for item in relations
-        }
-        relations.extend(
-            item
-            for item in contextual_relations
-            if (item.subject, item.relation, item.object) not in known_relation_keys
-        )
-        if mode == "grounded" and contextual_modes:
-            mode = contextual_modes[0]
-
-    if not relations and mode == "grounded":
-        return None
-    expanded = infer_relations(tuple(relations))
-    concepts = tuple(
-        dict.fromkeys(
-            (
-                *content_lemmas(prompt),
-                *(item.subject for item in expanded),
-                *(item.object for item in expanded),
-            )
-        )
-    )[:32]
-    assumptions = (
-        tuple(
-            dict.fromkeys(
-                (
-                    normalized[:500],
-                    *(item[:500] for item in contextual_assumptions),
-                )
-            )
-        )
-        if mode in {"hypothetical", "counterfactual", "fictional", "metaphorical"}
-        else ()
-    )
-    fingerprint = (
-        source_event_id
-        or hashlib.sha256(
-            f"{guild_id}|{channel_id}|{normalized}".encode()
-        ).hexdigest()[:24]
-    )
-    return MentalModel(
-        model_id=f"mental-model:{fingerprint}:{uuid4().hex[:8]}",
-        guild_id=guild_id,
-        channel_id=channel_id,
-        source_event_id=source_event_id,
-        mode=mode,
-        concepts=concepts,
-        assumptions=assumptions,
-        relations=expanded,
-        question_focus=focus,
-        confidence=(
-            0.88
-            if relations and focus
-            else 0.78
-            if relations
-            else 0.62
-        ),
-    )
-
-
-def resolve_abstract_question(model: MentalModel | None) -> AbstractResolution | None:
-    if model is None or model.question_focus is None:
-        return None
-    relation = next(
-        (
-            item
-            for item in model.relations
-            if item.subject == model.question_focus
-            and item.relation in _RELATION_SURFACES
-            and item.relation != "maps_to"
-        ),
-        None,
-    )
-    if relation is None:
-        return None
-    prefix = (
-        "В этой воображаемой ситуации "
-        if model.imaginative
-        else "По описанной схеме "
-    )
-    object_case = _RELATION_OBJECT_CASES.get(relation.relation)
-    text = (
-        f"{prefix}{_surface(model.question_focus, grammatical_case='nominative')} "
-        f"находится {_RELATION_SURFACES[relation.relation]} "
-        f"{_surface(relation.object, grammatical_case=object_case)}."
-    )
-    return AbstractResolution(
-        text=text,
-        confidence=min(model.confidence, relation.confidence),
-        focus_terms=(model.question_focus, relation.object),
-        evidence=(
-            f"mental_mode:{model.mode}",
-            *relation.evidence,
-        ),
-        mode=model.mode,
-    )
-
-
 def infer_relations(
     relations: tuple[AbstractRelation, ...],
 ) -> tuple[AbstractRelation, ...]:
@@ -566,95 +404,6 @@ def infer_relations(
         for item in additions:
             result.setdefault((item.subject, item.relation, item.object), item)
     return tuple(result.values())
-
-
-def _spatial_relations(text: str) -> tuple[AbstractRelation, ...]:
-    relations: list[AbstractRelation] = []
-    for pattern, relation in _SPATIAL_PATTERNS:
-        for match in pattern.finditer(text):
-            subject = _lemma(match.group("subject"), expected_case="nominative")
-            object_ = _lemma(match.group("object"), expected_case="genitive")
-            if subject == object_:
-                continue
-            relations.append(
-                AbstractRelation(
-                    subject,
-                    relation,
-                    object_,
-                    0.90,
-                    evidence=(f"explicit_spatial:{relation}",),
-                )
-            )
-    return tuple(
-        {
-            (item.subject, item.relation, item.object): item
-            for item in relations
-        }.values()
-    )
-
-
-def _detect_mode(text: str) -> str:
-    if _COUNTERFACTUAL_RE.search(text):
-        return "counterfactual"
-    if _FICTIONAL_RE.search(text):
-        return "fictional"
-    if _HYPOTHETICAL_RE.search(text):
-        return "hypothetical"
-    if _METAPHOR_RE.search(text):
-        return "metaphorical"
-    return "grounded"
-
-
-def _connected_context_relations(
-    focus: str,
-    context_messages: tuple[str, ...],
-) -> tuple[tuple[AbstractRelation, ...], tuple[str, ...], list[str]]:
-    """Return only the recent context component connected to the question focus."""
-
-    entries: list[tuple[str, str, tuple[AbstractRelation, ...]]] = []
-    for message in reversed(context_messages[-6:]):
-        normalized = " ".join(message.casefold().replace("ё", "е").split())
-        candidates = _spatial_relations(normalized)
-        if candidates:
-            entries.append((normalized, _detect_mode(normalized), candidates))
-
-    connected = {focus}
-    selected_keys: set[tuple[str, str, str]] = set()
-    changed = True
-    while changed:
-        changed = False
-        for _, _, candidates in entries:
-            for item in candidates:
-                key = (item.subject, item.relation, item.object)
-                if key in selected_keys:
-                    continue
-                if item.subject not in connected and item.object not in connected:
-                    continue
-                selected_keys.add(key)
-                connected.update((item.subject, item.object))
-                changed = True
-
-    selected_relations: list[AbstractRelation] = []
-    selected_modes: list[str] = []
-    selected_assumptions: list[str] = []
-    for normalized, entry_mode, candidates in entries:
-        matching = tuple(
-            item
-            for item in candidates
-            if (item.subject, item.relation, item.object) in selected_keys
-        )
-        if not matching:
-            continue
-        selected_relations.extend(matching)
-        selected_assumptions.append(normalized)
-        if entry_mode != "grounded" and entry_mode not in selected_modes:
-            selected_modes.append(entry_mode)
-
-    return (
-        tuple(selected_relations),
-        tuple(selected_modes),
-        selected_assumptions,
-    )
 
 
 def _lemma(value: str, *, expected_case: str | None = None) -> str:

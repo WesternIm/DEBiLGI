@@ -8,7 +8,6 @@ from debilgi.language.generative_planner import (
     resolve_evidence_context,
     statement_thought,
 )
-from debilgi.language.grounded_repair import unresolved_answer_thought
 from debilgi.language.planning import ReplyContext
 from debilgi.language.structured_utterance import analyze_structured_utterance
 
@@ -89,7 +88,9 @@ def test_dialogue_report_uses_actual_user_turn_not_unrelated_knowledge():
 
 def test_planner_failure_is_not_conversational_content():
     composer = ResponseComposer(analyze_structured_utterance("Как это работает?"))
-    plan = MessagePlan(composer.goal, unresolved_answer_thought())
+    not_derived = replace(statement_thought("Я не знаю ответа.", speaker="agent"),
+                          evidence=("answer_not_derived", "no_blocking_lexical_gap"))
+    plan = MessagePlan(composer.goal, not_derived)
     assert "internal_outcome_is_not_response_content" in plan_issues(plan)
     assert composer.compose(plan) == ()
 

@@ -32,7 +32,7 @@ async def test_observed_social_exchange_enables_meaning_first_without_a_script(t
         repository = FakeRepository(intent())
         repository.intent_for_event = AsyncMock(return_value=intent())
         service = SafeMentionReplyService(
-            repository, FakeMemory(), FakeArchiveRepository(),
+            repository, FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
             enabled=True,
             semantic_assimilation=assimilation,
@@ -80,7 +80,7 @@ async def test_clear_question_does_not_use_a_learned_lexical_repair(tmp_path):
         generator = Mock()
         generator.generate.side_effect = AssertionError("script generator must not run")
         service = SafeMentionReplyService(
-            repository, FakeMemory(), FakeArchiveRepository(),
+            repository, FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
             enabled=True,
             semantic_assimilation=assimilation, meaning_intents=meanings,
@@ -125,7 +125,7 @@ async def test_disabled_reply_service_records_a_withheld_reason(tmp_path):
         await EventRepository(database).append(current)
         traces = ResponseTraceRepository(database)
         service = SafeMentionReplyService(
-            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            FakeRepository(intent()), FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
             enabled=False, response_traces=traces,
         )
@@ -155,7 +155,6 @@ async def test_dialogue_task_executes_open_ended_requested_utterance_without_scr
         service = SafeMentionReplyService(
             FakeRepository(intent()),
             FakeMemory(),
-            FakeArchiveRepository(),
             EXPRESSION_ENGINE,
             ExperienceConsolidator(ExperienceRepository(database)),
             INITIATIVE,
@@ -209,7 +208,7 @@ async def test_preference_answers_require_feedback_on_a_real_sent_action(tmp_pat
         )
         service = SafeMentionReplyService(
             SimpleNamespace(intent_for_event=AsyncMock(return_value=intent())),
-            FakeMemory(), FakeArchiveRepository(), EXPRESSION_ENGINE,
+            FakeMemory(), EXPRESSION_ENGINE,
             ExperienceConsolidator(ExperienceRepository(database)), INITIATIVE,
              proposition_memory=memory, meaning_intents=learned,
             enabled=True,
@@ -288,7 +287,7 @@ async def test_learned_semantic_relations_reach_delivery_without_scripts_or_llm(
         consultant = SimpleNamespace(autonomous_planning=True, should_consult=Mock(),
                                      consult=AsyncMock(), plan_response=AsyncMock())
         service = SafeMentionReplyService(
-            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            FakeRepository(intent()), FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
             proposition_memory=memory, enabled=True)
         prepared = await service.prepare_guaranteed_reply(event(mentioned=True, content=prompt))
@@ -317,7 +316,7 @@ async def test_evidence_mode_never_calls_script_generator_or_consultant(prompt, 
         plan_response=AsyncMock(),
     )
     service = SafeMentionReplyService(
-        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        FakeRepository(intent()), FakeMemory(),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         knowledge_service=SimpleNamespace(
             grounding_for_event=AsyncMock(return_value=((fact,), None)),
@@ -337,7 +336,7 @@ async def test_evidence_mode_never_calls_script_generator_or_consultant(prompt, 
 async def test_empty_evidence_mode_does_not_emit_a_canned_recovery(action):
     generator = Mock()
     service = SafeMentionReplyService(
-        FakeRepository(intent(action)), FakeMemory(), FakeArchiveRepository(),
+        FakeRepository(intent(action)), FakeMemory(),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         enabled=True,
     )
@@ -366,7 +365,6 @@ async def test_attitude_statement_without_a_learned_exchange_is_withheld(tmp_pat
         service = SafeMentionReplyService(
             FakeRepository(intent()),
             FakeMemory(),
-            FakeArchiveRepository(),
             EXPRESSION_ENGINE,
             EXPERIENCE,
             INITIATIVE,
@@ -394,7 +392,7 @@ async def test_binary_domain_reaches_delivery_with_and_without_evidence(fact, ex
     generator = Mock()
     generator.generate.side_effect = AssertionError("script generator must not run")
     service = SafeMentionReplyService(
-        FakeRepository(intent()), FakeMemory(channel_events=(question,)), FakeArchiveRepository(),
+        FakeRepository(intent()), FakeMemory(channel_events=(question,)),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         knowledge_service=SimpleNamespace(grounding_for_event=AsyncMock(
             return_value=((fact,), None))),
@@ -430,7 +428,7 @@ async def test_pending_request_rebuilds_from_chronological_database_after_many_c
             await repository.append(control)
         generator = Mock()
         service = SafeMentionReplyService(
-            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            FakeRepository(intent()), FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
             proposition_memory=PropositionMemory(database),
             knowledge_service=SimpleNamespace(grounding_for_event=AsyncMock(
@@ -464,7 +462,7 @@ async def test_evidence_mode_retrieves_statement_after_database_restart(tmp_path
     await database.initialize()
     try:
         service = SafeMentionReplyService(
-            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            FakeRepository(intent()), FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
             proposition_memory=PropositionMemory(database),
             enabled=True,
@@ -483,7 +481,7 @@ async def test_evidence_mode_blocks_bound_script_reply_paths():
     questions = SimpleNamespace(resolution_for_event=AsyncMock())
     short_acts = SimpleNamespace(resolution_for_event=AsyncMock())
     service = SafeMentionReplyService(
-        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        FakeRepository(intent()), FakeMemory(),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         open_questions=questions,
         enabled=True,
@@ -537,7 +535,7 @@ async def test_language_graph_without_reactive_pairs_withholds_social_content(tm
                                  consult=AsyncMock(), plan_response=AsyncMock())
     try:
         service = SafeMentionReplyService(
-            FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+            FakeRepository(intent()), FakeMemory(),
             EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
 
             proposition_memory=memory,
@@ -639,7 +637,6 @@ async def test_answer_challenge_retries_the_original_request_without_a_meta_scri
         service = SafeMentionReplyService(
             FakeRepository(intent()),
             FakeMemory(channel_events=(*sources, question, old_reply)),
-            FakeArchiveRepository(),
             EXPRESSION_ENGINE,
             EXPERIENCE,
             INITIATIVE,
@@ -667,7 +664,7 @@ async def test_unknown_fragment_without_language_data_does_not_trigger_a_script(
     generator = Mock()
     generator.generate.side_effect = AssertionError("script path must not run")
     service = SafeMentionReplyService(
-        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        FakeRepository(intent()), FakeMemory(),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         productive_only_replies=True, enabled=True,
     )
@@ -686,7 +683,7 @@ async def test_stretched_contact_opens_a_new_episode_without_inventing_language(
         timestamp=NOW - timedelta(seconds=5),
     )
     service = SafeMentionReplyService(
-        FakeRepository(intent()), FakeMemory(channel_events=(previous,)), FakeArchiveRepository(),
+        FakeRepository(intent()), FakeMemory(channel_events=(previous,)),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         productive_only_replies=True, enabled=True,
     )
@@ -702,7 +699,7 @@ async def test_direct_reply_without_intent_or_language_data_does_not_invent_a_sc
     upstream_failure,
 ):
     service = SafeMentionReplyService(
-        FakeRepository(None), FakeMemory(), FakeArchiveRepository(),
+        FakeRepository(None), FakeMemory(),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         enabled=True,
     )
@@ -714,7 +711,7 @@ async def test_direct_reply_without_intent_or_language_data_does_not_invent_a_sc
 
 async def test_local_generation_recovers_from_context_failure_without_a_canned_phrase():
     service = SafeMentionReplyService(
-        FakeRepository(intent()), FakeMemory(), FakeArchiveRepository(),
+        FakeRepository(intent()), FakeMemory(),
         EXPRESSION_ENGINE, EXPERIENCE, INITIATIVE,
         enabled=True,
     )
@@ -898,7 +895,6 @@ async def test_service_ignores_plain_messages_and_bot_authors() -> None:
     service = SafeMentionReplyService(
         FakeRepository(intent()),
         FakeMemory(),
-        FakeArchiveRepository(),
         EXPRESSION_ENGINE,
         EXPERIENCE,
         INITIATIVE,
@@ -927,7 +923,7 @@ async def reactive_service(tmp_path):
     consolidator = FakeExperienceConsolidator()
     consolidator.register_sent = AsyncMock()
     service = SafeMentionReplyService(
-        repository, FakeMemory(), FakeArchiveRepository(),
+        repository, FakeMemory(),
         EXPRESSION_ENGINE, consolidator, INITIATIVE,
         semantic_assimilation=assimilation, meaning_intents=MeaningIntentRepository(db),
         response_traces=ResponseTraceRepository(db), dialogue_tasks=DialogueTaskRepository(db),

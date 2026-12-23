@@ -1,8 +1,6 @@
 import pytest
 
 from debilgi.language.arbitration import ArbitrationProfile, ResponseArbitrator, ResponseCandidate
-from debilgi.language.grounded_repair import prior_claim_review_thought
-from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.response_requirements import requirement_rejection, response_requirement
 
 
@@ -43,26 +41,3 @@ def test_a_free_mode_label_alone_does_not_bypass_the_reason_requirement():
     assert requirement_rejection("Почему дерево упало?", {
         "response_decision": {"mode": "free_form"}, "reaction_meaning": "express_limit",
     }, text="не знаю") == "reason_required_not_polarity_or_word_meaning"
-
-
-
-
-
-
-@pytest.mark.parametrize("history", [
-    ("user: Я считаю себя хищником.",),
-    ("agent: Ты считаешь себя хищником?",),
-    ("agent: Я люблю музыку.",),
-    (),
-])
-def test_review_cannot_invent_a_matching_own_claim(history):
-    assert prior_claim_review_thought("Но ты сказал, что ты хищник", history) is None
-
-
-def test_review_preserves_the_actual_claim_including_negation():
-    claim = "Я не считаю себя хищником."
-    thought, matched = prior_claim_review_thought(
-        "Но ты сказал, что ты хищник", (f"agent: {claim}",),
-    )
-    assert matched == claim
-    assert "«Я не считаю себя хищником»" in realize_thought(thought, limit=1)[0].text

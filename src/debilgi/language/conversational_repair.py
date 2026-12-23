@@ -67,52 +67,6 @@ def repair_for_utterance(
     )
 
 
-def unknown_meaning_repair(word: str) -> ConversationalRepair:
-    """Ask about an actually unresolved word after internal study failed."""
-
-    safe = word.strip().strip("«»\"'")[:64] or "это"
-    return ConversationalRepair(
-        ClauseThought(
-            predicate=ConceptLexeme(
-                "значить",
-                "значит",
-                "verb",
-                (("tense", "present"), ("number", "singular"), ("person", "third")),
-            ),
-            dependencies=(
-                SemanticDependency(
-                    "subject",
-                    ConceptArgument(
-                        ConceptLexeme(
-                            "что",
-                            "что",
-                            "pronoun",
-                            (("case", "nominative"), ("number", "singular")),
-                        )
-                    ),
-                ),
-                SemanticDependency(
-                    "direct_object",
-                    ConceptArgument(
-                        ConceptLexeme(
-                            safe.casefold(),
-                            f"«{safe}»",
-                            "noun",
-                            entity_kind="quoted_expression",
-                        )
-                    ),
-                ),
-            ),
-            clause_kind="question",
-            focus_role="subject",
-            confidence=0.78,
-            evidence=("meaning_unknown_after_internal_study",),
-        ),
-        "unknown_word_meaning",
-        True,
-    )
-
-
 def _missing_valency_repair(
     structure: StructuredUtterance,
     clause: ClauseFrame,

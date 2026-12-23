@@ -201,6 +201,41 @@ def holds_qualities(thought: ClauseThought, qualities) -> bool:
     return True
 
 
+def _asked_as_understood(text: str):
+    """(``DEBILGI_THOUGHT_PARTS``) What a turn asks, taken from the thought it was understood as
+    and not read a second time from its words: (doing, asked place, what else is said, whether it
+    is asked of the agent). Only a question whose asked word the thought holds («Ты откуда?»,
+    «Кем вы работаете?», «Как кошку зовут?»); with any other the words are read as before."""
+    from debilgi.config import thought_answer_enabled, thought_parts_enabled
+    from debilgi.language.semantic_graph import read_thoughts
+
+    if not (thought_answer_enabled() and thought_parts_enabled()) or not text:
+        return None
+    asked = [t for t in read_thoughts(text, perspective="user") if t.clause_kind == "question"]
+    if len(asked) != 1 or asked[0].focus_role is None or asked[0].negated:
+        return None
+    thought, others, of_agent, named = asked[0], [], False, False
+    for dependency in thought.dependencies:
+        head, role = dependency.argument.head, dependency.role
+        if role == thought.focus_role:
+            continue
+        if role == "subject":
+            named = True
+            # said to one, «вы» is the agent too, and turned round it reads «мы»
+            of_agent = head.lemma in {"я", "мы"}
+        if role == "subject" and of_agent:
+            continue
+        if role in _CLAIM_PLACES:
+            others.append((role, head.participant_ref or f"concept:{head.lemma}"))
+    if not named or any(role == "subject" and ref == "concept:ты" for role, ref in others):
+        return None  # whose it is stays with the words: «Где я живу?»
+    return thought.predicate.lemma, thought.focus_role, tuple(others), of_agent
+
+
+_CLAIM_PLACES = frozenset({"subject", "direct_object", "indirect_object",
+                           "predicate_complement", "action_complement"})
+
+
 def query_from_event(
     event: Event,
     text: str | None = None,
@@ -335,6 +370,16 @@ def query_from_event(
             requested = {"dative": "indirect_object", "accusative": "direct_object"}.get(
                 next(iter(cases))
             )
+    understood = _asked_as_understood(text or structure.text)
+    if understood is not None:
+        asked_predicate, asked_role, others, of_agent = understood
+        if agent_addressed if of_agent else not addressed_self:
+            predicate, requested, parent = asked_predicate, asked_role, None
+            arguments = list(others)
+            if of_agent:
+                arguments.append(("subject", agent_ref))
+            if of_agent and predicate in {"делать", "заниматься"} and requested == "direct_object":
+                parent, predicate, requested = predicate, None, None
     return ClaimQuery(
         event.guild_id,
         event.channel_id,

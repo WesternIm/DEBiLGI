@@ -122,3 +122,9 @@ def test_expressive_parenthesis_before_a_closing_quote_is_not_unbalanced():
     assert "unbalanced_delimiters" not in evaluate_surface("Я сказал «дадно!)».").hard_issues
     assert "unbalanced_delimiters" in evaluate_surface("Я (не знаю.").hard_issues
     assert "unbalanced_delimiters" in evaluate_surface("Я сказал «привет.").hard_issues
+
+
+def test_one_word_in_the_case_of_the_preposition_is_enough():
+    assert "preposition_case_mismatch" not in evaluate_surface(
+        "Я не знаю, с кем я живу.").hard_issues
+    assert "preposition_case_mismatch" in evaluate_surface("Я живу с Омск.").hard_issues

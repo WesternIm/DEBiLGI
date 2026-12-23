@@ -19,8 +19,9 @@ from debilgi.cognition.affect import AffectRepository
 from debilgi.cognition.core_repository import CognitiveRepository
 from debilgi.cognition.dialogue_tasks import DialogueTaskRepository, task_candidate_metadata
 from debilgi.cognition.models import ActionIntent, ActionType
+from debilgi.config import thought_roles_enabled
 from debilgi.dataset.self_dataset import SelfDatasetRepository
-from debilgi.events.models import Event, EventType
+from debilgi.events.models import Event
 from debilgi.experience.consolidation import ExperienceConsolidator
 from debilgi.experience.meaning_intents import MeaningIntentRepository, delivered_basis
 from debilgi.experience.models import PreparedReply
@@ -35,18 +36,15 @@ from debilgi.language.arbitration import (
     expert_profile,
 )
 from debilgi.language.arbitration_repository import ArbitrationRepository
-from debilgi.language.archive_repository import ArchiveRepository
 from debilgi.language.assertion_experience import AssertionExperienceRepository
-from debilgi.language.assertion_memory import build_assertion_memory, plan_assertion_continuation
+from debilgi.language.assertion_memory import build_assertion_memory
 from debilgi.language.clarification_policy import lexical_question_target, requests_word_definition
 from debilgi.language.communication import ResponseComposer, plan_issues
 from debilgi.language.content import content_lemmas, content_tokens
 from debilgi.language.context_gate import WorkingMemoryContextGate
-from debilgi.language.conversation import ConversationRepository
 from debilgi.language.conversational_repair import repair_for_utterance
 from debilgi.language.dialogue_obligations import exchange_from_events
 from debilgi.language.dialogue_state import analyze_dialogue_state
-from debilgi.language.discourse import DiscourseContext, DiscourseMemoryRepository, topic_keys
 from debilgi.language.entities import render_message_content
 from debilgi.language.generative_planner import (
     compatible_response_decisions,
@@ -74,22 +72,16 @@ from debilgi.language.reference_answers import unrequested_definition
 from debilgi.language.request_focus import supported_alternative
 from debilgi.language.research_wait import LexicalResearchPending
 from debilgi.language.response_requirements import response_requirement
-from debilgi.config import thought_roles_enabled
 from debilgi.language.response_trace import ResponseTraceRepository
 from debilgi.language.semantic_assimilation import (
     SemanticAssimilationService,
     SemanticLessonGuidance,
 )
-from debilgi.language.semantics import SemanticMemoryRepository
 from debilgi.language.surface_coherence import evaluate_surface
 from debilgi.language.tokenizer import tokenize
-from debilgi.language.usage_learning import LexicalUsageLearningService, UsageGuidance
-from debilgi.literacy.engine import LiteracyEngine
-from debilgi.memory.long_term import LongTermMemoryRepository
 from debilgi.memory.short_term import ShortTermMemory
 from debilgi.personality.expression import PersonalityExpressionEngine
 from debilgi.personality.perspective import build_personality_perspective
-from debilgi.reflection.engine import ReflectionEngine
 from debilgi.social.models import RelationState, SocialReaction
 from debilgi.social.repository import SocialReactionRepository
 
@@ -247,23 +239,15 @@ class SafeMentionReplyService:
         self,
         repository: CognitiveRepository,
         memory: ShortTermMemory,
-        archive_repository: ArchiveRepository,
         expression_engine: PersonalityExpressionEngine,
         experience_consolidator: ExperienceConsolidator,
         initiative_policy: InitiativePolicy,
         *,
         social_reactions: SocialReactionRepository | None = None,
-        reflection: ReflectionEngine | None = None,
-        literacy: LiteracyEngine | None = None,
-        discourse_memory: DiscourseMemoryRepository | None = None,
-        semantic_memory: SemanticMemoryRepository | None = None,
         knowledge_service: KnowledgeAcquisitionService | None = None,
         lexicon: LexiconService | None = None,
-        conversation_memory: ConversationRepository | None = None,
-        long_term_memory: LongTermMemoryRepository | None = None,
         self_dataset: SelfDatasetRepository | None = None,
         open_questions: OpenLanguageQuestionService | None = None,
-        usage_learning: LexicalUsageLearningService | None = None,
         arbitration_repository: ArbitrationRepository | None = None,
         context_gate: WorkingMemoryContextGate | None = None,
         semantic_assimilation: SemanticAssimilationService | None = None,
@@ -285,7 +269,6 @@ class SafeMentionReplyService:
         self._repository = repository
         self._assertion_experiences = assertion_experiences
         self._memory = memory
-        self._archive_repository = archive_repository
         self._expression_engine = expression_engine
         self._experience_consolidator = experience_consolidator
         self._meaning_intents = meaning_intents
@@ -295,17 +278,10 @@ class SafeMentionReplyService:
         self._dialogue_tasks = dialogue_tasks
         self._initiative_policy = initiative_policy
         self._social_reactions = social_reactions
-        self._reflection = reflection
-        self._literacy = literacy
-        self._discourse_memory = discourse_memory
-        self._semantic_memory = semantic_memory
         self._knowledge_service = knowledge_service
         self._lexicon = lexicon
-        self._conversation_memory = conversation_memory
-        self._long_term_memory = long_term_memory
         self._self_dataset = self_dataset
         self._open_questions = open_questions
-        self._usage_learning = usage_learning
         self._arbitration_repository = arbitration_repository
         self._context_gate = context_gate
         self._semantic_assimilation = semantic_assimilation
@@ -779,288 +755,79 @@ class SafeMentionReplyService:
                 perspective=build_personality_perspective(personality),
                 affect_features=affect_features,
             )
-        if self._proposition_memory is not None:
-            turns, lesson, reaction, relation, grounding = await asyncio.gather(
-                self._proposition_memory.recent_conversation(event),
-                self._semantic_lesson_context(event, prompt),
-                self._reaction_context(event),
-                self._relation_context(event),
-                self._knowledge_context(event, prompt),
-            )
-            addressed = tuple(
-                t
-                for t in turns
-                if t.actor_id == event.actor_id
-                and (not t.payload.get("author_is_bot"))
-                or (
-                    t.payload.get("author_is_bot")
-                    and t.actor_id == event.payload.get("bot_user_id")
-                    and (t.target_id == event.actor_id)
-                )
-            )
-            messages = tuple(self._clean_content(t) for t in addressed)
-            consultation = self._recent_consultation_turns(addressed, limit=100)
-            state = replace(
-                analyze_dialogue_state(prompt, messages, structure=event.meaning),
-                exchange=exchange_from_events(turns, event),
-            )
-            situation = (
-                await self._dialogue_tasks.deliberate(
-                    event, prompt=prompt, consultation_messages=consultation, dialogue_state=state
-                )
-                if self._dialogue_tasks is not None
-                else None
-            )
-            expressive_intent = replace(
-                intent,
-                decision_context={
-                    **intent.decision_context,
-                    **dict(affect_features),
-                    **(dict(situation.features) if situation else {}),
-                },
-            )
-            personality = self._expression_engine.express(expressive_intent)
-            return ReplyContext(
-                prompt=prompt,
-                turn_form=turn_form,
-                source_event_id=event.event_id,
-                input_meaning=event.meaning,
-                seed=_stable_response_seed(prompt, scope=f"{event.guild_id}:{event.channel_id}"),
-                personality=personality,
-                perspective=build_personality_perspective(
-                    personality, reaction=reaction, relation=relation
-                ),
-                reaction=reaction,
-                relation=relation,
-                dialogue_messages=messages,
-                consultation_messages=consultation,
-                dialogue_state=state,
-                dialogue_situation=situation,
-                affect_features=affect_features,
-                assertion_memory=build_assertion_memory(turns, event),
-                dependency_patterns=lesson.dependency_patterns,
-                learned_syntax_patterns=lesson.syntax_patterns,
-                learned_constructions=lesson.constructions,
-                knowledge_facts=grounding.facts,
-                required_facts=grounding.facts,
-                exact_answer=grounding.exact_answer,
-            )
-        (
-            working_events,
-            reply_heads,
-            discourse,
-            semantic_facts,
-            knowledge_grounding,
-            reaction,
-            relation,
-            reflection,
-            literacy_facts,
-            conversation_summaries,
-            long_term_summaries,
-            usage_hints,
-            semantic_lesson_guidance,
-        ) = await asyncio.gather(
-            self._memory.relevant_context(
-                event.guild_id, channel_id=event.channel_id, user_id=event.actor_id, prompt=prompt
-            ),
-            self._archive_repository.matching_reply_heads(event.guild_id, tokenize(prompt)),
-            self._discourse_context(event, prompt),
-            self._semantic_context(event, prompt),
-            self._knowledge_context(event, prompt),
+        turns, lesson, reaction, relation, grounding = await asyncio.gather(
+            self._recent_turns(event),
+            self._semantic_lesson_context(event, prompt),
             self._reaction_context(event),
             self._relation_context(event),
-            self._reflection_context(event),
-            self._literacy_context(prompt),
-            self._conversation_context(event, prompt),
-            self._long_term_context(event, prompt),
-            self._usage_context(event, prompt),
-            self._semantic_lesson_context(event, prompt),
+            self._knowledge_context(event, prompt),
         )
-        working_events = tuple(
-            item for item in working_events if item.utc_timestamp <= event.utc_timestamp
+        addressed = tuple(
+            t
+            for t in turns
+            if t.actor_id == event.actor_id
+            and (not t.payload.get("author_is_bot"))
+            or (
+                t.payload.get("author_is_bot")
+                and t.actor_id == event.payload.get("bot_user_id")
+                and (t.target_id == event.actor_id)
+            )
         )
-        recent_working_messages = self._recent_texts(
-            (item for item in working_events if item.event_id != event.event_id),
-            limit=self._memory.limits.max_context_events,
+        messages = tuple(self._clean_content(t) for t in addressed)
+        consultation = self._recent_consultation_turns(addressed, limit=100)
+        state = replace(
+            analyze_dialogue_state(prompt, messages, structure=event.meaning),
+            exchange=exchange_from_events(turns, event),
         )
-        recent_dialogue_messages = self._recent_texts(
-            (item for item in working_events if item.event_id != event.event_id),
-            limit=self._memory.limits.max_context_events,
-            include_bot=True,
-        )
-        consultation_messages = self._recent_consultation_turns(
-            (
-                item
-                for item in working_events
-                if item.event_id != event.event_id
-                and (
-                    item.actor_id == event.actor_id
-                    or (
-                        item.event_type == EventType.BOT_REPLIED
-                        and item.target_id == event.actor_id
-                    )
-                    or (item.payload.get("author_is_bot") and item.target_id == event.actor_id)
-                )
-            ),
-            limit=12,
-        )
-        dialogue_chain = tuple(discourse.messages[: discourse.reply_depth])
-        dialogue_messages = (
-            *(
-                message
-                for message in recent_dialogue_messages[-12:]
-                if message not in dialogue_chain
-            ),
-            *dialogue_chain,
-        )
-        dialogue_state = analyze_dialogue_state(prompt, dialogue_messages, structure=event.meaning)
-        dialogue_state = replace(
-            dialogue_state, exchange=exchange_from_events(tuple(working_events), event)
-        )
-        dialogue_situation = (
+        situation = (
             await self._dialogue_tasks.deliberate(
-                event,
-                prompt=prompt,
-                consultation_messages=consultation_messages,
-                dialogue_state=dialogue_state,
+                event, prompt=prompt, consultation_messages=consultation, dialogue_state=state
             )
             if self._dialogue_tasks is not None
             else None
         )
-        if dialogue_situation is not None:
-            expressive_intent = replace(
-                intent,
-                decision_context={
-                    **intent.decision_context,
-                    **dict(affect_features),
-                    **dict(dialogue_situation.features),
-                },
-            )
-            personality = self._expression_engine.express(expressive_intent)
-        assertion_memory = build_assertion_memory(tuple(working_events), event)
-        assertion_continuation = plan_assertion_continuation(
-            prompt, assertion_memory, tuple(working_events), event
+        expressive_intent = replace(
+            intent,
+            decision_context={
+                **intent.decision_context,
+                **dict(affect_features),
+                **(dict(situation.features) if situation else {}),
+            },
         )
-        assertion_feedback_counts = (0, 0)
-        if assertion_continuation is not None and self._assertion_experiences is not None:
-            assertion_continuation, guidance = await self._assertion_experiences.adapt(
-                event, prompt, assertion_continuation
-            )
-            assertion_feedback_counts = (guidance.confirmations, guidance.rejections)
-        knowledge_facts = knowledge_grounding.facts
-        knowledge_answer = knowledge_grounding.exact_answer
-        reference_definitions = knowledge_grounding.definitions
-        if dialogue_state.added_context_terms:
-            resolved_semantic, resolved_grounding = await asyncio.gather(
-                self._semantic_context(event, dialogue_state.retrieval_query),
-                self._knowledge_context(event, dialogue_state.retrieval_query),
-            )
-            resolved_facts = resolved_grounding.facts
-            resolved_answer = resolved_grounding.exact_answer
-            reference_definitions = tuple(
-                dict.fromkeys((*reference_definitions, *resolved_grounding.definitions))
-            )
-            semantic_facts = tuple(dict.fromkeys((*semantic_facts, *resolved_semantic)))
-            knowledge_facts = tuple(dict.fromkeys((*knowledge_facts, *resolved_facts)))
-            knowledge_answer = knowledge_answer or resolved_answer
-        _dialogue_state_logger.info(
-            "event=%s transition=%s reason=%s active=%s references=%s added_terms=%s "
-            "repair_target=%r retrieval_query=%r confidence=%.3f",
-            event.event_id,
-            dialogue_state.topic.transition,
-            dialogue_state.topic.reason,
-            dialogue_state.topic.active_concepts,
-            tuple(
-                (
-                    item.kind,
-                    item.surface,
-                    item.chosen.lemma if item.chosen else None,
-                    tuple(candidate.lemma for candidate in item.alternatives),
-                    item.reason,
-                )
-                for item in dialogue_state.references
-            ),
-            dialogue_state.added_context_terms,
-            dialogue_state.repair_target,
-            dialogue_state.retrieval_query,
-            dialogue_state.confidence,
-        )
-        prompt_content_terms = set(content_lemmas(prompt))
-        semantic_facts = tuple(
-            fact for fact in semantic_facts if not set(content_lemmas(fact)) <= prompt_content_terms
-        )
-        required_facts = (
-            *(
-                fact
-                for fact in knowledge_facts
-                if not unrequested_definition(
-                    fact, dialogue_state.repair_target or prompt, reference_definitions
-                )
-            ),
-            *(fact.text for fact in literacy_facts),
-        )
-        exact_answer = knowledge_answer or next(
-            (fact.text for fact in literacy_facts if fact.exact), None
-        )
-        if exact_answer and unrequested_definition(
-            exact_answer, dialogue_state.repair_target or prompt, reference_definitions
-        ):
-            exact_answer = None
-        perspective = build_personality_perspective(
-            personality, reaction=reaction, relation=relation, reflection=reflection
-        )
+        personality = self._expression_engine.express(expressive_intent)
         return ReplyContext(
             prompt=prompt,
             turn_form=turn_form,
             source_event_id=event.event_id,
             input_meaning=event.meaning,
-            reference_definitions=reference_definitions,
-            memory_messages=(
-                *recent_working_messages,
-                *conversation_summaries,
-                *long_term_summaries,
-            ),
-            dialogue_messages=dialogue_messages,
-            consultation_messages=consultation_messages,
-            reply_heads=(*discourse.reply_heads, *reply_heads),
-            knowledge_facts=(
-                *knowledge_facts,
-                *(fact.text for fact in literacy_facts),
-                *semantic_facts,
-                *semantic_lesson_guidance.facts,
-            ),
-            required_facts=required_facts,
-            seed=_stable_response_seed(
-                prompt,
-                dialogue_chain,
-                (*required_facts, *((exact_answer,) if exact_answer else ())),
-                scope=f"{event.guild_id}:{event.channel_id}",
-            ),
+            seed=_stable_response_seed(prompt, scope=f"{event.guild_id}:{event.channel_id}"),
             personality=personality,
-            perspective=perspective,
+            perspective=build_personality_perspective(
+                personality, reaction=reaction, relation=relation
+            ),
             reaction=reaction,
             relation=relation,
-            reflection=reflection,
-            exact_answer=exact_answer,
-            usage_hints=usage_hints,
-            learned_syntax_patterns=semantic_lesson_guidance.syntax_patterns,
-            learned_constructions=semantic_lesson_guidance.constructions,
-            dependency_patterns=semantic_lesson_guidance.dependency_patterns,
-            expected_response_acts=semantic_lesson_guidance.expected_response_acts,
-            learned_registers=semantic_lesson_guidance.registers,
-            social_policies=semantic_lesson_guidance.social_policies,
-            dialogue_state=dialogue_state,
-            assertion_memory=assertion_memory,
-            assertion_continuation=assertion_continuation,
-            assertion_feedback_counts=assertion_feedback_counts,
+            dialogue_messages=messages,
+            consultation_messages=consultation,
+            dialogue_state=state,
+            dialogue_situation=situation,
             affect_features=affect_features,
-            dialogue_situation=dialogue_situation,
+            assertion_memory=build_assertion_memory(turns, event),
+            dependency_patterns=lesson.dependency_patterns,
+            learned_syntax_patterns=lesson.syntax_patterns,
+            learned_constructions=lesson.constructions,
+            knowledge_facts=grounding.facts,
+            required_facts=grounding.facts,
+            exact_answer=grounding.exact_answer,
         )
 
-    async def _usage_context(self, event: Event, prompt: str) -> tuple[UsageGuidance, ...]:
-        if self._usage_learning is None:
-            return ()
-        return await self._usage_learning.guidance_for_text(event.guild_id, prompt)
+    async def _recent_turns(self, event: Event) -> tuple[Event, ...]:
+        """What was said here before this turn, oldest first."""
+        if self._proposition_memory is not None:
+            return await self._proposition_memory.recent_conversation(event)
+        return tuple(e for e in await self._memory.channel_context(
+            event.guild_id, event.channel_id)
+            if e.event_id != event.event_id and e.utc_timestamp <= event.utc_timestamp)
 
     async def _semantic_lesson_context(self, event: Event, prompt: str) -> SemanticLessonGuidance:
         if self._semantic_assimilation is None:
@@ -1917,7 +1684,7 @@ class SafeMentionReplyService:
             # (habits) a day that goes against a habit: the surprise stands beside the learned
             # reactions, and which is said is the policy's choice, as any curiosity is
             proposals = (*proposals, *(p for p in curious
-                                       if any(e.startswith("surprise:habit")
+                                       if any(e.startswith(("surprise:habit", "wonder:"))
                                               for e in p.plan.claim.evidence)))
             for recall in (p for p in planning.proposals if p.operation == "recall_own_word"):
                 # (dispute) what the person said before stands beside the learned reactions to
@@ -3057,36 +2824,8 @@ class SafeMentionReplyService:
         facts, exact = await self._knowledge_service.grounding_for_event(event, prompt)
         return KnowledgeGrounding(facts=facts, exact_answer=exact)
 
-    async def _semantic_context(self, event: Event, prompt: str) -> tuple[str, ...]:
-        if self._semantic_memory is None:
-            return ()
-        terms = tokenize(prompt)
-        if self._lexicon is not None:
-            terms = (*terms, *await self._lexicon.semantic_terms(prompt, guild_id=event.guild_id))
-        return await self._semantic_memory.context(event.guild_id, terms)
-
-    async def _conversation_context(self, event: Event, prompt: str) -> tuple[str, ...]:
-        if self._conversation_memory is None or event.channel_id is None:
-            return ()
-        return await self._conversation_memory.contextual_summaries(
-            event.guild_id, event.channel_id, topic_keys(prompt)
-        )
-
-    async def _long_term_context(self, event: Event, prompt: str) -> tuple[str, ...]:
-        if self._long_term_memory is None:
-            return ()
-        capsules = await self._long_term_memory.recall(
-            event.guild_id, prompt, channel_id=event.channel_id, user_id=event.actor_id
-        )
-        return tuple(item.summary for item in capsules)
-
     async def _curiosity_question(self, event: Event) -> str | None:
         return None
-
-    async def _discourse_context(self, event: Event, prompt: str) -> DiscourseContext:
-        if self._discourse_memory is None:
-            return DiscourseContext((), (), (), None, 0)
-        return await self._discourse_memory.context_for(event, prompt)
 
     async def _reaction_context(self, event: Event) -> SocialReaction | None:
         if self._social_reactions is None:
@@ -3097,25 +2836,6 @@ class SafeMentionReplyService:
         if self._social_reactions is None or event.actor_id is None:
             return None
         return await self._social_reactions.relation_state(event.guild_id, event.actor_id)
-
-    async def _reflection_context(self, event: Event):
-        if self._reflection is None:
-            return None
-        return await self._reflection.guidance(event.guild_id)
-
-    async def _literacy_context(self, prompt: str):
-        return self._literacy.context_for_text(prompt) if self._literacy else ()
-
-    def _recent_texts(
-        self, events: Iterable[Event], limit: int, *, include_bot: bool = False
-    ) -> tuple[str, ...]:
-        texts = [
-            text
-            for item in events
-            if include_bot or item.payload.get("author_is_bot") is not True
-            if (text := self._clean_content(item))
-        ]
-        return tuple(texts[-limit:])
 
     def _recent_consultation_turns(self, events: Iterable[Event], limit: int) -> tuple[str, ...]:
         """Preserve speaker roles for deixis and cross-turn referents.

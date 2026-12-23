@@ -5,7 +5,6 @@ The stored objects are word relations, never input/answer pairs or reply text.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -219,79 +218,3 @@ def grammatical_tokens(
                 or output[predicate.index]
             )
     return tuple(token for index, token in enumerate(output) if index not in omitted)
-
-
-def relation_fit(text: str, learned: tuple[WordRelation, ...]) -> float:
-    """Score lexical partners and case usage, with generalization to new nouns."""
-    if not learned:
-        return 0.0
-    observations = observe_word_relations(text)
-    scores = []
-    for actual in observations:
-        relevant = tuple(
-            link
-            for link in learned
-            if link.governor == actual.governor and link.relation == actual.relation
-        )
-        if not relevant:
-            if any(link.governor == actual.governor for link in learned):
-                scores.append(0.0)
-            continue
-        total = sum(link.count for link in relevant)
-        lexical = sum(link.count for link in relevant if link.dependent == actual.dependent) / total
-        pos = (
-            sum(link.count for link in relevant if link.dependent_pos == actual.dependent_pos)
-            / total
-        )
-        cases = Counter()
-        for link in relevant:
-            if link.case:
-                cases[link.case] += link.count
-        case = cases[actual.case] / sum(cases.values()) if cases and actual.case else 0.5
-        scores.append(lexical * 0.5 + pos * 0.3 + case * 0.2)
-    return sum(scores) / len(scores) if scores else 0.0
-
-
-def relation_coherence(text: str, learned: tuple[WordRelation, ...]) -> RelationCoherence:
-    """Validate new wording against observed governor/role combinations.
-
-    A different noun may occupy a learned slot when its part of speech and
-    case match. This permits productive language. A known governor acquiring
-    a completely new dependency role is a conflict and must not be mistaken
-    for creativity merely because both words occurred somewhere in the DB.
-    """
-
-    observations = observe_word_relations(text)
-    if not observations or not learned:
-        return RelationCoherence(0.0, 0, 0, len(observations), 0)
-
-    by_governor: dict[str, list[WordRelation]] = {}
-    for link in learned:
-        by_governor.setdefault(link.governor, []).append(link)
-
-    supported = generalized = unsupported = conflicts = 0
-    for actual in observations:
-        governor_links = by_governor.get(actual.governor)
-        if not governor_links:
-            unsupported += 1
-            continue
-        role_links = tuple(link for link in governor_links if link.relation == actual.relation)
-        if not role_links:
-            conflicts += 1
-            continue
-        if any(link.dependent == actual.dependent for link in role_links):
-            supported += 1
-            continue
-        compatible = any(
-            link.dependent_pos == actual.dependent_pos
-            and (not link.case or not actual.case or link.case == actual.case)
-            for link in role_links
-        )
-        if compatible:
-            generalized += 1
-        else:
-            conflicts += 1
-
-    judged = supported + generalized + conflicts
-    score = (supported + generalized * 0.72) / judged if judged else 0.0
-    return RelationCoherence(score, supported, generalized, unsupported, conflicts)

@@ -238,6 +238,17 @@ def read_whole_question(context) -> ClauseThought | None:
     if len(asked) != 1 or asked[0].focus_role is None:
         return None
     subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
+    if subject is not None and subject.lemma == "я" and thought_parts_enabled():
+        # (parts) of the agent itself too: «Ты откуда?», «На каком факультете ты учишься?»
+        return asked[0]
+    if (thought_parts_enabled() and subject is not None and subject.part_of_speech == "noun"
+            and asked[0].predicate_class == "copular"
+            and asked[0].focus_role == "predicate_complement"
+            and any(d.role == "predicate_complement"
+                    and d.argument.head.part_of_speech == "adjective"
+                    for d in asked[0].dependencies)):
+        # (parts) which one of its kind: «Какое у тебя хобби?», «Какие планы на вечер?»
+        return asked[0]
     if subject is None or subject.lemma == "я" or not (
             subject.part_of_speech == "pronoun" or called(subject)
             # («как происходит передача тепла?»: a thing that does something is asked of whole)
@@ -252,10 +263,13 @@ def _tells(structure, goal) -> bool:
     slot, holds no question («скажи, где…») and does not end as a question. It tells («Я живу
     в Омске») or sets a thought to hold («Представь, что я живу в Москве»); not «я ведь в
     Омске живу?»."""
+    from debilgi.config import thought_parts_enabled
+
     return (not goal.question_word
             and not structure.text.rstrip().endswith("?")
             and bool(structure.clauses)
-            and all(c.clause_kind in {"statement", "command"} for c in structure.clauses)
+            and all(c.clause_kind in {"statement", "command"} or thought_parts_enabled()
+                    and c.clause_kind == "fragment" for c in structure.clauses)
             and not any(link.relation == "ccomp:interrogative"
                         for link in structure.clause_links))
 
@@ -419,6 +433,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             # («Что Глеб подарил Насте?»: «Насте» in the place of «что» is the wrong word)
             asked_word is None or d.argument.head.lemma == asked_word)
         for d in question.dependencies))
+    if whole is not None and (whole.predicate_class == "copular" or any(
+            d.role == "subject" and d.argument.head.lemma == "я" for d in whole.dependencies)):
+        read_whole = True  # (parts) understood once, not read a second time from the words
     if read_whole:
         # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?», «Кем я работаю?»: the proposition reader
         # cannot take it whole, or loses the asked word; the thought reader holds both. What is
@@ -1267,37 +1284,28 @@ def response_act_plan(context, decision, forms=()):
             (),
         )
     if decision.mode == "free_form":
-        from debilgi.language.affective_stance import reaction_alignment
-        from debilgi.language.dialogue_acts import analyze_dialogue_act
-        from debilgi.language.dialogue_move_planner import plan_dialogue_moves
-
         review = decision.selection_context or {}
         forms = tuple(
             replace(f, component="core") if f.recovery_only else f
             for f in forms
             if not f.recovery_only or review.get("phase") in {"tone", "clarification"}
         )
-        moves = plan_dialogue_moves(
-            analyze_dialogue_act(context.structure),
-            prompt=context.prompt,
-            observed_forms=tuple(
-                f
-                for f in forms
-                if f.component != "core"
-                or decision.target_meaning is None
-                or f.meaning == decision.target_meaning
-            ),
-            reaction_act=decision.act,
-            allow_hook_question=decision.allow_hook_question,
-            alignment=reaction_alignment(
-                form=context.turn_form,
-                affect_features=context.affect_features,
-                personality=context.personality,
-            ),
-        )
-        if not moves:
+        cores = [f for f in forms if f.component == "core"
+                 and (decision.target_meaning is None or f.meaning == decision.target_meaning)
+                 and (f.clause_kind != "question" or decision.allow_hook_question)]
+        # Input features have already propagated through the learned exchange graph: the
+        # strongest meaning is bound without a table of acts and their priorities.
+        winner = max(cores, key=lambda f: (f.activation, f.relevance, f.support,
+                                           f.rule_id or ""), default=None)
+        if winner is None:
             return None
-        confidence = decision.activation or moves[0].thought.confidence
+        act = ClauseThought(
+            ConceptLexeme(winner.meaning, winner.meaning, "dialogue_act"), (),
+            clause_kind="fragment", predicate_class="dialogue_act",
+            evidence=tuple(dict.fromkeys(
+                e for f in forms if f.meaning == winner.meaning for e in f.evidence_ids)),
+        )
+        confidence = decision.activation or (winner.activation if winner.rule_id else 1.0)
         if review.get("enabled"):
             seen, members, residual = set(), [], 1.0
             for f in sorted(forms, key=lambda f: -f.activation):
@@ -1322,7 +1330,7 @@ def response_act_plan(context, decision, forms=()):
                 "strength": confidence,
                 "independent_sources": len(seen),
             }
-        thought = replace(moves[0].thought, confidence=confidence)
+        thought = replace(act, confidence=confidence)
         return DerivedPlan(
             MessagePlan(
                 goal,
@@ -1333,7 +1341,7 @@ def response_act_plan(context, decision, forms=()):
                 hypothesis=decision.hypothesis,
                 deliberation=review,
             ),
-            "compose_reaction:" + moves[0].move,
+            "compose_reaction:" + winner.meaning,
             (),
         )
     return None

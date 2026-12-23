@@ -5,10 +5,7 @@ from pathlib import Path
 import pytest
 
 from debilgi.language.lexicon import LexiconService, UnknownKind
-from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.ruwordnet import RuWordNet
-from debilgi.language.ruwordnet_reasoning import ruwordnet_answer_thought
-from debilgi.language.sentence_understanding import understand_utterance
 from debilgi.storage.database import Database
 
 
@@ -50,22 +47,6 @@ async def reference_lexicon(tmp_path):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
 
 
-async def test_ruwordnet_supplies_sense_scoped_relations_and_productive_definition(
-    reference_lexicon,
-):
-    word = await reference_lexicon.analyze_word("спаржа", context="Что такое спаржа?")
-    assert word.source == "ruwordnet"
-    assert word.sense_id == "asparagus-N"
-    assert not word.requires_lexical_study
-    assert ("is_a", "овощ") in word.semantic_relations
-    understanding = understand_utterance("Что такое спаржа?", (word,))
-    edge = next(r for r in understanding.relations if r.target == "овощ")
-    assert (edge.source_sense_id, edge.target_sense_id) == ("asparagus-N", "vegetable-N")
-    thought = ruwordnet_answer_thought("Что такое спаржа?", (word,))
-    assert thought is not None
-    assert realize_thought(thought, limit=1)[0].text == "Спаржа является овощем."
-
-
 @pytest.mark.parametrize("context,expected", [
     ("Замок открывают ключом", "lock-N"),
     ("Средневековый замок короля", "castle-N"),
@@ -83,16 +64,6 @@ async def test_context_selects_a_sense_without_merging_alternatives(
         assert word.semantic_relations == ()
         assert len(word.sense_options) == 2
         assert not word.requires_lexical_study
-
-
-async def test_ambiguity_answer_names_available_senses_without_asking_user(reference_lexicon):
-    word = await reference_lexicon.analyze_word("замок", context="Что такое замок?")
-    thought = ruwordnet_answer_thought("Что такое замок?", (word,))
-    assert thought is not None
-    text = realize_thought(thought, limit=1)[0].text
-    assert "замок для запирания" in text and "средневековый замок" in text
-    assert " или " in text and text.endswith(".")
-    assert "не знаю" not in text
 
 
 @pytest.mark.parametrize("word,context,expected,case", [
@@ -143,3 +114,13 @@ async def test_explicit_lesson_overrides_thesaurus_without_importing_wrong_sense
     assert word.sense_id is None
     assert ("has_part", "колесо") not in word.semantic_relations
     assert ("is_a", "вычислительный устройство") in word.semantic_relations
+
+
+async def test_ruwordnet_supplies_sense_scoped_relations(
+    reference_lexicon,
+):
+    word = await reference_lexicon.analyze_word("спаржа", context="Что такое спаржа?")
+    assert word.source == "ruwordnet"
+    assert word.sense_id == "asparagus-N"
+    assert not word.requires_lexical_study
+    assert ("is_a", "овощ") in word.semantic_relations

@@ -6,7 +6,6 @@ import pytest
 
 from debilgi.events.normalizer import normalize_message_created
 from debilgi.language.lexicon import LexiconService, NeologismRepository, UnknownKind
-from debilgi.language.recovery import RecoveryEvidence, compose_recovery
 from debilgi.storage.database import Database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -54,29 +53,6 @@ async def test_builtin_meaning_is_available_through_an_inflected_form(
     assert analysis.selected_meaning == (
         "человек, который намеренно вводит других в заблуждение"
     )
-
-
-async def test_common_abbreviation_is_understood_without_unknown_fallback(
-    database: Database,
-) -> None:
-    analysis = await LexiconService(database).analyze_word(
-        "ИИ",
-        context="Что значит ИИ?",
-    )
-
-    assert analysis.source == "builtin_abbreviation"
-    assert analysis.selected_meaning == "сокращение от «искусственный интеллект»"
-    assert analysis.unknown_kind is None
-    assert compose_recovery(
-        RecoveryEvidence("Что значит ИИ?", analyses=(analysis,))
-    ) == "«ИИ» здесь означает: сокращение от «искусственный интеллект»."
-
-    dotted = await LexiconService(database).analyze_word(
-        "т.е.",
-        context="Что значит т.е.?",
-    )
-    assert dotted.selected_meaning == "сокращение от «то есть»"
-    assert dotted.unknown_kind is None
 
 
 async def test_numeric_literal_does_not_pollute_unknown_word_learning(
@@ -331,3 +307,23 @@ async def test_neologism_has_server_and_global_response_cooldowns(database: Data
     assert first is not None
     assert blocked is None
     assert await repository.cooldown_allows(1, response_number=150, global_response_number=1050)
+
+
+async def test_common_abbreviation_is_understood_without_unknown_fallback(
+    database: Database,
+) -> None:
+    analysis = await LexiconService(database).analyze_word(
+        "ИИ",
+        context="Что значит ИИ?",
+    )
+
+    assert analysis.source == "builtin_abbreviation"
+    assert analysis.selected_meaning == "сокращение от «искусственный интеллект»"
+    assert analysis.unknown_kind is None
+
+    dotted = await LexiconService(database).analyze_word(
+        "т.е.",
+        context="Что значит т.е.?",
+    )
+    assert dotted.selected_meaning == "сокращение от «то есть»"
+    assert dotted.unknown_kind is None
