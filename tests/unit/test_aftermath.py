@@ -157,7 +157,8 @@ def test_what_is_ones_own_is_only_maybe_where_one_is():
 
 
 @pytest.mark.parametrize("line, one, what", [
-    ("Глеб человек.", "глеб", "человек"), ("Алая — роза.", "алая", "роза"),
+    ("Глеб человек.", "глеб", "человек"), ("Кит рыба?", "кит", "рыба"),
+    ("Алая — роза.", "алая", "роза"),
     ("Алая растение?", "алая", "растение"),
 ])
 def test_who_someone_is_is_heard(line, one, what):
@@ -176,3 +177,23 @@ def test_of_two_forms_of_a_word_the_one_heard_is_said():
 
     (told,) = read_thoughts("Все цветы — растения.", perspective="other")
     assert "Все цветы растения." in {one.text for one in realize_thought(told)}
+
+
+def test_a_new_doing_goes_the_way_of_those_people_use_most_like_it(monkeypatch, tmp_path):
+    import numpy as np
+
+    from debilgi.language.heard_forms import Company, company_path
+
+    assert answer("Лена поехала в парк.", "Где Лена?")[0] == "unknown"  # with no such book
+    monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
+    words = ("поехала", "уехала", "пошла", "посмотрела", "подумала", "поверила")
+    Company(("в",), np.ones(4), np.ones((4, 2)), words, np.array(
+        [[1, 0], [.9, .1], [.9, .2], [0, 1], [.1, 1], [0, 1]], dtype=np.float32)).save(
+            company_path())
+    assert answer("Лена поехала в парк.", "Где Лена?") == ("guess", "лена в парке")
+    assert answer("Лена подумала о парке.", "Где Лена?")[0] == "unknown"
+    assert answer("Лена посмотрела в парк.", "Где Лена?")[0] == "unknown"
+
+
+def test_the_form_heard_is_said_of_what_someone_has():
+    assert answer("Лена взяла цветы.", "У кого цветы?") == ("answer", "цветы у лены")

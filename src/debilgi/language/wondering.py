@@ -153,6 +153,11 @@ def _asking(word) -> bool:
     return "question" in {role(word.surface), role(word.lemma)}
 
 
+def places_told(places: tuple[str, ...]) -> list[str]:
+    """What one telling adds: that it was told, each place it filled, each two together."""
+    return ["", *places, *(f"{a}|{b}" for a, b in combinations(places, 2))]
+
+
 def build(talks: Iterable[Iterable[tuple[list, list, list]]]) -> AskedBook:
     """``talks``: for each talk, ``asked_of`` of each of its lines."""
     asked: dict[str, Counter] = defaultdict(Counter)
@@ -166,9 +171,7 @@ def build(talks: Iterable[Iterable[tuple[list, list, list]]]) -> AskedBook:
             here_doings.update(doings)
             here_things.update(line_things)
             for doing, places in line_told:
-                told[doing][""] += 1
-                told[doing].update(places)
-                told[doing].update(f"{a}|{b}" for a, b in combinations(places, 2))
+                told[doing].update(places_told(places))
         for doing, place in here_doings:
             asked[doing][place] += 1
         things.update(here_things)
@@ -205,9 +208,32 @@ def heard_asking() -> AskedBook | None:
         return None
     path = book_path()
     try:
-        return _loaded(str(path), path.stat().st_mtime_ns)
+        book = _loaded(str(path), path.stat().st_mtime_ns)
     except OSError:
         return None
+    from debilgi.language.own_talk import over
+
+    return book if book is None else over(book, _with)
+
+
+def _with(book: AskedBook, own) -> AskedBook:
+    """The book with what the people of a server ask about besides."""
+    if not own.doings and not own.things:
+        return book
+    doings = {doing: {(a.role, a.word, a.preposition, a.case): a.talks for a in asked}
+              for doing, asked in book.doings.items()}
+    for doing, ways in own.doings.items():
+        here = doings.setdefault(doing, {})
+        for place, times in ways:
+            role, word, preposition, case = json.loads(place)
+            at = (role, (*word[:3], tuple(tuple(f) for f in word[3])), preposition, case)
+            here[at] = here.get(at, 0) + times
+    told = {doing: dict(had) for doing, had in book.told.items()}
+    for doing, more in own.told.items():
+        told[doing] = dict(Counter(told.get(doing, {})) + Counter(more))
+    return AskedBook({doing: tuple(Asked(*at, n) for at, n in sorted(
+        ways.items(), key=lambda item: -item[1])) for doing, ways in doings.items()},
+        dict(Counter(book.things) + Counter(own.things)), told, book.lines)
 
 
 def wonders(thought, book: AskedBook) -> tuple:

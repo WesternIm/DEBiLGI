@@ -14,6 +14,7 @@ from typing import Any
 
 from debilgi.events.models import Event, EventType
 from debilgi.language.lexical_matching import false_friend_group, fuzzy_match_allowed
+from debilgi.language.own_talk import by_voice
 from debilgi.language.tokenizer import (
     elongation_variants,
     is_word_form,
@@ -404,7 +405,7 @@ class RussianMorphology:
                            for item in self._analyzer.parse(reading.corrected_form))
         return form_key(reading.corrected_form) in book.common
 
-    @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
+    @by_voice(50_000)
     def _parse_word(self, word: str, corrected: bool = True) -> tuple[MorphologicalReading, ...]:
         normalized = normalize_word(word)
         if not normalized or self._analyzer is None:
@@ -472,6 +473,13 @@ class RussianMorphology:
                     if key not in seen:
                         seen.add(key)
                         readings.append(_reading(normalized, item, corrected_form=variant))
+        whole = tuple(r for r in readings if not {"ADJF", "Abbr"} <= r.grammemes)
+        if len(whole) < len(readings) and max((r.score for r in whole), default=0) > max(
+                r.score for r in readings if r not in whole):
+            from debilgi.config import thought_parts_enabled
+
+            if thought_parts_enabled():
+                return whole  # «кит» is the animal; cut short it would be «кит.»
         return tuple(readings)
 
     def best(self, word: str) -> MorphologicalReading | None:
@@ -520,7 +528,7 @@ class RussianMorphology:
                     return reading
         return self.best(normalized)
 
-    @lru_cache(maxsize=512)  # noqa: B019 - immutable readings, bounded shared parse cache
+    @by_voice(512)
     def analyze_sentence(self, text: str, whole: bool | None = None) -> SentenceAnalysis:
         """``whole``: the readings of a clause are weighed together; ``None``: as the flag says."""
         if whole is None:

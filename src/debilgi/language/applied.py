@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from functools import lru_cache
 
+from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -185,7 +185,7 @@ def _said_of(fact: ClauseThought, kind: str, one: ConceptArgument) -> ClauseThou
         replace(d, argument=_instead(d.argument, kind, one)) for d in fact.dependencies))
 
 
-@lru_cache(maxsize=2048)
+@by_voice(2048)
 def _parts_of(condition: str) -> tuple[ClauseThought, ...]:
     """What a condition says, part by part, or ``()`` when any of it is not understood."""
     from debilgi.language.semantic_graph import read_thoughts

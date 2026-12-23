@@ -11,10 +11,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from pathlib import Path
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -61,7 +61,7 @@ def _ears() -> tuple[tuple[str, str], ...]:
     return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("DEBILGI_THOUGHT")))
 
 
-@lru_cache(maxsize=2)
+@by_voice(2)
 def _learnt(path: Path, _changed: int, _heard_with) -> Lesson:
     numbers: dict[str, int] = {}
     stories, cases = Stories(), []

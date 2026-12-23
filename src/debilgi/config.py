@@ -414,6 +414,15 @@ def thought_heard_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_grow_enabled() -> bool:
+    """``DEBILGI_THOUGHT_GROW=1``: at night what the people of a server say adds to the books of
+    forms and of questions, on that server alone, once three people said it on three days and an
+    exam of what was understood before is passed (``language/own_talk.py``). Off: the books stay
+    as they were made."""
+    return os.environ.get("DEBILGI_THOUGHT_GROW", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_apart_enabled() -> bool:
     """``DEBILGI_THOUGHT_APART=1``: words written with nothing between them («приветкакдела») are
     set apart where the line says something then. Needs a book of forms that counted its words
@@ -576,7 +585,7 @@ def alternatives_enabled() -> bool:
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
     "AMEND", "ANSWER", "APART", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
-    "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS",
+    "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS",
     "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
@@ -595,6 +604,7 @@ THOUGHT_NEEDS = {
     "EARS": ("LANGUAGE",),
     "FRAGMENTS": ("LANGUAGE",),
     "GROUNDS": ("RECORD",),
+    "GROW": ("LANGUAGE", "PARTS", "HEARD"),
     "GUESSES": ("LANGUAGE",),
     "HEARD": ("LANGUAGE", "PARTS"),
     "IMAGE": ("LANGUAGE",),

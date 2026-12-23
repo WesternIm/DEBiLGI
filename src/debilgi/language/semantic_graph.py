@@ -15,7 +15,6 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from os.path import commonprefix
 
 import numpy as np
@@ -28,6 +27,7 @@ from debilgi.language.morphology import (
     person_cell,
 )
 from debilgi.language.no_doer import done_to_by_none, needed_of_none, nobodys, of_none
+from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -4405,7 +4405,7 @@ class Hearsay:
                    for head, _role, dependent in self.voices)
 
 
-@lru_cache(maxsize=2048)
+@by_voice(2048)
 @told_apart
 def parse_proposition(
     text: str | StructuredUtterance,
@@ -5174,7 +5174,7 @@ class ReportedProposition:
     question: bool
 
 
-@lru_cache(maxsize=2048)
+@by_voice(2048)
 def reported_proposition(
     text: str | StructuredUtterance, *, perspective: str = "user"
 ) -> ReportedProposition | None:
@@ -5222,7 +5222,7 @@ class ConditionalProposition:
     irrealis: bool
 
 
-@lru_cache(maxsize=2048)
+@by_voice(2048)
 def conditional_proposition(
     text: str | StructuredUtterance,
     *,
@@ -5570,7 +5570,7 @@ def meaning_from_data(data: dict) -> MeaningRecord:
     )
 
 
-@lru_cache(maxsize=8192)
+@by_voice(8192)
 def _raw_argument_key(argument: ConceptArgument) -> tuple:
     head = argument.head
     lemma, pos, voice = head.lemma, head.part_of_speech, dict(head.features).get("voice")

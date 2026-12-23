@@ -12,11 +12,11 @@ import json
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
-from functools import lru_cache
 
 from debilgi.language.canonical_claims import ClaimQuery
 from debilgi.language.grammar import SoftGrammar
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, person_cell
+from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -287,7 +287,7 @@ CONSTRUCTION_WEIGHED = frozenset({"express_limit"})
 CONSTRUCTION_WEIGHED_STATUSES = frozenset({"hypothesis"})
 
 
-@lru_cache(maxsize=4096)
+@by_voice(4096)
 def surface_construction(text: str) -> tuple:
     """The clause skeleton of a wording: what kind of sentence it is, not which words.
 
