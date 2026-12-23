@@ -137,8 +137,8 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
             if h not in _INSTEAD and h in people:
                 named[h] = _same_thing(h, _may_be(people[h]), knows)
         one = replace(one, thing=one.thing or thing, holders=tuple(
-            (place, _meant(h, before_it) if h in _INSTEAD else named.get(h, h))
-            for place, h in one.holders))
+            (place, who) for place, h in one.holders
+            for who in (_meant(h, before_it) if h in _INSTEAD else (named.get(h, h),))))
         thing = one.thing or thing
         # whoever does the doing is spoken of next, before the others in it
         first = [named[h] for place, h in one.holders if h in named and place != "subject"]
@@ -153,10 +153,12 @@ def _sex(person: ConceptArgument) -> str | None:
     return dict(person.head.features).get("gender")
 
 
-def _meant(instead: str, people: list[tuple[str, str | None]]) -> str:
-    """Who «он» is: the last one spoken of whom it can be said of."""
+def _meant(instead: str, people: list[tuple[str, str | None]]) -> tuple[str, ...]:
+    """Who «он» is: the last one spoken of whom it can be said of. «Они» are the two spoken of."""
     of = _INSTEAD[instead]
-    return next((who for who, sex in reversed(people) if of is None or sex in {of, None}), _ASKED)
+    if of is None:
+        return tuple(who for who, _ in people) if len(people) == 2 else (_ASKED,)
+    return next(((who,) for who, sex in reversed(people) if sex in {of, None}), (_ASKED,))
 
 
 def went_past(line: str, thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> bool:

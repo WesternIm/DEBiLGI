@@ -236,6 +236,12 @@ def _pieces(line: _Clause) -> ClauseThought | None:
             told.focus, i = "subject", 1  # («Сколько у меня сестёр?»)
             continue
         many = told.focus == "subject" and line.word(0) == "сколько"
+        if many and told.thing is not None and all(
+                r.part_of_speech == "adverb" for r in line.readings[i]):
+            if not told.put("when", _word(word)):  # («Сколько у них яблок вместе?»)
+                return None
+            i += 1
+            continue
         found, place = _how_many(line, i, many), "thing"
         if found is not None:
             if absent and not many:

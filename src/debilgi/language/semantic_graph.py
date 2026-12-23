@@ -774,7 +774,9 @@ def _done_first(rest: str) -> str:
     if len(tokens) != len(words) or len(doing) != 1 or not doing[0] < len(words) - 1:
         return ""
     if doing == [0]:  # («осталось яблок у Пети?», not «стоит хлеб?»)
-        return "" if dict(tokens[1].grammatical_features).get("case") != "genitive" else " ".join(["Пять", words[1], words[0], *words[2:]]) + "?"
+        if dict(tokens[1].grammatical_features).get("case") != "genitive":
+            return ""
+        return " ".join(["Пять", words[1], words[0], *words[2:]]) + "?"
     at = doing[0]
     return " ".join([*words[at + 1:], words[at], "пять", *words[:at]]) + "?"
 

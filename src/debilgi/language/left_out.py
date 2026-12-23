@@ -471,6 +471,10 @@ _WHOSE = {"его": ("singular", {"masculine", "neuter"}), "её": ("singular", 
 _WHO = {"он": ("singular", "masculine"), "она": ("singular", "feminine"), "они": ("plural", None)}
 
 
+# where a thing is spoken of, and not only where or how something was («в итоге»)
+_SPOKEN_OF = frozenset({"subject", "direct_object", "indirect_object", "topic"})
+
+
 def who_it_was(line: str, thoughts) -> tuple:
     """«Петя дома. Потом он ушёл.»: who «он» is was named before, in the same message. It is put in
     where one alone can be meant; where two can, it stays open."""
@@ -490,16 +494,18 @@ def who_it_was(line: str, thoughts) -> tuple:
                 continue
             number, gender = _WHO[head.lemma]
             meant = {}
-            for one in (a.argument for t in told for a in t.dependencies):
+            for role, one in ((a.role, a.argument) for t in told for a in t.dependencies):
                 features = dict(one.head.features)
-                if (one.head.part_of_speech == "noun" and one.head.lemma not in own
+                # (what one is said to be is no other one: «Вы хитрец»)
+                if (role != "predicate_complement"
+                        and one.head.part_of_speech == "noun" and one.head.lemma not in own
                         and features.get("number", "singular") == number
                         and (gender is None or features.get("gender") == gender)
                         # what does something to a thing, or has it, is someone
                         and ("direct_object" not in roles and d.role == "subject"
                              or features.get("animacy") == "animate")):
-                    meant[one.head.lemma] = one
-            if len(meant) != 1:
+                    meant[one.head.lemma] = one if role in _SPOKEN_OF else None
+            if len(meant) != 1 or None in meant.values():
                 places.append(d)
                 continue
             (one,) = meant.values()

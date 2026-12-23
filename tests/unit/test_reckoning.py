@@ -209,6 +209,8 @@ def test_lines_the_ear_had_lost(line, expected):
 
 @pytest.mark.parametrize("text, doer", [
     ("Петя дома. Потом он ушёл.", "петя"),
+    ("Света устала в итоге. Он ушёл.", "он"),
+    ("Вы хитрец. Он ушёл.", "он"),
     ("Петя отдал Васе мяч. Он упал.", "он"),  # which of the three is not told
     ("Дима продал гараж. Он купил машину.", "дима")])
 def test_who_he_is_was_named_before(text, doer):

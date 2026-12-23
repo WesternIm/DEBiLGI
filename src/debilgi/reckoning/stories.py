@@ -228,7 +228,7 @@ class Stories:
         start = Tree("start")
         now, letters, equations = start, itertools.count(), []
         moments = [start]
-        touched = False
+        touched, changes = False, []  # (where in what doing, how many)
         for told in story:
             if told.thing is None and told.many is not None:
                 raise NotTold(told.verb)  # so many of what?
@@ -254,6 +254,7 @@ class Stories:
                     equations.append((start, many))
                 else:
                     now = does.with_names({"had": now, "n": many})
+                    changes.append((where, many))
                 moments.append(now)
         if not touched:
             raise NotTold(f"{who}: {asked.thing}")
@@ -262,7 +263,15 @@ class Stories:
             wanted = now
         elif effect == START:
             wanted = start
+        elif told_so := [many for where, many in changes if where == place]:
+            # («сколько нашёл?»): as many as was told of that very doing
+            if len(told_so) > 2 or len(told_so) == 2 and self.together is None:
+                raise NotTold(place)
+            wanted = told_so[0] if len(told_so) == 1 else self.together.with_names(
+                dict(zip(("one", "other"), told_so, strict=True)))
         else:  # how many it was, by what it did to the heap
+            if len(changes) > 1:
+                raise NotTold(place)  # which of them did how much is not told
             turned = self.turns.solved(effect, "now", "n")
             if turned is None:
                 raise NotTold(place)
