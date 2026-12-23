@@ -73,7 +73,8 @@ def _together(thing: ConceptArgument, readings) -> bool:
                 r.number == "plural" or not r.gender or r.gender == of.get("gender"))
                 for r in readings[n] if r.part_of_speech in {"adjective", "participle"}):
             return False
-    if thing.grammatical_case != "nominative" or thing.modifiers:
+    if (thing.grammatical_case != "nominative" or thing.modifiers
+            or thing.head.part_of_speech == "pronoun"):
         return True
     own = [r for r in readings[0] if r.lemma == thing.head.lemma]
     likely = {c: sum(r.score for r in own if r.case == c) for c in ("nominative", "genitive")}
@@ -406,10 +407,36 @@ def told_to(text: str, claims) -> tuple | None:
     return tuple(c for c, t in held if t in stand and _answered_by(asked[0], t) is not None)
 
 
+def asked_whole(turn) -> ClauseThought | None:
+    """The one question about what is that a turn (or its words) asks and does nothing else, or
+    ``None``."""
+    from debilgi.config import thought_being_enabled
+
+    text = turn if isinstance(turn, str) else (
+        getattr(turn, "written_prompt", "") or getattr(turn, "prompt", ""))
+    asked = read_being(text) if thought_being_enabled() and text else ()
+    return asked[0] if len(asked) == 1 and asked[0].clause_kind == "question" and of_being(
+        asked[0]) else None
+
+
 # --- said ------------------------------------------------------------------------------------
 
-def said(thought: ClauseThought) -> str | None:
-    """The words of such a thought without its closing mark, or ``None`` when it is another."""
+def whether(thought: ClauseThought) -> str | None:
+    """A yes/no question about what is, as the part of another thought («дома ли Петя», «было ли
+    вчера жарко»), or ``None`` when it is none or no words are found."""
+    if thought.focus_role is not None or not of_being(thought) or said(thought) is None:
+        return None
+    held = {d.role for d in thought.dependencies}
+    be = dict(thought.predicate.features).get("tense", "present") != "present" or (
+        "topic" in held or thought.predicate.surface == "есть")
+    # what is asked about is said first: that it is, how it is, where, else when
+    first = "be" if be else next(r for r in (_STATE, "location", "manner") if r in held)
+    return said(replace(thought, focus_role=first), "ли")
+
+
+def said(thought: ClauseThought, after_first: str = "") -> str | None:
+    """The words of such a thought without its closing mark, or ``None`` when it is another.
+    ``after_first``: a particle that follows what is said first."""
     from debilgi.config import thought_being_enabled
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.productive_nlg import realize_argument
@@ -469,7 +496,8 @@ def said(thought: ClauseThought) -> str | None:
         order = [first, *(r for r in order if r != first)]
         if at is not None and first == "subject":
             order = ["subject", "be", "topic", "location", "manner"]
-    return " ".join(words[r] for r in order if words.get(r))
+    found = [words[r] for r in order if words.get(r)]
+    return " ".join([*found[:1], *([after_first] if after_first else []), *found[1:]])
 
 
 def _as_none(thing: ConceptArgument) -> ConceptArgument | None:

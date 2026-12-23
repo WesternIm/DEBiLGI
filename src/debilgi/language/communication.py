@@ -435,9 +435,13 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
     own_state = (claim.predicate.lemma in OWN_STATE_PROJECTIONS and not claim.negated
                  and plan.knowledge_limit is not None
                  and plan.knowledge_limit.question is not None)
+    from debilgi.language.being import of_being
+
     if plan.knowledge_limit and (
         not (claim.predicate.lemma in {"знать", "помнить"} and claim.negated or own_state)
-        or not (plan.knowledge_limit.query.predicate or plan.knowledge_limit.query.arguments)
+        or not (plan.knowledge_limit.query.predicate or plan.knowledge_limit.query.arguments
+                or plan.knowledge_limit.question is not None and of_being(
+                    plan.knowledge_limit.question))
     ):
         issues.append("invalid_knowledge_limit")
     if plan.clarification and (
@@ -680,6 +684,19 @@ def _particle_li_order(question, words: list[str], nominal: bool) -> list[str] |
     dependency = next((d for d in question.dependencies if d.role == "subject"), None)
     if dependency is None:
         return None
+    from debilgi.language.semantic_graph import unnamed_doer
+
+    if unnamed_doer(dependency.argument):
+        # «матч отменили»: no one named stands before the doing, which is what is asked
+        doing = next((i for i, w in enumerate(words) if question.predicate.lemma in {
+            r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(w.casefold())}), None)
+        if not doing:
+            return None
+        # what stood first keeps its large letter only as a name
+        own = {w.casefold(): w for d in question.dependencies if d.role != "subject"
+               for w in realize_argument(d.argument, role=d.role).split()}
+        words = [own.get(words[0].casefold(), words[0]), *words[1:]]
+        return [words[doing], "ли", *words[:doing], *words[doing + 1:]]
     subject = realize_argument(
         dependency.argument, predicate_lemma=question.predicate.lemma, role="subject"
     ).split()
@@ -1067,9 +1084,13 @@ class ResponseComposer:
             if embedded:
                 text = embedded[0].text.rstrip(".?!")
                 if not plan.knowledge_limit.question_word:
+                    from debilgi.language.being import whether
+
                     words = text.split()
                     ordered = _particle_li_order(question, words, nominal_question)
-                    if ordered:
+                    if of_what_is := whether(question):
+                        words = of_what_is.split()
+                    elif ordered:
                         words = ordered
                     else:
                         words.insert(1, "ли")

@@ -2199,10 +2199,12 @@ def _corrected_by(question: ClauseThought, fact: ClauseThought,
     if _COMPARED in held[role].head.features and role == "predicate_complement" or (
             role == "comparison"):
         return None  # that he is older than someone says nothing of «старый?», nor of others
+    # («на работе?» ← «дома», «под столом»: where it is keeps its own form)
+    own = bool(held[role].preposition) or held[role].head.part_of_speech != "noun"
     return replace(asked, clause_kind="statement", negated=False, dependencies=tuple(
-        replace(d, argument=replace(held[role], preposition=d.argument.preposition
-                                    or held[role].preposition))
-        if d.role == role else d for d in asked.dependencies))
+        replace(d, argument=held[role] if own else replace(held[role],
+                preposition=d.argument.preposition)) if d.role == role else d
+        for d in asked.dependencies))
 
 
 # Rules learned from what people said (``DEBILGI_THOUGHT_RULES``). No rule is written here:

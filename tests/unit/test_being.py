@@ -5,6 +5,7 @@ import re
 import pytest
 
 from debilgi.config import THOUGHT_FLAGS
+from debilgi.language.being import asked_whole, whether
 from debilgi.language.productive_nlg import realize_thought
 from debilgi.language.semantic_graph import moves_on_records, read_thoughts
 
@@ -90,3 +91,39 @@ def test_words_read_back_are_the_thought():
 def test_off_such_a_line_is_not_read(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_BEING", "0")
     assert said("Глебу скучно.") == []
+
+
+@pytest.mark.parametrize("asked, words", [
+    ("Петя дома?", "дома ли Петя"),
+    ("Вчера было жарко?", "было ли вчера жарко"),
+    ("Ваза на столе?", "на столе ли ваза"),
+    ("У Пети есть кот?", "есть ли у Пети кот"),
+    ("Глебу скучно?", "скучно ли Глебу"),
+])
+def test_what_is_not_known_is_the_question_retold(asked, words):
+    assert whether(asked_whole(asked)) == words
+
+
+def test_other_questions_have_their_own_ways():
+    assert asked_whole("Кто ест рыбу?") is None
+    assert whether(asked_whole("Кому скучно?")) is None  # its own words say what is asked
+
+
+@pytest.mark.parametrize("told, asked, expected", [
+    ("Я сейчас на работе.", "Где я?", "Ты на работе."),
+    ("Я дома.", "Я на работе?", "Ты дома."),
+    ("Кот под столом.", "Кот на столе?", "Кот под столом."),
+    ("Вчера было жарко.", "Вчера было холодно?", "Вчера было жарко."),
+])
+def test_where_one_is_keeps_its_own_form(told, asked, expected):
+    assert answers(told, asked) == [expected]
+
+
+def test_how_it_was_is_not_asked_of_the_one_spoken_to():
+    from debilgi.language.structured_utterance import analyze_structured_utterance
+
+    def left_out(line):
+        return analyze_structured_utterance(line).clauses[-1].implicit_subject
+
+    assert left_out("Вчера было жарко?") is None
+    assert left_out("Ходил вчера гулять?") == "addressee"

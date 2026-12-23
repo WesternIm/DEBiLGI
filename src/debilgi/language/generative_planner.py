@@ -441,6 +441,11 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         # cannot take it whole, or loses the asked word; the thought reader holds both. What is
         # not known is that question, retold as it reads it
         question = whole
+    from debilgi.language.being import asked_whole
+
+    if (being := asked_whole(context)) is not None:
+        # (being) «Петя дома?», «Кому скучно?»: understood whole, and retold so
+        question, read_whole = being, True
     condition = None
     if question is None and not goal.question_word:
         # «а если C, то P бы?»: what is unknown is the consequent under the condition,
@@ -509,7 +514,7 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             (),
             goal.question_word,
         )
-    if question is None or not (query.predicate or query.arguments):
+    if question is None or being is None and not (query.predicate or query.arguments):
         return None
     role = query.requested_role or ("direct_object" if query.predicate_parent else None)
     if question.predicate_class == "existential" and goal.question_word == "что":
