@@ -37,6 +37,7 @@ _TRIES = 0.15     # how often a way is gone just to see
 _HEARD = 30.0     # a part met less often than so much is hardly heard
 _PARTS = 60000     # so many parts are kept in mind
 _WARMTH = 0.05    # how much better a way must feel to be gone clearly more often
+_LONG = 400       # a game that goes on for so many choices is left as nobody's
 _RARELY = 0.5     # a way gone less than so much of an even share was only tried
 
 
@@ -168,7 +169,9 @@ class BlindMind:
         """To the end by feel alone, those with habits by them. What came of it is learned where
         nobody went by a habit: the feel is for the game and not for one player."""
         dice, went = self.dice, []
-        while (got := game.end(state)) is None:
+        for _ in range(_LONG):
+            if (got := game.end(state)) is not None:
+                break
             chosen = {}
             for who in game.choosers(state):
                 seen, ways = game.seen(state, who), game.moves(state, who)
@@ -177,6 +180,8 @@ class BlindMind:
                 chosen[who] = way = dice.choices(ways, odds)[0]
                 went.append((who, seen, way))
             state = game.after(state, chosen, dice)
+        else:
+            return game.end(state) or (1 / game.players,) * game.players
         if not habits:
             for who, seen, way in went:
                 self.feel.learn(seen, way, got[who] - 1 / game.players)
@@ -202,7 +207,7 @@ class BlindMind:
         if others and self.dice.random() < min(one.trust() for one in others.values()):
             means = [got / looked for got, looked in zip(sight.got, sight.looked, strict=True)]
             best = max(means)
-            shares = [float(mean == best) for mean in means]
+            shares = [(mean == best) / means.count(best) for mean in means]
         move = self.dice.choices(sight.ways, shares)[0]
         return Choice(move, tuple(zip(sight.ways, shares, strict=True)))
 
@@ -218,9 +223,9 @@ class BlindMind:
         return _Sight(ways, self.feel.of(seen, ways))
 
     def _look(self, game: BlindRules, state: Hashable, sights, reads) -> None:
-        dice, path, fresh = self.dice, [], False
-        habits = self._habits(reads)
-        while not fresh and (got := game.end(state)) is None:
+        dice, path, fresh, got = self.dice, [], False, None
+        habits, been = self._habits(reads), {state}
+        while not fresh and game.end(state) is None:
             chosen = {}
             for who in game.choosers(state):
                 name = (who, game.seen(state, who))
@@ -240,7 +245,12 @@ class BlindMind:
                 chosen[who] = sight.ways[at]
                 path.append((who, sight, at))
             state = game.after(state, chosen, dice)
-        got = self._play_on(game, state, habits)
+            if state in been or len(been) > _LONG:  # it has brought nobody anything so far
+                got = (1 / game.players,) * game.players
+                break
+            been.add(state)
+        if got is None:
+            got = self._play_on(game, state, habits)
         for who, sight, at in path:
             sight.count += 1
             sight.looked[at] += 1

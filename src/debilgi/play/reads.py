@@ -4,7 +4,8 @@ Several guesses are held at a time, each hanging the choice on one part of what 
 on nothing): «with this there, they take that, whenever it is to be had»; or that they go anyhow.
 Each says beforehand how likely every choice is, and is believed as far as what it said came true;
 one more guess is that they go as the mind itself would. What came true long ago counts for less,
-since people change.
+since people change; and for the same reason every habit is guessed at twice, by all that was seen
+of them and by the last of it only.
 """
 
 from __future__ import annotations
@@ -13,10 +14,12 @@ import math
 from collections.abc import Hashable, Sequence
 
 _FADES = 0.97     # how much of what a guess earned is left after each choice
+_OF_LATE = 0.94   # and how much of what they chose, where only the last of it is gone by
 _SLOW = 60.0      # after so many choices a habit may be believed by half at most
 _UNKNOWN = 1.0    # what was never offered is taken as readily as anything, so many times over
 _PLAINLY = "as I would"
 _ANYHOW = "anyhow"
+_BELIEVED = "believed"
 
 
 class Reads:
@@ -27,11 +30,13 @@ class Reads:
         self.earned: dict[Hashable, float] = {_PLAINLY: 0.0}
         self.met = 0.0        # how many of their choices were seen
         self.surprise = 0.0   # of the last choice, in bits
+        self._made: dict[Hashable, object] = {}   # what was made of it since the last choice seen
 
     @staticmethod
     def _guesses(seen: Hashable) -> list[tuple[Hashable, Hashable]]:
         parts = list(enumerate(seen)) if isinstance(seen, tuple) else [(0, seen)]
-        return [(_ANYHOW, None), ("always", None), *parts]
+        habits = [("always", None), *parts]
+        return [(_ANYHOW, None), *habits, *((("of late", what), part) for what, part in habits)]
 
     def _by(self, guess: Hashable, part: Hashable, ways: Sequence[Hashable]) -> list[float]:
         if guess == _ANYHOW:
@@ -44,12 +49,15 @@ class Reads:
         return [o / whole for o in out]
 
     def believed(self) -> dict[Hashable, float]:
+        if _BELIEVED in self._made:
+            return self._made[_BELIEVED]
         best = max(self.earned.values())
         odds = {guess: math.exp(earned - best) for guess, earned in self.earned.items()}
         # one that is not a habit is thought as likely as all the habits together
         odds[_PLAINLY] *= max(len(odds) - 1, 1)
         whole = sum(odds.values())
-        return {guess: o / whole for guess, o in odds.items()}
+        found = self._made[_BELIEVED] = {guess: o / whole for guess, o in odds.items()}
+        return found
 
     def trust(self) -> float:
         """How surely they go by some habit and not as the mind itself would."""
@@ -57,6 +65,12 @@ class Reads:
 
     def expects(self, seen: Hashable, ways: Sequence[Hashable]) -> list[float]:
         """How likely each way is if they go by habit."""
+        key = (seen, *ways)
+        if key not in self._made:
+            self._made[key] = self._expects(seen, ways)
+        return self._made[key]
+
+    def _expects(self, seen: Hashable, ways: Sequence[Hashable]) -> list[float]:
         believed, out, heard = self.believed(), [0.0] * len(ways), 0.0
         for guess, part in self._guesses(seen):
             share = believed.get(guess, 0.0)
@@ -73,6 +87,7 @@ class Reads:
         if len(ways) < 2:
             return
         habit, trust = self.expects(seen, ways), self.trust()
+        self._made = {}
         self.met += 1
         said = trust * habit[at] + (1 - trust) * as_i_would[at]
         self.surprise = -math.log2(max(said, 1e-6))
@@ -83,7 +98,8 @@ class Reads:
             self.earned.setdefault(guess, self.earned[_PLAINLY] - math.log(
                 max(as_i_would[at], 1e-6)))
             self.earned[guess] += math.log(odds[at])
+            keeps = _OF_LATE if isinstance(guess, tuple) else 1.0
             for one in ways:
                 got = self.told.setdefault((guess, part, one), [0.0, 0.0])
-                got[0] += one == way
-                got[1] += 1 / len(ways)
+                got[0] = got[0] * keeps + (one == way)
+                got[1] = got[1] * keeps + 1 / len(ways)

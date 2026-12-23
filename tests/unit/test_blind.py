@@ -190,3 +190,60 @@ def test_one_who_chooses_as_it_would_is_not_taken_for_a_habit() -> None:
     _match(game, alike, alike, 20, dice,
            watch=lambda state, who, way: mind.watch(game, state, who, way, reads))
     assert reads.trust() < 0.2
+
+
+def test_a_change_of_style_is_followed() -> None:
+    reads = Reads()
+    for way, times in (("a", 80), ("b", 50)):
+        for _ in range(times):
+            reads.watch("here", "ab", way, (0.5, 0.5))
+        first, second = reads.expects("here", "ab")
+        assert (first if way == "a" else second) > 0.75
+    assert reads.trust() > 0.4
+
+
+def test_a_game_that_goes_round_comes_to_an_answer() -> None:
+    class Round:
+        """Both push; only when both push the same way does it end, and it may go round for ever."""
+
+        players = 2
+
+        def start(self, dice):
+            return 0
+
+        def choosers(self, state):
+            return (0, 1) if state != 3 else ()
+
+        def moves(self, state, who):
+            return (0, 1)
+
+        def after(self, state, chosen, dice):
+            return 3 if state == 2 and chosen[0] == chosen[1] == 1 else (state + chosen[0]) % 3
+
+        def end(self, state):
+            return (1.0, 0.0) if state == 3 else None
+
+        def seen(self, state, who):
+            return state
+
+        def guess(self, seen, dice):
+            return seen
+
+    class Never(Round):
+        def after(self, state, chosen, dice):
+            return (state + 1) % 3
+
+    for game in (Round(), Never()):
+        mind = BlindMind(200, seed=1)
+        mind.practise(game, 5)
+        assert mind.choose(game, 0, 0).move in (0, 1)
+
+
+def test_what_it_says_of_its_choice_adds_up() -> None:
+    reads = Reads()
+    for _ in range(200):
+        reads.watch("both", range(2), 0, (0.5, 0.5))
+    for seed in range(10):
+        choice = BlindMind(20, seed).choose(Grid((0.5, 0.5), (0.5, 0.5)), "both", 0,
+                                            reads={1: reads})
+        assert abs(sum(share for _, share in choice.shares) - 1) < 1e-9
