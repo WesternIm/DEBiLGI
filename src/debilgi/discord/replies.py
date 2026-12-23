@@ -73,7 +73,6 @@ from debilgi.language.request_focus import supported_alternative
 from debilgi.language.research_wait import LexicalResearchPending
 from debilgi.language.response_requirements import response_requirement
 from debilgi.language.response_trace import ResponseTraceRepository
-from debilgi.language.run_together import apart
 from debilgi.language.same_marks import same_marks
 from debilgi.language.semantic_assimilation import (
     SemanticAssimilationService,
@@ -1333,8 +1332,8 @@ class SafeMentionReplyService:
                     context,
                     learned_rules=await self._proposition_memory.server_rules(event),
                     hedges=await self._proposition_memory.server_hedges(event),
-                    written_prompt=apart(_WHITESPACE_RE.sub(" ", render_message_content(
-                        str(event.payload.get("content") or ""), event.payload)).strip()),
+                    written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
+                        str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
@@ -2872,8 +2871,7 @@ class SafeMentionReplyService:
             return ""
         rendered = same_marks(render_message_content(content, event.payload))
         cleaned = _WHITESPACE_RE.sub(" ", rendered).strip()
-        return apart(DEFAULT_ADDRESSING.analyze(cleaned).content_text)[
-            : self._context_character_limit]
+        return DEFAULT_ADDRESSING.analyze(cleaned).content_text[: self._context_character_limit]
 
 
 def _fragments_enabled() -> bool:

@@ -61,7 +61,9 @@ class EntityAnalysis:
 
 
 def render_message_content(content: str, payload: Mapping[str, Any]) -> str:
-    """Remove the bot address while retaining semantic references to other entities."""
+    """Remove the bot address while retaining semantic references to other entities, and hear apart
+    the words written together: every part that reads a message reads this one."""
+    from debilgi.language.run_together import apart
 
     bot_id = _identity_id(payload.get("bot_identity")) or _integer(payload.get("bot_user_id"))
     users = _records_by_id(payload.get("mentioned_users"))
@@ -96,7 +98,7 @@ def render_message_content(content: str, payload: Mapping[str, Any]) -> str:
 
     rendered = _USER_MENTION_RE.sub(user_replacement, content)
     rendered = _ROLE_MENTION_RE.sub(role_replacement, rendered)
-    return _CHANNEL_MENTION_RE.sub(channel_replacement, rendered)
+    return apart(_CHANNEL_MENTION_RE.sub(channel_replacement, rendered))
 
 
 def analyze_entities(text: str, payload: Mapping[str, Any]) -> EntityAnalysis:

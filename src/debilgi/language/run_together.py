@@ -283,7 +283,9 @@ def _words(stamp: str, lines: int) -> int:
 def _logs(stamp: str, lines: int):
     from debilgi.language.heard_forms import heard
 
-    return np.log(np.maximum(heard().chain.follows, 1e-7))
+    # what the book left out as too rare is no less likely than its own words are
+    chain = heard().chain
+    return np.log(np.maximum(chain.follows, np.clip(chain.share, 1e-7, 1e-5)[None, :]))
 
 
 def _through(book, follows, ways, written: str, several: bool):
