@@ -771,8 +771,12 @@ def _done_first(rest: str) -> str:
     words = rest.rstrip(" ?").split()
     tokens = analyze_structured_utterance(" ".join(words)).tokens
     doing = [i for i, t in enumerate(tokens) if t.part_of_speech == "verb"]
-    if len(tokens) != len(words) or len(doing) != 1 or not 0 < doing[0] < len(words) - 1:
+    if len(tokens) != len(words) or len(doing) != 1 or not doing[0] < len(words) - 1:
         return ""
+    if doing == [0]:  # («осталось яблок у Пети?», not «стоит хлеб?»)
+        if dict(tokens[1].grammatical_features).get("case") != "genitive":
+            return ""
+        return " ".join(["Пять", words[1], words[0], *words[2:]]) + "?"
     at = doing[0]
     return " ".join([*words[at + 1:], words[at], "пять", *words[:at]]) + "?"
 
@@ -787,18 +791,62 @@ def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
     asked = read_thoughts(f"Пять {rest[1]}", perspective=perspective)
     if not asked and (put := _done_first(rest[1])):
         asked = read_thoughts(put, perspective=perspective)  # («Сколько билетов купила Оля?»)
-    if len(asked) != 1 or asked[0].focus_role is not None or asked[0].clause_kind != "question":
+    if not asked and (words := rest[1].rstrip(" ?").split())[2:]:
+        # («Сколько у Оли осталось шаров?»: the number stands by its thing)
+        asked = read_thoughts(" ".join([
+            words[0].capitalize(), *words[1:-1], "пять", words[-1]]) + "?", perspective=perspective)
+    whole = re.sub(r"(?i)\s*\b(вместе|всего)\b", "", rest[1])
+    if len(asked) != 1 and whole != rest[1]:
+        asked = read_thoughts(f"Пять {whole}", perspective=perspective)
+    if not asked:  # («у Алии и Дамира?»: what is said of two is asked of each)
+        told = read_thoughts(f"Пять {whole.rstrip(' ?')}.", perspective=perspective)
+        asked = tuple(replace(t, clause_kind="question") for t in told) if len(told) > 1 else ()
+    if not asked or any(t.focus_role is not None or t.clause_kind != "question" for t in asked):
         return ()
-    counted = next((d.role for d in asked[0].dependencies if d.role in {
-        "subject", "direct_object"} and any(
-            m.lemma == "пять" for m in d.argument.modifiers)), None)
-    if counted is None or asked[0].predicate.lemma == "быть":
+    if len(asked) == 1 and asked[0].predicate.lemma == "быть":
         return ()  # («сколько у Дани котов» is read as what is)
-    how_many = ConceptLexeme("сколько", "сколько", "number")
-    return (replace(asked[0], focus_role=counted, dependencies=tuple(
-        replace(d, argument=replace(d.argument, modifiers=tuple(
-            how_many if m.part_of_speech == "number" else m for m in d.argument.modifiers)))
-        if d.role == counted else d for d in asked[0].dependencies)),)
+    how_many, said = ConceptLexeme("сколько", "сколько", "number"), []
+    if len(asked) == 1 and (long := next((d for d in asked[0].dependencies if d.role == "time" and (
+            d.argument.head.surface.casefold() == " ".join(
+                ["пять", rest[1].split()[0].casefold()]))), None)) is not None and not any(
+            d.role == "direct_object" for d in asked[0].dependencies):
+        # «Сколько часов ехала машина?»: so long, as «ехала 5 часов» tells it
+        unit = next((r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(rest[1].split()[0])
+                     if r.part_of_speech == "noun"), rest[1].split()[0])
+        return (replace(asked[0], focus_role="direct_object", dependencies=tuple(
+            SemanticDependency("direct_object", ConceptArgument(
+                ConceptLexeme(unit, rest[1].split()[0].casefold(), "noun"), (how_many,),
+                grammatical_case="accusative")) if d is long else d
+            for d in asked[0].dependencies)),)
+    for one in map(_counted_not_doing, asked):
+        counted = next((d.role for d in one.dependencies if d.role in {
+            "subject", "direct_object"} and any(
+                m.lemma == "пять" for m in d.argument.modifiers)), None)
+        if counted is None:
+            return ()
+        said.append(replace(one, focus_role=counted, dependencies=tuple(
+            replace(d, argument=replace(d.argument, modifiers=tuple(
+                how_many if m.part_of_speech == "number" else m for m in d.argument.modifiers)))
+            if d.role == counted else d for d in one.dependencies)))
+    return tuple(said)
+
+
+def _counted_not_doing(thought: ClauseThought) -> ClauseThought:
+    """«Сколько километров проехал поезд?»: so many of a thing take a doing in the neuter or the
+    plural, so one who «проехал» is the other."""
+    places = {d.role: d.argument for d in thought.dependencies}
+    counted, other = places.get("subject"), places.get("direct_object")
+    if (counted is None or other is None or other.preposition or not any(
+            m.lemma == "пять" for m in counted.modifiers)
+            or dict(thought.predicate.features).get("gender") not in {"masculine", "feminine"}
+            or "nominative" not in _cases_of(other)):
+        return thought
+    turned = {"subject": replace(other, grammatical_case="nominative", head=replace(
+        other.head, features=tuple((k, "nominative" if k == "case" else v)
+                                   for k, v in other.head.features))),
+              "direct_object": replace(counted, grammatical_case="accusative")}
+    return replace(thought, dependencies=tuple(replace(
+        d, argument=turned[d.role]) if d.role in turned else d for d in thought.dependencies))
 
 
 def asked_price(turn) -> ClauseThought | None:
@@ -846,9 +894,9 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
     thoughts = () if heard or before else _by_sentences(line, perspective)
     thoughts = thoughts or _read_whole(text, perspective=perspective, heard=heard, before=before)
     if len(thoughts) > 1:
-        from debilgi.language.left_out import whose_it_was
+        from debilgi.language.left_out import who_it_was, whose_it_was
 
-        return whose_it_was(line, thoughts)
+        return who_it_was(line, whose_it_was(line, thoughts))
     return thoughts
 
 
@@ -875,6 +923,14 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
         return price
     if counted := _how_many_do(line, perspective):
         return counted
+    from debilgi.config import thought_numbers_enabled
+
+    if thought_numbers_enabled():
+        from debilgi.language.measured import read_measured
+
+        if found := read_measured(line, lambda plain: read_thoughts(
+                plain, perspective=perspective)):
+            return found
     from debilgi.config import (
         thought_fragments_enabled,
         thought_parts_enabled,
@@ -895,14 +951,20 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
         if being := read_being(text, perspective):
             return being
     if thought_parts_enabled():
+        from debilgi.config import thought_conditions_enabled
+        from debilgi.language.applied import as_condition
         from debilgi.language.line_core import named_again, unknown_names, with_names
 
+        conditions = thought_conditions_enabled()
         line = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
         if names := unknown_names(line.text, line):
             return tuple(named_again(t, names) for t in read_thoughts(
                 with_names(line.text, names), perspective=perspective, heard=heard,
                 before=before))
         text = _with_commas(text)
+        if conditions and (put := as_condition(line.text)) != line.text and (
+                found := read_thoughts(put, perspective=perspective, heard=heard, before=before)):
+            return found
         from debilgi.language.left_out import with_doing, with_things
 
         said = text.text if isinstance(text, StructuredUtterance) else text
@@ -961,7 +1023,7 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
         thoughts = read_in_parts(text, conditioned, analyze_structured_utterance,
                                  _said_to_speaker, perspective)
     if thoughts and thought_parts_enabled():
-        from debilgi.language.left_out import said_through
+        from debilgi.language.left_out import as_told, by_the_same, each_clause, said_through
         from debilgi.language.line_core import things_not_names
         from debilgi.language.soundness import sound
         from debilgi.language.unread_parts import nothing_lost, of_several, owed
@@ -987,15 +1049,20 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
                 return conditioned(said) or read_heart(
                     said, *aloud, _said_to_speaker, perspective)
 
-            kept = weighed(_each_of_several(line, *aloud)) or weighed(
+            kept = each_clause(line, lambda said: read_thoughts(
+                said, perspective=perspective)) or weighed(
+                _each_of_several(line, *aloud)) or weighed(
                 read_heart(line, *aloud, _said_to_speaker, perspective)) or weighed(
                 _each_of_several(line, by_heart, analyze_structured_utterance))
         if kept and not recalled and (every := weighed(of_several(line, kept, *aloud))):
             kept = every  # «разводит кур, собак и свиней»: of each on the list
         if not recalled:
-            kept = said_through(line, kept, conditioned)
+            kept = by_the_same(line, said_through(line, kept, conditioned), lambda said: weighed(
+                conditioned(said)), lambda said: read_thoughts(said, perspective=perspective))
         kept = tuple(t for t in thoughts if t in recalled or t in kept) + tuple(
             t for t in kept if t not in thoughts)
+        if len(kept) > len(thoughts) and not recalled:
+            kept = as_told(line, kept)
         if len(sentences) > 1 and not recalled:
             # a sentence that gave nothing beside the others is read as it would be alone
             held = [{w for x in (t.predicate, *(d.argument.head for d in t.dependencies))
@@ -1268,6 +1335,27 @@ def _read_pieces(pieces, thoughts, perspective, heard, before, in_verb_line) -> 
         if found is not None and found not in thoughts:
             thoughts.append(found)
 
+    def counted_or_had(chunk: str) -> tuple:
+        from debilgi.config import thought_being_enabled, thought_parts_enabled
+
+        if not thought_parts_enabled() or not re.search(r"\d", chunk):
+            return ()
+        from debilgi.language.being import read_being
+        from debilgi.language.unread_parts import _read_sentence
+
+        said, found = re.sub(r"(?i)^\s*(?:а|и|но)\s+", "", chunk.strip(" ,.!")), ()
+        if thought_being_enabled() and re.match(r"(?i)у\s", said):
+            found = read_being(said, perspective)
+
+        def one(line: str) -> tuple:
+            return () if (t := read_thought(line, perspective=perspective)) is None else (t,)
+
+        if not found and re.search(r"\d$", said):
+            # («он отдал Оле 2»: the number stays by its word)
+            found = _read_sentence(
+                said, one, analyze_structured_utterance, _said_to_speaker, perspective)
+        return found if len(found) == 1 else ()
+
     for piece in pieces:
         thought = read_thought(piece, perspective=perspective,
                                in_verb_line=in_verb_line) if len(pieces) > 1 else None
@@ -1282,6 +1370,10 @@ def _read_pieces(pieces, thoughts, perspective, heard, before, in_verb_line) -> 
         for chunk in chunks:
             part = read_thought(chunk, perspective=perspective,
                                 in_verb_line=in_verb_line) if len(chunks) > 1 else None
+            if part is None and len(chunks) + len(pieces) > 2 and counted_or_had(chunk):
+                # («У Пети было 5 яблок, он отдал 2»: it only says what is, beside a doing)
+                add(counted_or_had(chunk)[0])
+                continue
             add(part if part is not None else _elliptic(chunk, (*before, *thoughts), heard,
                                                        perspective))
 
@@ -1996,7 +2088,8 @@ def _counted(token, tokens, dependencies) -> list | None:
             count = ConceptLexeme(token.surface, token.surface, "number")
             of = dict(head.features)
             said = head.surface.casefold()
-            if token.surface.isdigit() and dep.argument.preposition is None and all(
+            if token.surface.isdigit() and dep.argument.preposition is None and dep.role != (
+                    "indirect_object") and all(
                     r.case in {"prepositional", "dative", "instrumental"} for r in
                     DEFAULT_MORPHOLOGY.parse_word(said) if r.part_of_speech == "noun"):
                 # («200 тенге»: no form a number asks for, so a word that keeps the one it has)
@@ -2822,9 +2915,34 @@ def moves_on_records(
     """``_moves_on_records``, and where nothing there answers a question that may be read the other
     way round (``DEBILGI_THOUGHT_WHOLE_LINE``: «Что отменяет приказ?» asks what an order cancels or
     what cancels it), the way that has an answer is the one meant."""
-    from debilgi.config import thought_parts_enabled, thought_whole_line_enabled
+    from debilgi.config import (
+        thought_apply_enabled,
+        thought_numbers_enabled,
+        thought_parts_enabled,
+        thought_whole_line_enabled,
+    )
     from debilgi.language.joined import all_told, asked_of_each, beside
 
+    if thought_numbers_enabled():
+        from debilgi.reckoning.asked import reckoned, same_number
+
+        many = reckoned(question, facts)
+        if many is not None:
+            # what one record tells just so is said as it was told («три кота»)
+            told = () if beside(question) else _moves_on_records(
+                question, facts, posed=posed, rules=rules, alike=alike, single=single)
+            return told if told and told[0][0] == "answer" and same_number(
+                told[0][1], many, question.focus_role) else (("answer", many),)
+    if thought_numbers_enabled() and thought_apply_enabled():
+        from debilgi.language.applied import supposing
+
+        if (so := supposing(question, facts)) is not None:
+            asked, held, at = so
+            moves = moves_on_records(asked, held, posed=posed, rules=rules, alike=alike,
+                                     single=single)
+            return tuple((kind, thought if conditional(thought) or kind not in {
+                "answer", "guess"} else replace(thought, dependencies=(
+                    *thought.dependencies, at))) for kind, thought in moves)
     if beside(question):
         return asked_of_each(question, lambda part: moves_on_records(
             part, facts, posed=posed, rules=rules, alike=alike, single=single))
@@ -4326,6 +4444,10 @@ def parse_proposition(
         # (fragments) «у меня есть 3 брата», «мне 27 лет»: a word counted by a number before it
         # takes the case the number asks for, never the nominative; it is still the subject
         subjects = _counted_subject(tokens, held)
+        if subjects and thought_parts_enabled() and person_source is not None and dict(
+                person_source.grammatical_features).get("gender") in {"masculine", "feminine"}:
+            # («потом нашёл 3 яблока»: so many of them agree with no «он нашёл»)
+            subjects = []
     if possessors and not subjects and person_source is not None and dict(
             person_source.grammatical_features).get("person") == "third":
         # (inference) «Где живёт мать Кости?», «Что любит дочь Вани?»: with no subject, the one
@@ -4528,6 +4650,8 @@ def parse_proposition(
         heads = [
             tokens[i] for i in indices if tokens[i].part_of_speech in {"noun", "pronoun", "number"}
         ]
+        counted = len(heads) == 2 and preposition is not None and heads[0].part_of_speech == (
+            "number") and heads[1].index == heads[0].index + 1 and heads.pop(0)
         if len(heads) != 1:
             return False
         head = heads[0]
@@ -4537,7 +4661,7 @@ def parse_proposition(
             if tokens[before] not in modifiers:
                 modifiers.append(tokens[before])
             before -= 1
-        if any(t.part_of_speech != "adjective" for t in modifiers):
+        if any(t.part_of_speech != "adjective" for t in modifiers if t is not counted):
             return False
         dependencies.append(
             SemanticDependency(
@@ -5106,7 +5230,12 @@ def extract_meanings(
     results = []
     parts = thought_parts_enabled()
     if parts:
+        from debilgi.config import thought_conditions_enabled
+        from debilgi.language.applied import as_condition
         from debilgi.language.line_core import named_again, unknown_names, with_names
+
+        if thought_conditions_enabled() and (put := as_condition(text)) != text:
+            return extract_meanings(put, source_event_id, perspective=perspective)
 
         line = structure or analyze_structured_utterance(text)
         if names := unknown_names(text, line):
@@ -5281,10 +5410,10 @@ def extract_meanings(
     facts = [r for r in results if r.kind == "fact"]
     if parts and len(facts) > 1:
         # («Олег продал гараж. Его сестра купила машину.»: the sentence before says whose)
-        from debilgi.language.left_out import whose_it_was
+        from debilgi.language.left_out import who_it_was, whose_it_was
 
         told = tuple(t for r in facts for t in r.conclusions)
-        if (whose := whose_it_was(text, told)) != told:
+        if (whose := who_it_was(text, whose_it_was(text, told))) != told:
             left = iter(whose)
             results = [r if r.kind != "fact" else _record(
                 source_event_id, r.text, "fact", (), tuple(next(left) for _ in r.conclusions))

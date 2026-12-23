@@ -347,7 +347,7 @@ def read_core(text: str, read, analyze, say_back, perspective: str) -> tuple:
 
 
 # Names no dictionary holds, that keep one form («Лавуазье»), are read as names it does hold.
-_KNOWN_NAMES = ("Дюма", "Гюго", "Верди")
+_KNOWN_NAMES = ("Гюго", "Гёте", "Верди")
 _ONE_FORM = re.compile(r"[А-ЯЁ][а-яё]+(?:ье|ьё|[оуюэиы]|а)$")
 
 
@@ -358,9 +358,14 @@ def unknown_names(text: str, structure) -> dict[str, str]:
     for token in structure.tokens:
         at = re.search(rf"(?<!\w){re.escape(token.surface)}(?!\w)", text, re.IGNORECASE)
         word = at.group() if at else ""
-        if not _ONE_FORM.match(word) or word in found:
+        if word in found:
             continue
         reads = _readings(token)
+        if re.fullmatch(r"[А-ЯЁ][а-яё]+", word) and _left_to_do_it(reads, structure.tokens, token):
+            found.append(word)
+            continue
+        if not _ONE_FORM.match(word):
+            continue
         if not reads or any(r.is_known or r.corrected_form for r in reads):
             continue
         # a word that opens a sentence has a capital anyway: only a form no other word has tells
@@ -371,6 +376,25 @@ def unknown_names(text: str, structure) -> dict[str, str]:
             found.append(word)
     return dict(zip(_KNOWN_NAMES, found, strict=False)) if 0 < len(found) <= len(
         _KNOWN_NAMES) and not any(n in text for n in _KNOWN_NAMES) else {}
+
+
+def _left_to_do_it(reads, tokens, word) -> bool:
+    """«Бильге живёт в Омске», «Где живёт Бумын?»: no dictionary holds the name, as it is guessed
+    it could not do what is said, and nothing else in the line could: so it is the doer."""
+    if not reads or any(r.is_known and not r.corrected_form for r in reads) or any(
+            r.case == "nominative" and r.number == "singular" for r in reads):
+        return False
+    others = [t for t in tokens if t.index != word.index and t.surface.isalpha()]
+    said = [t for t in others if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    if len(said) != 1 or any(t.index == word.index - 1 and t.part_of_speech == "preposition"
+                             for t in others):
+        return False
+    how = dict(said[0].grammatical_features)
+    # (of what was, «я» may be left out: «Сабаке купил корм», «Вчера звонил Бильге»)
+    return how.get("number") == "singular" and how.get("tense") != "past" and (
+        how.get("person") == "third") and not said[0].lemma.endswith("ся") and not any(
+        r.case == "nominative" for t in others if t.part_of_speech in {"noun", "pronoun"}
+        for r in _readings(t))
 
 
 def _many_for_one(reads, tokens, word) -> bool:

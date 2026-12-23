@@ -383,6 +383,13 @@ def thought_being_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_BEING", "").strip().lower() in _ON
 
 
+def thought_numbers_enabled() -> bool:
+    """``DEBILGI_THOUGHT_NUMBERS``: what is asked with «сколько» is reckoned from what was told
+    («У Пети было 5 яблок. Он отдал 2.» → «осталось 3»). What a word does to a heap is learnt
+    from a lesson of told cases (``DEBILGI_RECKONING_LESSON``). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_NUMBERS", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -563,7 +570,7 @@ THOUGHT_FLAGS = (
     "AMEND", "ANSWER", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
     "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS",
     "HEARD", "HOLDING",
-    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
+    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
     "WHOLE_LINE", "WIDE", "WONDER",
@@ -584,6 +591,7 @@ THOUGHT_NEEDS = {
     "IMAGE": ("LANGUAGE",),
     "INFERENCE": ("LANGUAGE",),
     "NIGHT": ("LANGUAGE",),
+    "NUMBERS": ("LANGUAGE", "PARTS", "BEING", "INFERENCE"),
     "ORDER": ("LANGUAGE",),
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),

@@ -1400,8 +1400,10 @@ class PropositionMemory:
                     if key not in map(proposition_key, read):
                         # («Не все птицы летают»: the «не» is of «все», and lost with it the
                         # line would be told as its opposite)
+                        # («кипит при температуре выше 100»: so only under that condition)
                         thought = None if read or not thought.negated and any(
-                            s.operator == "negation" for s in thought.scopes) else next(
+                            s.operator == "negation" for s in thought.scopes) or any(map(
+                                conditional, read_thoughts(line, perspective="user"))) else next(
                             iter(sound((thought,), line, turned_thought)), None)
                 # («разводит кур, собак и свиней»: all that is told, not only the first of it)
                 thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
@@ -2906,6 +2908,22 @@ class PropositionMemory:
             if row:
                 reports.append((claim.source_event_id, row["text"]))
         return tuple(dict.fromkeys(reports))
+
+    async def own_lines(self, event: Event) -> tuple[tuple[str, str], ...]:
+        """(``DEBILGI_THOUGHT_NUMBERS``) The last turns of the person in this channel, oldest
+        first: the same ones ``learned_meanings`` holds the records of."""
+        if event.channel_id is None or event.actor_id is None:
+            return ()
+        rows = await self._database.fetchall(
+            """SELECT event_id, payload_json FROM events
+               WHERE guild_id = ? AND channel_id = ? AND actor_id = ? AND event_id != ?
+                 AND occurred_at < ? AND event_type IN (?, ?)
+               ORDER BY occurred_at DESC, recorded_at DESC LIMIT 256""",
+            (event.guild_id, event.channel_id, event.actor_id, event.event_id,
+             event.utc_timestamp.isoformat(), EventType.MESSAGE_CREATED.value,
+             EventType.MESSAGE_REPLIED.value))
+        return tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
+            json.loads(row["payload_json"]).get("content") or ""))) for row in reversed(rows))
 
     async def recent_conversation(self, event: Event) -> tuple[Event, ...]:
         """Read actual chronological turns, independently of lexical retrieval."""

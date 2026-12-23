@@ -1124,7 +1124,11 @@ def extract_features(
         else 0.0
     )
     repetition_penalty = response_repetition(text, recent_replies)
-    intra_phrase_repetition = 1.0 - len(set(words)) / max(1, len(words))
+    in_signs = any(((d.get("argument") or {}).get("head") or {}).get("part_of_speech") == "as_said"
+                   for d in claim.get("dependencies", ()))
+    # (a line of signs says the same letter over and over and is as long as what it shows: that
+    # is no poor wording)
+    intra_phrase_repetition = 0.0 if in_signs else 1.0 - len(set(words)) / max(1, len(words))
     soft_surface = bool(
         candidate.metadata.get("allow_rough_surface") is True
         and candidate.metadata.get("locally_composed") is True
@@ -1160,7 +1164,7 @@ def extract_features(
         topic_continuity=_clamp(topic_continuity),
         grammar_fit=_clamp(grammar_fit),
         specificity=_clamp(specificity),
-        length_fit=_clamp(length_fit),
+        length_fit=1.0 if in_signs else _clamp(length_fit),
         non_repetition=_clamp(non_repetition),
         uncertainty_calibration=_clamp(uncertainty_calibration),
         truth_grounding=_clamp(truth_grounding) if truth_grounding is not None else None,

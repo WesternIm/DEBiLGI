@@ -110,6 +110,13 @@ class _Line:
         if large and (name := self.reading(i, lambda r: "Name" in r.grammemes and (
                 r.part_of_speech == "noun" and r.features().get("case") == case))) is not None:
             return name
+        if large and case != "nominative" and i and self.word(i)[-1:] not in "аеёийоуыэюя" and (
+                self.tokens[i - 1].part_of_speech == "preposition") and all(
+                    # («у Аружан»: a name with one form for all)
+                    r.part_of_speech == "noun" and r.case == "nominative" and (
+                        r.number != "plural") for r in self.readings[i]):
+            return next((replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
+                         for r in self.readings[i]), None)
         return self.reading(i, lambda r: r.part_of_speech in {"noun", "pronoun"}
                             and r.features().get("case") == case and (
                                 large or r.is_known and r.score >= 0.1)

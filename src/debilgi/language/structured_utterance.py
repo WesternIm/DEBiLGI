@@ -1241,6 +1241,15 @@ def _detached_pragmatic_indices(
     return frozenset(index for index in pragmatic if index not in retained_finite_predicates)
 
 
+def _another_is_done_to(cards, content_indices, predicate_index: int) -> bool:
+    """«Кран налил пять литров»: what is done to stands after the verb, so a noun before it that
+    looks the same in both cases is the doer."""
+    return any(
+        index > predicate_index and cards[index].part_of_speech == "noun"
+        and cards[index - 1].part_of_speech == "number"
+        and (index - 1 == predicate_index + 1) for index in content_indices)
+
+
 def _subject_index(
     cards: tuple[TokenInterpretation, ...],
     content_indices: tuple[int, ...],
@@ -1283,11 +1292,22 @@ def _subject_index(
                 if cards[i].morphology_known and _feature(cards[i], "animacy") == "animate"
             )
     if not candidates:
-        if predicate_index is None or "intr" not in cards[predicate_index].grammemes:
+        # «Сколько литров накачал насос?»: what is done to is named first, by how many
+        counted_first = predicate_index is not None and predicate_index >= 2 and (
+            cards[predicate_index - 2].lemma == "сколько"
+            and cards[predicate_index - 1].part_of_speech == "noun"
+            and cards[predicate_index - 1].lemma not in _TIME_UNITS | {"раз"}
+            and _feature(cards[predicate_index - 1], "case") == "genitive")
+        if predicate_index is None or "intr" not in cards[predicate_index].grammemes and not (
+                _wide() and (_another_is_done_to(cards, content_indices, predicate_index)
+                             or counted_first)):
             return None
         # Syncretic neuter nouns are often tagged accusative ("время настало").
         # An intransitive predicate cannot govern that direct object.
-        nominal = tuple(i for i in before if cards[i].part_of_speech == "noun")
+        nominal = tuple(i for i in (tuple(
+            i for i in content_indices if i > predicate_index
+            and cards[i - 1].part_of_speech != "preposition") if _wide() and counted_first
+            else before) if cards[i].part_of_speech == "noun")
         if len(nominal) != 1 or any(cards[i].part_of_speech == "adjective" for i in before):
             return None
         candidate = cards[nominal[0]]
@@ -1339,6 +1359,14 @@ def _subject_index(
     return max(candidates, key=agreement_score)
 
 
+def _counts(cards, index: int, content: set[int]) -> bool:
+    """(``DEBILGI_THOUGHT_NUMBERS``) A number right before the thing it says how many of."""
+    from debilgi.config import thought_numbers_enabled
+
+    return (cards[index].part_of_speech == "number" and index + 1 in content
+            and cards[index + 1].part_of_speech == "noun" and thought_numbers_enabled())
+
+
 def _complements(
     cards: tuple[TokenInterpretation, ...],
     syntactic_indices: tuple[int, ...],
@@ -1367,6 +1395,9 @@ def _complements(
         if target is None:
             continue
         object_indices = [target]
+        if _counts(cards, target, content_set):
+            object_indices.append(target + 1)  # «с 3 друзьями»: so many of a thing
+            target += 1
         for following in range(target + 1, min(len(cards), target + 3)):
             if following not in content_set:
                 break

@@ -128,3 +128,8 @@ def test_one_word_in_the_case_of_the_preposition_is_enough():
     assert "preposition_case_mismatch" not in evaluate_surface(
         "Я не знаю, с кем я живу.").hard_issues
     assert "preposition_case_mismatch" in evaluate_surface("Я живу с Омск.").hard_issues
+
+
+def test_a_line_of_signs_is_no_fragment() -> None:
+    assert "nominal_fragment" not in evaluate_surface("a = ?").hard_issues
+    assert "nominal_fragment" in evaluate_surface("стол").hard_issues

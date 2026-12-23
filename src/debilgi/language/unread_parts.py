@@ -144,6 +144,12 @@ def _span(tokens, at: int, step: int):
     """The thing beside «and» with what describes and counts it: (first, last + 1, the thing)."""
     from debilgi.language.line_core import _forms
 
+    def of_it(i: int) -> bool:
+        """So many of a thing, and of what it is: «3 тарелки каши»."""
+        return i > 0 and tokens[i - 1].part_of_speech == "number" and i + 1 < len(tokens) and (
+            tokens[i + 1].part_of_speech == "noun") and any(
+                case == "genitive" for case, _ in _forms(tokens[i + 1], "noun"))
+
     i, thing = at, None
     while step < 0 < i and not re.search("[а-яё]", tokens[i].surface.casefold()) and (
             tokens[i].surface not in {",", ".", ";", "—", "–"}):
@@ -157,7 +163,9 @@ def _span(tokens, at: int, step: int):
         if part == "noun" and thing is None:
             thing = i
             if step > 0:
-                return at, i + 1, i
+                return at, i + 1 + of_it(i), i
+        elif part == "noun" and step < 0 and i > 0 and thing == i + 1 and of_it(i):
+            thing = i  # «2 тарелки супа и …»
         elif step > 0 and part == "preposition" and i > at and i + 2 < len(tokens) and tokens[
                 i + 1].part_of_speech == "pronoun" and tokens[
                     i - 1].part_of_speech in {"adjective", "participle"}:

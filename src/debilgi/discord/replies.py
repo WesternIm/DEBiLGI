@@ -73,6 +73,7 @@ from debilgi.language.request_focus import supported_alternative
 from debilgi.language.research_wait import LexicalResearchPending
 from debilgi.language.response_requirements import response_requirement
 from debilgi.language.response_trace import ResponseTraceRepository
+from debilgi.language.same_marks import same_marks
 from debilgi.language.semantic_assimilation import (
     SemanticAssimilationService,
     SemanticLessonGuidance,
@@ -1336,8 +1337,15 @@ class SafeMentionReplyService:
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
-                from debilgi.config import thought_dispute_enabled, thought_revision_enabled
+                from debilgi.config import (
+                    thought_dispute_enabled,
+                    thought_numbers_enabled,
+                    thought_revision_enabled,
+                )
 
+                if thought_numbers_enabled() and "сколько" in context.written_prompt.casefold():
+                    context = replace(
+                        context, own_lines=await self._proposition_memory.own_lines(event))
                 if thought_dispute_enabled() or thought_revision_enabled():
                     # (dispute) where people here keep one thing: another thing there, even
                     # without «нет», says otherwise
@@ -2861,7 +2869,7 @@ class SafeMentionReplyService:
         content = event.payload.get("content")
         if not isinstance(content, str):
             return ""
-        rendered = render_message_content(content, event.payload)
+        rendered = same_marks(render_message_content(content, event.payload))
         cleaned = _WHITESPACE_RE.sub(" ", rendered).strip()
         return DEFAULT_ADDRESSING.analyze(cleaned).content_text[: self._context_character_limit]
 

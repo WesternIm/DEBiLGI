@@ -4645,6 +4645,18 @@ class DialogueStructureLearning:
             if not (story.get("asked_at") == 1 and story.get("beginning") == "no_record"):
                 return None
             beginning = True
+        from debilgi.config import thought_numbers_enabled
+
+        if thought_numbers_enabled() and variable["role"] == "cause" and prior and not limited:
+            # (numbers) its own sum: what it has proved of it is why it is so
+            from debilgi.reckoning.written import as_answer, why
+
+            if (shown := why(prior["response_text"])) is not None:
+                claim = as_answer(shown)
+                return DerivedPlan(
+                    MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
+                    (SemanticEvidence(prior["receipt_id"], "sent_turn", prior["response_text"],
+                                      claim),), asked_word)
         if variable["role"] == "cause" and prior and not limited and prior.get("basis"):
             explained = await self.explain_delivered_basis(event, context, prior)
             if explained is not None:

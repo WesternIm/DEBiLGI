@@ -33,6 +33,7 @@ _WHERE = {"в": "prepositional", "на": "prepositional", "под": "instrumenta
 _BESIDE = {"с": "instrumental", "от": "genitive"}  # «рядом с домом», «далеко от дома»
 _SPELLED = {"во": "в", "со": "с", "подо": "под", "надо": "над", "передо": "перед"}
 _HERE = frozenset({"здесь", "тут", "там"})
+_ORDER = frozenset({"теперь", "тогда", "сначала", "сперва", "потом"})
 _DAY = frozenset({"сейчас", "сегодня", "вчера", "завтра", "позавчера", "послезавтра"})
 _AHEAD = frozenset({"завтра", "послезавтра"})
 _STATE = "predicate_complement"
@@ -100,6 +101,7 @@ class _Told:
     when: ConceptArgument | None = None
     at: ConceptArgument | None = None
     whom: ConceptArgument | None = None
+    each: ConceptArgument | None = None  # «по 4 конфеты»
     be: ConceptLexeme | None = None
     none: bool = False  # «нет», «не было»: the thing stands in the form that says it is not
     negated: bool = False
@@ -120,20 +122,46 @@ def _word(lemma: str, part: str = "adverb") -> ConceptArgument:
 
 def _how_many(line: _Line, i: int, asks: bool):
     """«три кота», «5 окон», asked «сколько … котов» → (thing with its number, next)."""
+    from debilgi.language.whole_line import place_in
+
     word = line.word(i)
     if not asks and not word.isdigit() and line.reading(i, lambda r: "NUMR" in r.grammemes
                                                         and r.case == "nominative") is None:
         return None
-    at = i if asks else i + 1
+    at, qualities = i if asks else i + 1, []
+    while len(qualities) < 2 and (quality := line.reading(
+            at, lambda r: r.part_of_speech in {"adjective", "participle"} and r.is_known and (
+                r.number == "plural" and r.case in {"genitive", "nominative"}))) is not None and (
+                    quality is line.readings[at][0] or quality.score >= line.readings[at][0].score):
+        qualities.append(ConceptLexeme(quality.lemma, line.word(at), "adjective", quality.grammemes
+                                       and tuple(sorted(quality.features().items()))))
+        at += 1  # («3 красных яблока»)
     counted = line.reading(at, lambda r: r.part_of_speech == "noun" and r.is_known and (
         r.case == "genitive" or word.isdigit() and r.case == "nominative"))
-    if counted is None or line.readings[at][0].part_of_speech != "noun":
+    if counted is None and (asks or word.isdigit()) and at < len(line.readings) and (
+            line.readings[at]) and all(
+            r.part_of_speech == "noun" and not r.is_known for r in line.readings[at]):
+        # («Сколько тенге было …»: a word no dictionary holds is counted in the form it has)
+        many = "сколько" if asks else word
+        return ConceptArgument(ConceptLexeme(line.word(at), line.word(at), "noun", (
+            *_AS_HEARD, *(() if asks else (("count", word),)))), (
+                ConceptLexeme(many, many, "number"),), grammatical_case="nominative"), at + 1
+    if counted is None or line.readings[at][0].part_of_speech != "noun" and (
+            counted.score < line.readings[at][0].score):  # («20 пирожков»: as much a thing)
         return None
+    of = line.reading(at + 1, lambda r: r.part_of_speech == "noun" and r.is_known and (
+        r.case == "genitive"))  # («80 литров воды»)
+    if of is not None and (line.readings[at + 1][0].part_of_speech != "noun"
+                           or line.word(at + 1) in _HERE or place_in(line.readings[at + 1])):
+        of = None  # («2 кота дома»)
     return ConceptArgument(
         ConceptLexeme(counted.lemma, line.word(at), "noun", (
             *_AS_HEARD, *(() if asks else (("count", word),)))),
-        (ConceptLexeme("сколько" if asks else word, "сколько" if asks else word, "number"),),
-        grammatical_case="nominative"), at + 1
+        (ConceptLexeme("сколько" if asks else word, "сколько" if asks else word, "number"),
+         *qualities),
+        postmodifiers=() if of is None else (ConceptLexeme(
+            of.lemma, line.word(at + 1), "noun", tuple(sorted(of.features().items()))),),
+        grammatical_case="nominative"), at + 1 + (of is not None)
 
 
 def _place(line: _Line, i: int):
@@ -199,8 +227,9 @@ def _pieces(line: _Clause) -> ClauseThought | None:
                 "кто", "кому", "pronoun", (("case", "dative"),)), grammatical_case="dative"))
             i += 1
             continue
-        if word in _DAY or line.reading(i, lambda r: r.case == "instrumental" and (
-                r.lemma in _PARTS_OF_DAY | _SEASONS | {"день", "лето"})) is not None:
+        if word in _DAY or word in _ORDER and size > 2 or line.reading(
+                i, lambda r: r.case == "instrumental" and (
+                    r.lemma in _PARTS_OF_DAY | _SEASONS | {"день", "лето"})) is not None:
             if not told.put("when", _word(word)):
                 return None
             i += 1
@@ -219,6 +248,11 @@ def _pieces(line: _Clause) -> ClauseThought | None:
                 told.focus = "topic"
             i = found[1]
             continue
+        if word == "по" and told.thing is not None and numbered(told.thing) and (
+                found := _how_many(line, i + 1, False)) is not None:
+            told.put("each", replace(found[0], preposition="по"))
+            i = found[1]
+            continue
         if (found := _place(line, i)) is not None:
             if not told.put("where", found[0]):
                 return None
@@ -233,6 +267,12 @@ def _pieces(line: _Clause) -> ClauseThought | None:
             told.focus, i = "subject", 1  # («Сколько у меня сестёр?»)
             continue
         many = told.focus == "subject" and line.word(0) == "сколько"
+        if many and told.thing is not None and all(
+                r.part_of_speech == "adverb" for r in line.readings[i]):
+            if not told.put("when", _word(word)):  # («Сколько у них яблок вместе?»)
+                return None
+            i += 1
+            continue
         found, place = _how_many(line, i, many), "thing"
         if found is not None:
             if absent and not many:
@@ -291,13 +331,14 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
                                  for k, v in head.features)))
     elif told.at is not None:
         return None
-    if told.when is not None and told.when.head.lemma == "сейчас" and len(about) > 1:
+    if told.when is not None and told.when.head.lemma in {"сейчас", "теперь"} and len(about) > 1:
         told.when, now = None, True  # «Я сейчас на работе»: what is, is now
     be = told.be or ConceptLexeme("быть", "быть", "verb", (("tense", "present"),))
     if be.surface in {"есть", "нет"}:
         be = replace(be, features=(("tense", "present"),))
     pieces = [("subject", thing), ("indirect_object", told.whom), (_STATE, state),
-              ("topic", told.at), ("location", told.where), ("manner", told.when)]
+              ("topic", told.at), ("location", told.where), ("manner", told.when),
+              ("topic", told.each)]
     thought = line.told(be, [SemanticDependency(role, a) for role, a in pieces if a is not None],
                         told.negated)
     if told.when is not None and told.when.head.lemma in _AHEAD and told.be is None:
@@ -369,16 +410,24 @@ def _each(line: _Clause) -> list:
     if words.count("и") != 1 or line.asked:
         return [line.tokens]
     at = words.index("и")
-    second = line.thing(at + 1, "nominative")
-    if second is None and line.whose:
+
+    def one(i: int, case: str = "nominative"):  # («8 шаров и 3 кубика»: each with its number)
+        return case == "nominative" and _how_many(line, i, False) or line.thing(i, case)
+
+    their = words[at + 1:at + 2] == ["у"]  # («у Дениса и у Макса»)
+    if one(at + 1) is None and "у" not in words[:at] and line.whose:
         return [line.tokens]
     line.whose = False
-    second = line.thing(at + 1, "nominative")
     for start in range(at):
-        first = line.thing(start, "nominative")
+        of_whom = start > 0 and words[start - 1] == "у"
+        if their and not of_whom or start and not of_whom and line.reading(
+                start - 1, lambda r: r.part_of_speech == "preposition"):
+            continue
+        case, after = "genitive" if of_whom else "nominative", at + 1 + their
+        first, second = one(start, case), one(after, case)
         if first and second and first[1] == at:
             return [[*line.tokens[:at], *line.tokens[second[1]:]],
-                    [*line.tokens[:start], *line.tokens[at + 1:]]]
+                    [*line.tokens[:start], *line.tokens[after:]]]
     return [line.tokens]
 
 

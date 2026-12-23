@@ -531,6 +531,13 @@ def realize_thought(
     before. The network's surface, when accepted, stands first and the deterministic ones
     follow as alternatives for the reader check of the composer.
     """
+    if written := next((e for e in thought.evidence if e.startswith("written:")), None):
+        # (numbers) an answer in signs is said in signs («2 + 3 = 5»)
+        return (ProductiveSurface(written[len("written:"):], ("subject",), 1.0, "written"),)
+    if any(d.role == "measure" for d in thought.dependencies):
+        from debilgi.language.measured import say_measured
+
+        return say_measured(thought, lambda t: realize_thought(t, patterns, limit=limit))
     condition = next((d for d in thought.dependencies if d.role == "condition"), None)
     if condition is not None:
         # what holds only under a condition is never said without it
@@ -1225,6 +1232,13 @@ def _render_argument(
             and short_reading.part_of_speech == "participle"
         ):
             return short_surface
+    if case == "accusative" and argument.preposition in {"в", "на"} and (
+            head_features.get("animacy") == "animate" and _thought_content()) and not (
+            name_reading and name_reading.is_known):
+        place = {**requested, "animacy": "inanimate"}  # one goes into a place («в Отюкен»)
+        if not DEFAULT_MORPHOLOGY.inflect(inflection_base, **place):
+            place = {**requested, "case": "nominative"}  # (which looks the same)
+        requested = place
     head = (
         argument.head.surface
         if (argument.head.entity_kind is not None and not proper_name
@@ -1298,6 +1312,15 @@ def preposition_allomorph(preposition: str | None, next_word: str) -> str | None
     return preposition
 
 
+def _strange_name(lemma: str) -> bool:
+    """«Бумын», «Ковальски», «Бильге»: the letters are read only as some form of another word (many
+    «бум», of the city «Ковальск»), so that word's number and forms are not this one's."""
+    readings = [r for r in DEFAULT_MORPHOLOGY.parse_word(lemma) if r.part_of_speech == "noun"]
+    return bool(readings) and not any(
+        r.lemma == lemma.casefold() or r.is_known and r.case == "nominative"
+        and not r.corrected_form for r in readings)
+
+
 def _inferred_head_features(head: ConceptLexeme) -> dict[str, str]:
     """Combine explicit semantic features with the noun's lexical agreement data.
 
@@ -1311,6 +1334,10 @@ def _inferred_head_features(head: ConceptLexeme) -> dict[str, str]:
     reading = DEFAULT_MORPHOLOGY.best(head.lemma)
     if reading is not None:
         inferred.update(reading.features())
+    if head.part_of_speech == "noun" and _thought_content() and _strange_name(head.lemma):
+        # nothing is known of its forms: it is said as it was heard, one and not many
+        inferred = {"number": "singular", "indeclinable": "true", "gender": (
+            "feminine" if head.lemma[-1:] in "ая" else "masculine")}
     inferred.update(dict(head.features))
     if head.lemma == "я" and not inferred.get("gender") and _thought_content():
         # (4.42, flag only) the agent speaks of itself in the gender of its own character (the

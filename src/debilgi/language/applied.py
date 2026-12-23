@@ -16,10 +16,16 @@ not say the thing is not so.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from functools import lru_cache
 
-from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
+from debilgi.language.productive_nlg import (
+    ClauseThought,
+    ConceptArgument,
+    ConceptLexeme,
+    SemanticDependency,
+)
 
 APPLIED = "applied"
 _EVERY = frozenset({"весь", "каждый", "любой", "всякий"})  # the words that name a kind whole
@@ -119,6 +125,91 @@ def _parts_of(condition: str) -> tuple[ClauseThought, ...]:
     return parts
 
 
+def as_condition(text: str) -> str:
+    """«Вода кипит при температуре выше 100 градусов»: what a doing goes on at, with how much of
+    it, is a condition, and is said as one («…, если температура выше 100 градусов»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    found = re.search(r"(?i)(?<!\w)при ([а-яё]+)((?: [а-яё]+)*?) ([а-яё]+ее|[а-яё]+ше|ниже)"
+                      r"((?: \d+(?:[.,]\d+)?)? [а-яё]+)(?!\w)", text)
+    if found is None or re.search(r"(?i)(?<!\w)(?:если|когда)(?!\w)", text):
+        return text
+    thing, whose, how, than = found.groups()
+
+    def is_a(word: str, case: str) -> bool:
+        return any(r.part_of_speech == "noun" and r.case == case
+                   for r in DEFAULT_MORPHOLOGY.parse_word(word.casefold()))
+
+    if not (is_a(thing, "prepositional") and all(is_a(w, "genitive") for w in whose.split())
+            and is_a(than.split()[-1], "genitive") and any(
+                "COMP" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(how.casefold()))):
+        return text
+    of = next(r for r in DEFAULT_MORPHOLOGY.parse_word(thing.casefold())
+              if r.part_of_speech == "noun" and r.case == "prepositional")
+    itself = DEFAULT_MORPHOLOGY.inflect(of.lemma, case="nominative", number=of.number)
+    before, after = text[:found.start()].rstrip(), text[found.end():]
+    said = f"если {itself or of.lemma}{whose} {how}{than}"
+    if not before:
+        said, rest = said[:1].upper() + said[1:], after.lstrip(" ,")
+        return f"{said}, {rest}" if re.search(r"\w", rest) else text
+    if re.search(r"\w", after):
+        return text
+    return f"{before.rstrip(',')}, {said}{after}"
+
+
+def _whose(part: ClauseThought, one: ConceptArgument) -> ClauseThought | None:
+    """«Вода кипит, если температура выше …»: with no one named, it is the water's own."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    thing = _role(part, "subject")
+    if (thing is None or part.predicate_class != "copular" or thing.postmodifiers
+            or thing.modifiers or thing.head.part_of_speech != "noun"
+            or one.head.part_of_speech != "noun" or one.modifiers
+            or thing.head.lemma == one.head.lemma):
+        return None
+    features = dict(one.head.features)
+    said = DEFAULT_MORPHOLOGY.inflect(one.head.lemma, case="genitive",
+                                      number=features.get("number", "singular"))
+    owner = replace(one.head, surface=said or one.head.surface, features=tuple(sorted(
+        {**features, "case": "genitive"}.items())))
+    return replace(part, dependencies=tuple(
+        replace(d, argument=replace(d.argument, postmodifiers=(owner,)))
+        if d.role == "subject" else d for d in part.dependencies))
+
+
+def supposing(question: ClauseThought, facts):
+    """«Вода кипит при 120 градусах?»: (the question itself, the records with what it supposes,
+    what was said of it), or ``None``. What is so much is what the told condition measures."""
+    at = next((d for d in question.dependencies if d.role == "topic" and (
+        d.argument.preposition == "при") and d.argument.modifiers and all(
+            m.part_of_speech == "number" for m in d.argument.modifiers)), None)
+    if at is None:
+        return None
+    from debilgi.language.semantic_graph import conditional
+
+    unit = at.argument.head.lemma
+    for fact in facts:
+        if not conditional(fact) or fact.predicate.lemma != question.predicate.lemma:
+            continue
+        for part in _parts_of(_role(fact, "condition").head.surface):
+            than = _role(part, "comparison") or _role(part, "predicate_complement")
+            if than is None or than.head.lemma != unit or not than.modifiers:
+                continue
+            thing = _role(part, "subject")
+            many = replace(than, modifiers=at.argument.modifiers, grammatical_case="nominative")
+            supposed = replace(
+                part, evidence=(), negated=False, dependencies=tuple(
+                    d for d in part.dependencies if d.role == "subject") + (
+                        SemanticDependency("predicate_complement", many),))
+            others = tuple(f for f in facts if not (
+                (one := _role(f, "subject")) is not None and one.head.lemma == thing.head.lemma
+                and (so := _role(f, "predicate_complement")) is not None
+                and so.head.lemma == unit))
+            return replace(question, dependencies=tuple(
+                d for d in question.dependencies if d is not at)), (*others, supposed), at
+    return None
+
+
 def _based_on(facts, *marks: str) -> tuple[str, ...]:
     from debilgi.language.semantic_graph import proposition_key
 
@@ -216,7 +307,10 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
         for bare, parts, why, guess in cases:
             if proposition_key(bare, signed=False) in known:
                 continue
-            held = [_holds(p, (*facts, *made)) for p in parts]
+            one = _role(bare, "subject")
+            held = [_holds(p, (*facts, *made)) or (
+                (own := one and _whose(p, one)) and _holds(own, (*facts, *made)))
+                or None for p in parts]
             if any(h is None for h in held):
                 continue
             used = tuple(dict.fromkeys((*why, *(f for records, _ in held for f in records))))

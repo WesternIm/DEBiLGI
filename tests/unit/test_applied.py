@@ -99,3 +99,19 @@ def test_a_form_that_is_seldom_something_else_is_the_doer():
     thought, = read_thoughts("Соли растворяются в воде.", perspective="other")
     assert {d.role: d.argument.head.lemma for d in thought.dependencies} == {
         "subject": "соль", "location": "вода"}
+
+
+@pytest.mark.parametrize("asked, expected", [
+    ("Вода кипит?", "Вода кипит."),
+    ("Вода кипит при 130 градусах?", "Вода кипит при 130 градусах."),
+    ("Вода кипит при 20 градусах?", "Вода кипит, если температура выше 100 градусов."),
+])
+def test_what_goes_on_at_so_much_is_a_condition(asked, expected):
+    told = ("Вода кипит при температуре выше 100 градусов. Выше значит больше. "
+            "Температура воды 120 градусов.")
+    assert answers(told, asked) == [expected]
+
+
+def test_a_name_no_dictionary_holds_needs_no_dash():
+    told = "Пингвины плавают. Ковальски пингвин."
+    assert answers(told, "Ковальски плавает?") == ["Наверное, Ковальски плавает."]
