@@ -193,6 +193,14 @@ def _of_named(thought) -> bool:
     return any(d.role == "subject" and called(d.argument.head) for d in thought.dependencies)
 
 
+def _of_any_day(thought):
+    """The thought without the day it was told of («сегодня», «вчера»)."""
+    kept = tuple(d for d in thought.dependencies
+                 if d.role != "manner" or d.argument.head.lemma not in RELATIVE_DAYS)
+    return replace(thought, dependencies=kept) if len(kept) > 1 or kept and any(
+        d.role == "predicate_complement" for d in kept) else thought
+
+
 def _of_unheard_name(thought, structure, written: str) -> bool:
     """A thought whose subject no dictionary holds and the line writes with a capital («Ерлан»)."""
     from debilgi.config import thought_parts_enabled
@@ -2741,7 +2749,7 @@ class PropositionMemory:
     async def learned_meanings(self, event: Event) -> tuple[MeaningRecord, ...]:
         if event.channel_id is None or event.actor_id is None:
             return ()
-        from debilgi.config import thought_beliefs_enabled
+        from debilgi.config import thought_beliefs_enabled, thought_parts_enabled
 
         # (beliefs) a told thought someone holds is kept only as a record (its claim has no
         # content): such fact records come along, the held thought staying the holder's
@@ -2766,6 +2774,10 @@ class PropositionMemory:
         result, times = [], {}
         for row in rows:
             record = meaning_from_data(json.loads(row["record_json"]))
+            if record.kind == "cause" and thought_parts_enabled():
+                # («Сегодня холодно, поэтому …»: the reason stays one when that day is over)
+                record = replace(record, premises=tuple(map(_of_any_day, record.premises)),
+                                 conclusions=tuple(map(_of_any_day, record.conclusions)))
             if not any(contextual(t) for t in (*record.premises, *record.conclusions)):
                 result.append(record)
                 times[record.meaning_id] = row["observed_at"]

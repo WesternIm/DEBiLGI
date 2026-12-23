@@ -3524,8 +3524,10 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     roles = {r: (f"discord:user:{request.speaker_id}" if ref == "concept:ты"
                                  else ref) for r, ref in roles.items()}
                     # («Почему Петя не выспался?» names him anew, the record in its own line)
-                    named = {r: ref.rpartition(":named:")[2] for r, ref in request.arguments
-                             if ":named:" in ref}
+                    # (or only by name, where the record knows whose name it is)
+                    named = {r: ref.rpartition(":named:")[2].removeprefix("concept:")
+                             for r, ref in request.arguments if ":named:" in ref or (
+                                 ref.startswith("concept:") and ":named:" in roles.get(r, ""))}
                     roles.update({r: ref for r, ref in request.arguments if r in named and any(
                         d.role == r and d.argument.head.lemma == named[r]
                         for d in proof.thought.dependencies)})

@@ -114,13 +114,18 @@ def _asks_on_its_own(text: str) -> bool:
         return False
     from debilgi.language.semantic_graph import read_thoughts
 
+    asked = read_thoughts(text)
+    if any({"subject", "predicate_complement", "cause"} <= {d.role for d in t.dependencies}
+           and any(d.role == "subject" and d.argument.head.part_of_speech == "noun"
+                   for d in t.dependencies) for t in asked):
+        return True  # («Почему трава сухая?» says of what it asks, and what of it)
     return any(
         t.clause_kind == "question" and sum(
             w.part_of_speech == "noun" or w.part_of_speech == "adjective" and w is not (
                 d.argument.head) and w.lemma not in {"какой", "каков", "такой"}
             for d in t.dependencies for w in (
                 d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)) >= 2
-        for t in read_thoughts(text))
+        for t in asked)
 
 
 def analyze_turn_form(

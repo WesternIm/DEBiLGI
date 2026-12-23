@@ -749,6 +749,23 @@ def _for_how_much(line: str, perspective: str) -> tuple[ClauseThought, ...]:
         *asked[0].dependencies, SemanticDependency("manner", price))),)
 
 
+def _what_and_why(line: str, perspective: str) -> tuple[ClauseThought, ...]:
+    """«Сегодня холодно, поэтому я надел шапку»: what is told and its reason, each read by itself,
+    when the reason is one of what is, which has no doing to part it from the other."""
+    from debilgi.language.being import state_alone
+
+    whole = re.fullmatch(r"(?i)\s*([^,?«\"]+),\s+(?:(потому\s+что)|(?:и\s+)?поэтому)\s+"
+                         r"([^,?«\"]+?)[.!]?\s*", line)
+    if whole is None:
+        return ()
+    sides = [s[:1].upper() + s[1:] + "." for s in (whole[1].strip(), whole[3].strip())]
+    why = 1 if whole[2] else 0
+    if not (reason := state_alone(sides[why], perspective)) or not (
+            told := read_thoughts(sides[1 - why], perspective=perspective)):
+        return ()
+    return (*told, *reason) if why else (*reason, *told)
+
+
 def _done_first(rest: str) -> str:
     """«билетов купила Оля?» → «Оля купила пять билетов?»: the order in which it is told."""
     words = rest.rstrip(" ?").split()
@@ -853,6 +870,8 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
                 put if isinstance(text, str) else analyze_structured_utterance(put),
                 perspective=perspective, heard=heard, before=before)):
             return found  # «…, а красный нетоксичен»: with the thing put back
+        if not (heard or before) and (both := _what_and_why(said, perspective)):
+            return both
         if not (heard or before) and (halves := _halves_with_marks(said)):
             each = [read_thoughts(half, perspective=perspective) for half in halves]
             if all(each):
@@ -5007,6 +5026,7 @@ def extract_meanings(
     if isinstance(text, StructuredUtterance):
         structure, text = text, text.text
     from debilgi.config import thought_parts_enabled, thought_scales_enabled
+    from debilgi.language.being import state_alone
     from debilgi.language.left_out import SAID_THROUGH
     from debilgi.language.unread_parts import kept_whole, sentences_of
 
@@ -5107,11 +5127,18 @@ def extract_meanings(
                         )
             continue
         match = re.search(r",?\s+потому\s+что\s+", lower)
-        if match:
-            effect = _group(lower[: match.start()], perspective)
-            cause = _group(
-                lower[match.end() :], perspective, effect[0] if len(effect) == 1 else None
-            )
+        so = re.search(r",\s+(?:и\s+)?поэтому\s+", lower) if parts and not match else None
+        if match or so:
+            if so:  # («Холодно, поэтому я надел шапку»: the reason is told first)
+                cause = _group(lower[: so.start()], perspective) or state_alone(
+                    lower[: so.start()], perspective)
+                effect = _group(
+                    lower[so.end() :], perspective, cause[0] if len(cause) == 1 else None)
+            else:
+                effect = _group(lower[: match.start()], perspective)
+                cause = _group(
+                    lower[match.end() :], perspective, effect[0] if len(effect) == 1 else None
+                ) or (state_alone(lower[match.end() :], perspective) if parts else ())
             if effect and cause:
                 from debilgi.language.line_core import things_not_names
 

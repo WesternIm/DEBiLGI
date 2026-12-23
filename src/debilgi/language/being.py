@@ -508,6 +508,22 @@ def cause_of_what_is(text: str, claim: ClauseThought) -> bool:
     ) == proposition_key(claim, signed=False)
 
 
+def state_alone(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
+    """What is, told as a reason: «(потому что) холодно» too, which on a line of its own may be
+    no more than a word said back."""
+    from debilgi.config import thought_being_enabled
+
+    if not thought_being_enabled():
+        return ()
+    if found := read_being(text, perspective):
+        return found
+    now = read_being(f"Сейчас {text[:1].lower()}{text[1:]}", perspective)
+    if len(now) != 1 or {d.role for d in now[0].dependencies} != {_STATE, "manner"}:
+        return ()
+    return (replace(now[0], dependencies=tuple(
+        d for d in now[0].dependencies if d.role == _STATE)),)
+
+
 # --- said ------------------------------------------------------------------------------------
 
 def whether(thought: ClauseThought) -> str | None:

@@ -198,3 +198,24 @@ def test_two_things_are_offered_against_each_other():
     assert ["alternative" in t.evidence for t in asked] == [True, True]
     said = [d.argument.head.lemma for t in asked for d in t.dependencies if d.role == "subject"]
     assert said == ["река", "ручей"]
+
+
+@pytest.mark.parametrize("line", [
+    "Сегодня холодно, поэтому я надел шапку.",
+    "Я надел шапку, потому что холодно.",
+])
+def test_a_state_told_as_a_reason_is_no_manner_of_the_doing(line):
+    told = {t.predicate.lemma: {d.role for d in t.dependencies}
+            for t in read_thoughts(line, perspective="user")}
+    assert told["надеть"] == {"subject", "direct_object"}
+    cause = next(r for r in extract_meanings(line, "e") if r.kind == "cause")
+    assert [t.predicate.lemma for t in cause.conclusions] == ["надеть"]
+    assert [t.predicate.lemma for t in cause.premises] == ["быть"]
+
+
+def test_why_a_thing_is_so_asks_by_itself():
+    from debilgi.language.dialogue_acts import analyze_turn_form
+
+    form = analyze_turn_form("Почему трава сухая?", addressed=True, follows_bot=True,
+                             previous_bot_text="Трава сухая.")
+    assert form.kind != "repair"
