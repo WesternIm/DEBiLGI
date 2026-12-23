@@ -46,14 +46,29 @@ def folder() -> Path:
     return Path(os.environ.get(ENV_DIR, "").strip() or _ROOT / "data" / "known")
 
 
-def records() -> tuple:
-    """Every line of the files as the records it tells."""
+def _files() -> tuple:
     try:
-        files = tuple((path, path.stat().st_mtime_ns) for path in sorted(folder().glob("*.txt"))
-                      if path.name != _list_path().name)
+        return tuple((path, path.stat().st_mtime_ns) for path in sorted(folder().glob("*.txt"))
+                     if path.name != _list_path().name)
     except OSError:
         return ()
-    return _read(files) if files else ()
+
+
+def records() -> tuple:
+    """Every line of the files as the records it tells."""
+    return _read(files) if (files := _files()) else ()
+
+
+def lines() -> tuple[str, ...]:
+    """The lines as they are written: a formula is no thought, and is used as it stands."""
+    return _lines(files) if (files := _files()) else ()
+
+
+@lru_cache(maxsize=2)
+def _lines(files: tuple) -> tuple[str, ...]:
+    return tuple(line.strip() for path, _changed in files
+                 for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith("#"))
 
 
 @lru_cache(maxsize=2)
@@ -64,8 +79,8 @@ def _read(files: tuple) -> tuple:
     found = []
     for path, _changed in files:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if not line.strip() or line.startswith("#"):
-                continue
+            if not line.strip() or line.startswith("#") or "=" in line:
+                continue  # (a formula is no thought: ``lines``)
             source = f"known:{path.stem}:{number}"
             told = [t for said in sentences_of(line.strip())
                     for t in read_thoughts(said, perspective="other")

@@ -1911,7 +1911,8 @@ def plan_from_evidence(
             goal = replace(goal, topics=objective.topics)
     if written := _plan_in_signs(context, goal):
         # («Чему равно F?»: whatever its words look like, an amount is asked)
-        asked = replace(objective, kind="slot") if objective.kind == "respond" else objective
+        asked = objective if objective.kind in {"slot", "polar"} else replace(
+            objective, kind="slot")
         return PlanningResult(asked, written, written[0].premises, ())
     # Self content comes exclusively from the same canonical graph. Corpus and
     # personality may shape the realization, never fill an absent biography.
@@ -2327,9 +2328,15 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
     """(``DEBILGI_THOUGHT_APPLY``) What was told and is so no more after what was done since
     («Ключ у Димы.» … «Дима потерял ключ.») is not known any longer."""
     from debilgi.config import thought_apply_enabled
-    from debilgi.language.semantic_graph import proposition_key, standing_facts
+    from debilgi.language.semantic_graph import hedged, proposition_key, standing_facts
 
     known = context.claim_result
+    if thought_apply_enabled() and known is not None and known.status == "Known" and any(
+            "guess" in c.thought.evidence for c in known.claims):
+        # (told a day ago and nobody showed how long it holds: a guess has its word to be said by)
+        known = replace(known, claims=tuple(replace(c, thought=hedged(
+            c.thought, tuple(context.hedges))) for c in known.claims))
+        context = replace(context, claim_result=known)
     if not thought_apply_enabled() or known is None or known.status != "Known" or not all(
             c.thought.predicate.lemma == "быть" for c in known.claims):
         return context
@@ -2340,6 +2347,8 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
         ((r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions),
         key=lambda item: (_told_order((item[0].told_last or (item[0].source_event_id,))[0]),
                           (item[0].told_last or (0, 0))[1])))
+    if _more_was_told(context, told):
+        return replace(context, claim_result=Unknown(known.query, reports=known.reports))
     were, are = ({proposition_key(t) for t in standing_facts(facts)}
                  for facts in (told, lived_through(told)))
     stand = tuple(c for c in known.claims if (k := proposition_key(c.thought)) not in were
@@ -2348,6 +2357,26 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
         return context
     return replace(context, claim_result=replace(known, claims=stand) if stand else Unknown(
         known.query, reports=known.reports))
+
+
+def _more_was_told(context: ReplyContext, told: tuple[ClauseThought, ...]) -> bool:
+    """An amount is asked, and something was told of it since that says no number or was not made
+    out («У Пети 10 груш.» … «Груши сгнили.»): the amount told before is no answer."""
+    from debilgi.config import thought_numbers_enabled
+    from debilgi.language.canonical_claims import _said_to_asker
+    from debilgi.language.semantic_graph import read_thoughts
+
+    if not thought_numbers_enabled():
+        return False
+    from debilgi.reckoning.asked import asks_how_many, changed_since, unheard
+
+    asked = [_said_to_asker(t, None) for t in read_thoughts(
+        context.written_prompt or context.prompt, perspective="user")
+        if t.clause_kind == "question"]
+    return len(asked) == 1 and asks_how_many(asked[0]) and (
+        changed_since(asked[0], list(told)) or unheard(asked[0], context.own_lines, tuple(
+            (r.source_event_id, t) for r in context.meaning_records if r.kind == "fact"
+            for t in r.conclusions)))
 
 
 def _denies_only(question: ClauseThought, known) -> bool:
@@ -2362,10 +2391,17 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 
     if not thought_numbers_enabled():
         return ()
-    from debilgi.reckoning.written import answered, as_answer
+    from debilgi.language import taught
+    from debilgi.reckoning import abilities
+    from debilgi.reckoning.written import answered, as_answer, recalled
 
     asked = context.written_prompt or context.prompt
-    if (said := answered(asked)) is None:
+    # (what signs leave open, or what an ability gives of the numbers shown, where that is asked)
+    # (with what the person, or the developers, wrote before, where the turn asks for that)
+    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()),
+                            *(text for _, text in context.own_lines))) or answered(
+        asked) or abilities.answered(asked, context.dialogue_messages)
+    if said is None:
         return ()
     claim = as_answer(said)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
@@ -2499,10 +2535,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                  alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
-    if "reckoned" in thought.evidence:
-        from debilgi.reckoning.asked import unheard
+    if counting:
+        from debilgi.reckoning.asked import changed_since, unheard
 
-        if unheard(asked[0], own_lines, tuple((r.source_event_id, t) for r, t in held)):
+        if unheard(asked[0], own_lines, tuple((r.source_event_id, t) for r, t in held)) or (
+                "reckoned" not in thought.evidence and changed_since(
+                    asked[0], [t for _, t in held])):
             return ()  # a part of the story went past: what is left of it gives a wrong number
     if known and "outlived" not in thought.evidence and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met

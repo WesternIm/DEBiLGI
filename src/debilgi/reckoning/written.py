@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
@@ -161,6 +162,78 @@ def answered(text: str) -> str | None:
     text, names = _named_by_letters(text, known)
     said = _worked_out(text, known)
     return said and "".join(names.get(sign, sign) for sign in said)
+
+
+def recalled(text: str, before: Iterable[str]) -> str | None:
+    """The same with what was written ``before`` (the oldest first): «S = v * t» of last week,
+    «v = 5» of this morning, and now «t = 3. Чему равно S?». Of two lines that say what one name is
+    the later one counts. Whether an amount is asked is told by the words around the name
+    (``abilities``)."""
+    from debilgi.reckoning import abilities
+
+    if "?" not in (text := same_marks(text)) or (known := signs()) is None or not known.same:
+        return None
+    own = _statements([text], known)
+    question = " ".join(part.strip() for part in re.split(r"(?<=[!?;\n])|(?<=[.,])(?!\d)", text)
+                        if known.same not in part)
+    wanted = _names_in(question)
+    asked = wanted & {n for one in (*own, *_statements(before, known)) for n in _names_in(one)}
+    if len(asked) != 1 or not abilities.asks_worth(question, asked):
+        return None
+    # (what a name is by a number and what it is by others may both be needed, to turn the one
+    # round for another; where they do not agree, only the later one)
+    for both in (False, True):
+        if found := _with_told(own, before, question, *asked, wanted, known, both):
+            return found
+    return None
+
+
+def _with_told(own, before, question, name, wanted, known: Signs, both: bool) -> str | None:
+    def said_of(one: str) -> tuple:
+        return _says_of(one, known), both and _is_number(one)
+
+    said, told = {said_of(one) for one in own}, []
+    for one in reversed(_statements(before, known)):
+        if said_of(one) not in said:
+            said.add(said_of(one))
+            told.append(one)
+    reach, used = set().union(*map(_names_in, own), wanted), []
+    while more := [one for one in told if one not in used and _names_in(one) & reach]:
+        used += more
+        reach |= {n for one in more for n in _names_in(one)}
+    for one in used:  # («цена = 5», and just that is asked)
+        if _says_of(one, known) == name and _is_number(one):
+            return one
+    return answered(". ".join([*reversed(used), *own, question.rstrip(" ,.?") + "?"])) if (
+        used) else None
+
+
+def _is_number(statement: str) -> bool:
+    return re.fullmatch(r"\D*\d+", statement) is not None
+
+
+def _statements(lines: Iterable[str], known: Signs) -> list[str]:
+    """What the lines say to be the same, one by one."""
+    found = []
+    for line in lines:
+        for part in re.split(r"[;!?\n]|[.,](?!\d)", same_marks(line)):
+            if part.count(known.same) == 1 and _names_in(part):
+                left = part.split(known.same)[0]
+                if not any(sign in left for sign in known.means) and (
+                        name := re.search(r"[^\W\d]\w*\s*$", left)):
+                    part = part[name.start():]  # («если путь = 60»)
+                found.append(part.strip())
+    return found
+
+
+def _says_of(statement: str, known: Signs) -> str:
+    """The name it says the worth of, or the whole of it («x + 2 = 5»)."""
+    left = statement.split(known.same)[0].strip()
+    return next(iter(_names_in(left))) if re.fullmatch(r"[^\W\d]\w*", left) else statement
+
+
+def _names_in(text: str) -> set[str]:
+    return {w if len(w) == 1 else _lemma(w) for w in re.findall(r"[^\W\d]\w*", text)}
 
 
 def _worked_out(text: str, known: Signs) -> str | None:

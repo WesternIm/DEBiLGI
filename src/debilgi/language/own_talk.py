@@ -16,6 +16,9 @@ So that no rubbish gets in, there are three doors:
   a known answer among them. A word that spoils one of them is put aside; if none is to blame,
   yesterday's layer stays.
 
+An answer to a request with numbers (``reckoning.abilities``) needs no witnesses: it is worked out
+again, and counts when an ability gives that very number.
+
 What has not come through waits in the tally and nobody uses it. The tally holds words, numbers
 and marks of people that lead back to no one; it holds no lines, so what was counted can be
 forgotten. The last few layers are kept, and one can be taken back. The chain of kinds stays as
@@ -126,6 +129,7 @@ class Tally:
     asked: dict[str, dict[str, Heard]] = field(default_factory=dict)  # doing → place → …
     things: dict[str, Heard] = field(default_factory=dict)
     told: dict[str, Counter] = field(default_factory=dict)
+    shown: dict[str, int] = field(default_factory=dict)  # (abilities) how it was asked → examples
 
     def save(self, path: Path) -> None:
         def flat(heard: Heard) -> list:
@@ -135,7 +139,8 @@ class Tally:
             "until": self.until, "words": {w: flat(h) for w, h in self.words.items()},
             "asked": {d: {p: flat(h) for p, h in places.items()}
                       for d, places in self.asked.items()},
-            "things": {t: flat(h) for t, h in self.things.items()}, "told": self.told})
+            "things": {t: flat(h) for t, h in self.things.items()}, "told": self.told,
+            "shown": self.shown})
 
     @classmethod
     def load(cls, path: Path) -> Tally:
@@ -150,7 +155,7 @@ class Tally:
                    {d: {p: full(h) for p, h in places.items()}
                     for d, places in data["asked"].items()},
                    {t: full(h) for t, h in data["things"].items()},
-                   {d: Counter(c) for d, c in data["told"].items()})
+                   {d: Counter(c) for d, c in data["told"].items()}, data.get("shown", {}))
 
 
 def _write(path: Path, data) -> None:
@@ -173,7 +178,11 @@ def take(tally: Tally, day: str, said: Iterable[tuple[str, str]], book, *,
          asks: bool = False) -> None:
     """Count one whole day of (person, line)."""
     from debilgi.language.heard_forms import SIDES, line_tokens
+    from debilgi.reckoning import abilities
 
+    said = list(said)
+    for way in abilities.shown_in([text for _, text in said]):
+        tally.shown[way] = tally.shown.get(way, 0) + 1
     lines: dict[str, dict[str, None]] = defaultdict(dict)
     for person, text in said:
         if plain := _NOT_SAID.sub(" ", text).strip():
@@ -236,6 +245,7 @@ class Layer:
     doings: dict[str, list] = field(default_factory=dict)  # doing → [place, times]
     things: dict[str, int] = field(default_factory=dict)
     told: dict[str, dict[str, int]] = field(default_factory=dict)
+    shown: dict[str, int] = field(default_factory=dict)
     built_at: str = ""
 
     def without(self, words: set[str]) -> Layer:
@@ -260,6 +270,7 @@ def settle(tally: Tally, book, company) -> Layer:
     )
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.wondering import MIN_ASKED
+    from debilgi.reckoning import abilities
 
     theirs = {w: h for w, h in sorted(tally.words.items()) if h.is_theirs(MIN_MET)}
     written, small, seen, odd, common = {}, [], {}, [], []
@@ -294,6 +305,7 @@ def settle(tally: Tally, book, company) -> Layer:
                  {w: theirs[w].times for w in (*common, *odd)}, doings,
                  {t: h.times for t, h in sorted(tally.things.items()) if h.is_theirs(MIN_ASKED)},
                  {d: dict(tally.told[d]) for d in doings if d in tally.told},
+                 abilities.agreeing(tally.shown),
                  datetime.now(UTC).isoformat())
 
 
@@ -324,9 +336,14 @@ def layer() -> Layer | None:
     return found[0] if found else None
 
 
+def here() -> Layer | None:
+    """The layer in use: the one at its exam, or this server's."""
+    return _TRIED.get() or layer()
+
+
 def over(book, merged: Callable):
     """The ready book with what this server added; the very book where it added nothing."""
-    own = _TRIED.get() or layer()
+    own = here()
     return book if own is None else merged(book, own)
 
 
@@ -488,8 +505,8 @@ def grow(guild_id: int, said: Iterable[tuple[str, int | str | None, str]], today
     new = settle(tally, book, company)
     with heard_on(guild_id):
         old = layer()
-    if (new.said, new.doings, new.things) == (
-            (old.said, old.doings, old.things) if old else ({}, {}, {})):
+    if (new.said, new.doings, new.things, new.shown) == (
+            (old.said, old.doings, old.things, old.shown) if old else ({}, {}, {}, {})):
         return "nothing new"
     latest = [text for day in sorted(days)[-7:] for _, text in days[day]][-300:]
     passed = examined(new, old, [t for t in latest if 2 < len(line_tokens(t)) < 40])
@@ -512,5 +529,6 @@ async def rebuild(database, guild_id: int, today: date | None = None) -> str:
              AND occurred_at >= ? AND occurred_at < ?
            ORDER BY occurred_at DESC LIMIT 200000""",
         (guild_id, _until(guild_id), today.isoformat()))
-    said = [(row["day"], row["actor_id"], str(row["content"])) for row in rows if row["content"]]
+    said = [(row["day"], row["actor_id"], str(row["content"])) for row in reversed(rows)
+            if row["content"]]
     return await asyncio.to_thread(grow, guild_id, said, today)

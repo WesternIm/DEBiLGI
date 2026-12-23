@@ -197,3 +197,21 @@ def test_a_new_doing_goes_the_way_of_those_people_use_most_like_it(monkeypatch, 
 
 def test_the_form_heard_is_said_of_what_someone_has():
     assert answer("Лена взяла цветы.", "У кого цветы?") == ("answer", "цветы у лены")
+
+
+@pytest.mark.parametrize(("story", "asked", "said"), [
+    ("Ключ лежит в ящике.", "Где ключ?", ("answer", "ключ в ящике")),
+    ("Велосипед стоит в гараже.", "Где велосипед?", ("answer", "велосипед в гараже")),
+])
+def test_where_a_thing_lies_there_it_is(story, asked, said):
+    assert answer(story, asked) == said
+
+
+@pytest.mark.parametrize("story", ["Ключ лежал в ящике.", "Дима верит в чудо."])
+def test_where_it_lay_once_it_need_not_be_now(story):
+    assert answer(story, "Где ключ?" if "Ключ" in story else "Где Дима?")[0] == "unknown"
+
+
+def test_a_plural_of_two_words_is_of_the_one_someone_is_told_to_be():
+    assert answer("Все вороны чёрные. Карл — ворон.", "Карл чёрный?") == ("answer", "карл чёрный")
+    assert answer("Все вороны чёрные. Карл — ворона.", "Карл чёрный?")[0] == "answer"

@@ -606,6 +606,15 @@ def evaluate_task_progress(
         if metadata.get("fantasy_continuation"):
             return TaskProgress(0.6, ("game_continued",))  # «почему?» asked of a game under way
 
+    from debilgi.config import thought_scales_enabled
+
+    if (metadata.get("derivation") in {"retrieve_proposition", "infer_on_records"} and (
+            metadata.get("premises") and thought_scales_enabled())):
+        # (scales) found by the thought of this very question: whether it answers was settled
+        # there, by roles; read again word by word, «Рост Ани 170 см» is a command («см.»)
+        # («назови самое маленькое: 9, 2, 5»: these are no words to say after)
+        return TaskProgress(0.9, ("found_by_the_thought_of_the_question",))
+
     if task.goal == "perform_utterance":
         requested = _normalized_words(objective.required_content or "")
         spoken_by_agent = _from_agent_side(requested)
@@ -655,13 +664,6 @@ def evaluate_task_progress(
         and not genuine_clarification
     ):
         return TaskProgress(0.0, ("question_does_not_fulfill_response_obligation",))
-    from debilgi.config import thought_scales_enabled
-
-    if (metadata.get("derivation") in {"retrieve_proposition", "infer_on_records"} and (
-            metadata.get("premises") and thought_scales_enabled())):
-        # (scales) found by the thought of this very question: whether it answers was settled
-        # there, by roles; read again word by word, «Рост Ани 170 см» is a command («см.»)
-        return TaskProgress(0.9, ("found_by_the_thought_of_the_question",))
     if candidate_is_command and objective.required_response_act != "perform":
         return TaskProgress(0.0, ("command_reverses_response_obligation",))
     if (candidate_is_question and task.goal == "satisfy_directive"

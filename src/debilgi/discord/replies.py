@@ -83,6 +83,7 @@ from debilgi.language.tokenizer import tokenize
 from debilgi.memory.short_term import ShortTermMemory
 from debilgi.personality.expression import PersonalityExpressionEngine
 from debilgi.personality.perspective import build_personality_perspective
+from debilgi.reckoning.written import WRITTEN
 from debilgi.social.models import RelationState, SocialReaction
 from debilgi.social.repository import SocialReactionRepository
 
@@ -1345,7 +1346,7 @@ class SafeMentionReplyService:
                 )
                 from debilgi.language.left_out import WHO_BEFORE
 
-                if thought_numbers_enabled() and "сколько" in context.written_prompt.casefold():
+                if thought_numbers_enabled() and "?" in context.written_prompt:
                     context = replace(
                         context, own_lines=await self._proposition_memory.own_lines(event))
                 if thought_parts_enabled() and WHO_BEFORE.search(context.written_prompt):
@@ -1385,7 +1386,9 @@ class SafeMentionReplyService:
                     event, context
                 )
             )
-            if context.focus_reason == "thinking_reconsider":
+            if any(_in_signs(p.plan) for p in planning.proposals):
+                pass  # («Какая сила?» asked again: it was worked out anew, with what is told since)
+            elif context.focus_reason == "thinking_reconsider":
                 # Thinking: the open question about its own view, read again with what the
                 # person has said of the thing. Only a view of its own is said here; with no
                 # ground the move finds nothing (the limit was already said).
@@ -2225,6 +2228,9 @@ class SafeMentionReplyService:
             active_task is not None
             and active_task.goal == "perform_utterance"
             and active_task.objective.required_content
+            # («назови самое маленькое: 9, 2, 5»: what is asked for was found, they are no words
+            # to say after)
+            and not any(_in_signs(p.plan) for p in proposals)
         ):
             requested = active_task.objective.required_content.strip()
             text = requested[:1].upper() + requested[1:]
@@ -2889,6 +2895,10 @@ def _fragments_enabled() -> bool:
     from debilgi.config import thought_fragments_enabled
 
     return thought_fragments_enabled()
+
+
+def _in_signs(plan) -> bool:
+    return any(e.startswith(WRITTEN) for e in plan.claim.evidence)
 
 
 def _reads_back(text: str, claim) -> bool:
