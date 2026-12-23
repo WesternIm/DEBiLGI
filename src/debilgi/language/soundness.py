@@ -1506,6 +1506,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             and "instrumental" not in _cases(thing.head)
             and _takes(acted.head if acted is not None else thought.predicate) is False
             and not _borne(acted.head if acted is not None else thought.predicate, thing)
+            # («едет 60 километров»: how much of the doing there was)
+            and not any(m.part_of_speech == "number" for m in thing.modifiers)
             # («стоит 5000 тенге»: its form tells no case, and it is so many of them)
             and not {"count", "indeclinable"} <= set(dict(thing.head.features))
             and any(thing.head.surface.casefold() in {t.surface.casefold() for t in piece} and (

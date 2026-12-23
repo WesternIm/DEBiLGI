@@ -787,18 +787,46 @@ def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
     asked = read_thoughts(f"Пять {rest[1]}", perspective=perspective)
     if not asked and (put := _done_first(rest[1])):
         asked = read_thoughts(put, perspective=perspective)  # («Сколько билетов купила Оля?»)
-    if len(asked) != 1 or asked[0].focus_role is not None or asked[0].clause_kind != "question":
+    whole = re.sub(r"(?i)\s*\b(вместе|всего)\b", "", rest[1])
+    if len(asked) != 1 and whole != rest[1]:
+        asked = read_thoughts(f"Пять {whole}", perspective=perspective)
+    if not asked:  # («у Алии и Дамира?»: what is said of two is asked of each)
+        told = read_thoughts(f"Пять {whole.rstrip(' ?')}.", perspective=perspective)
+        asked = tuple(replace(t, clause_kind="question") for t in told) if len(told) > 1 else ()
+    if not asked or any(t.focus_role is not None or t.clause_kind != "question" for t in asked):
         return ()
-    counted = next((d.role for d in asked[0].dependencies if d.role in {
-        "subject", "direct_object"} and any(
-            m.lemma == "пять" for m in d.argument.modifiers)), None)
-    if counted is None or asked[0].predicate.lemma == "быть":
+    if len(asked) == 1 and asked[0].predicate.lemma == "быть":
         return ()  # («сколько у Дани котов» is read as what is)
-    how_many = ConceptLexeme("сколько", "сколько", "number")
-    return (replace(asked[0], focus_role=counted, dependencies=tuple(
-        replace(d, argument=replace(d.argument, modifiers=tuple(
-            how_many if m.part_of_speech == "number" else m for m in d.argument.modifiers)))
-        if d.role == counted else d for d in asked[0].dependencies)),)
+    how_many, said = ConceptLexeme("сколько", "сколько", "number"), []
+    for one in map(_counted_not_doing, asked):
+        counted = next((d.role for d in one.dependencies if d.role in {
+            "subject", "direct_object"} and any(
+                m.lemma == "пять" for m in d.argument.modifiers)), None)
+        if counted is None:
+            return ()
+        said.append(replace(one, focus_role=counted, dependencies=tuple(
+            replace(d, argument=replace(d.argument, modifiers=tuple(
+                how_many if m.part_of_speech == "number" else m for m in d.argument.modifiers)))
+            if d.role == counted else d for d in one.dependencies)))
+    return tuple(said)
+
+
+def _counted_not_doing(thought: ClauseThought) -> ClauseThought:
+    """«Сколько километров проехал поезд?»: so many of a thing take a doing in the neuter or the
+    plural, so one who «проехал» is the other."""
+    places = {d.role: d.argument for d in thought.dependencies}
+    counted, other = places.get("subject"), places.get("direct_object")
+    if (counted is None or other is None or other.preposition or not any(
+            m.lemma == "пять" for m in counted.modifiers)
+            or dict(thought.predicate.features).get("gender") not in {"masculine", "feminine"}
+            or "nominative" not in _cases_of(other)):
+        return thought
+    turned = {"subject": replace(other, grammatical_case="nominative", head=replace(
+        other.head, features=tuple((k, "nominative" if k == "case" else v)
+                                   for k, v in other.head.features))),
+              "direct_object": replace(counted, grammatical_case="accusative")}
+    return replace(thought, dependencies=tuple(replace(
+        d, argument=turned[d.role]) if d.role in turned else d for d in thought.dependencies))
 
 
 def asked_price(turn) -> ClauseThought | None:
@@ -1268,6 +1296,25 @@ def _read_pieces(pieces, thoughts, perspective, heard, before, in_verb_line) -> 
         if found is not None and found not in thoughts:
             thoughts.append(found)
 
+    def counted_or_had(chunk: str) -> tuple:
+        from debilgi.config import thought_being_enabled, thought_parts_enabled
+
+        if not thought_parts_enabled() or not re.search(r"\d", chunk):
+            return ()
+        from debilgi.language.being import read_being
+        from debilgi.language.unread_parts import _read_sentence
+
+        said, found = chunk.strip(" ,"), ()
+        if thought_being_enabled() and re.match(r"(?i)у\s", said):
+            found = read_being(said, perspective)
+
+        def one(line: str) -> tuple:
+            return () if (t := read_thought(line, perspective=perspective)) is None else (t,)
+
+        found = found or _read_sentence(  # («он отдал Оле 2»: the number stays by its word)
+            said, one, analyze_structured_utterance, _said_to_speaker, perspective)
+        return found if len(found) == 1 else ()
+
     for piece in pieces:
         thought = read_thought(piece, perspective=perspective,
                                in_verb_line=in_verb_line) if len(pieces) > 1 else None
@@ -1282,6 +1329,10 @@ def _read_pieces(pieces, thoughts, perspective, heard, before, in_verb_line) -> 
         for chunk in chunks:
             part = read_thought(chunk, perspective=perspective,
                                 in_verb_line=in_verb_line) if len(chunks) > 1 else None
+            if part is None and len(chunks) + len(pieces) > 2 and counted_or_had(chunk):
+                # («У Пети было 5 яблок, он отдал 2»: it only says what is, beside a doing)
+                add(counted_or_had(chunk)[0])
+                continue
             add(part if part is not None else _elliptic(chunk, (*before, *thoughts), heard,
                                                        perspective))
 
