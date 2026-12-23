@@ -311,3 +311,13 @@ def test_a_line_not_understood_beside_the_heap_stops_the_reckoning():
 
 def test_a_range_is_not_its_first_number():
     assert not read("Комар делает 500 — 600 взмахов.")
+
+
+def test_a_lesson_heard_with_other_ears_is_learnt_anew(monkeypatch):
+    asked._learnt.cache_clear()
+    with monkeypatch.context() as deaf:
+        for flag in THOUGHT_FLAGS:
+            deaf.delenv(f"DEBILGI_THOUGHT_{flag}")
+        asked.lesson()
+    assert solve(asked.lesson().stories, "У Пети 3 яблока. У Оли 2 яблока.",
+                 "Сколько яблок у Пети и Оли вместе?") == "5"

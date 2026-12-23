@@ -51,13 +51,18 @@ def lesson_path() -> Path:
 def lesson() -> Lesson | None:
     path = lesson_path()
     try:
-        return _learnt(path, path.stat().st_mtime_ns)
+        return _learnt(path, path.stat().st_mtime_ns, _ears())
     except OSError:
         return None
 
 
+def _ears() -> tuple[tuple[str, str], ...]:
+    """What the lesson is heard with: heard by other ears, it is learnt anew."""
+    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("DEBILGI_THOUGHT")))
+
+
 @lru_cache(maxsize=2)
-def _learnt(path: Path, _changed: int) -> Lesson:
+def _learnt(path: Path, _changed: int, _heard_with) -> Lesson:
     numbers: dict[str, int] = {}
     stories, cases = Stories(), []
     for line in path.read_text(encoding="utf-8").splitlines():
