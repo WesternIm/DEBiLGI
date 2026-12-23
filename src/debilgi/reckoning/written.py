@@ -12,8 +12,8 @@ import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
-from debilgi.reckoning.asked import lesson_path
 from debilgi.language.same_marks import same_marks
+from debilgi.reckoning.asked import lesson_path
 from debilgi.reckoning.heaps import Tree
 from debilgi.reckoning.signs import NotKnown, Signs
 
@@ -125,12 +125,13 @@ def lines_of_signs(text: str, known: Signs) -> list[tuple[str, tuple[int, int]]]
             if touch or word.isdecimal() and run[-1][0].isdecimal():
                 raise PastIt(word)  # («2x», «1 000»)
             formula = any(not p.isalnum() for p, *_ in run)  # (a letter by itself is none)
-            if formula and word.isalpha() and not _small_word(word) and not text[stop:].lstrip().startswith(
-                    known.same):
+            told = text[stop:].lstrip().startswith(known.same)
+            if formula and word.isalpha() and not told and not _small_word(word):
                 raise PastIt(word)  # («t = 2 ч»)
             close()  # («m = 5 и a = 10»)
         if ours:
-            if touch and not before[3] and before[0] not in _OPENS and not _ends(text, before[1]):
+            if touch and not before[3] and before[0] not in _OPENS and not _ends(
+                    text, before[1]):
                 raise PastIt(before[0])
             run.append((word, start, stop))
         elif unicodedata.category(word[0]) == "Sm":

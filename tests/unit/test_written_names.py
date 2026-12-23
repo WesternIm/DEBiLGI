@@ -33,7 +33,8 @@ def test_a_formula_is_read_by_its_own_names(asked, said) -> None:
 
 @pytest.mark.parametrize("asked", [
     # here «=» would be a step and not a sameness, and that is not learnt yet
-    "x = 5. x = x + 1. Чему равно x?", "x = 5. x = 6. Чему равно x?", "x = 5. x += 3. Чему равно x?",
+    "x = 5. x = x + 1. Чему равно x?", "x = 5. x = 6. Чему равно x?",
+    "x = 5. x += 3. Чему равно x?",
     # a sign that was not taught, a name nothing was told of, words that are no names
     "2 ** 3 = ?", "Сколько будет 10 // 3?", "a > 5. a = 3. Чему равно a?",
     "a = 2. b = a + 1. c = 7. Чему равно d?", "a = 2. b = a + 1. Чему равно a?",
