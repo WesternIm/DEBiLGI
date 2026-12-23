@@ -369,6 +369,13 @@ def thought_whole_line_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_scales_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
+    order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
+    Кати»); numbers of one unit are compared («Кто весит больше?»). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_SCALES", "").strip().lower() in _ON
+
+
 def thought_wonder_enabled() -> bool:
     """``DEBILGI_THOUGHT_WONDER``: a question about what was just told comes from the thought it
     was understood as: the agent asks for a place people ask about with that doing and the
@@ -543,7 +550,7 @@ THOUGHT_FLAGS = (
     "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
-    "SATIATION", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
+    "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
     "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
@@ -563,6 +570,7 @@ THOUGHT_NEEDS = {
     "ORDER": ("LANGUAGE",),
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
+    "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),
     "WONDER": ("LANGUAGE",),

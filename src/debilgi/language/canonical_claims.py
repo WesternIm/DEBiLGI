@@ -401,12 +401,13 @@ def query_from_event(
     )
 
 
-def _said_to_asker(thought: ClauseThought, asker: str) -> ClauseThought:
-    """What the asker called their own («мой дядя») is theirs when it is said back to them."""
+def _said_to_asker(thought: ClauseThought, asker: str | None) -> ClauseThought:
+    """What the asker called their own («мой дядя») is theirs when it is said back to them.
+    ``asker`` None: every word of the thought is the asker's own."""
     from debilgi.language.morphology import deictic_counterpart
 
     def theirs(word):
-        if word.participant_ref != asker or word.lemma not in {"мой", "наш"}:
+        if asker is not None and word.participant_ref != asker or word.lemma not in {"мой", "наш"}:
             return word
         other = deictic_counterpart(word.lemma, possessives=True, inclusive_possessives=False)
         return replace(word, lemma=other, surface=other) if other else word
@@ -447,10 +448,12 @@ def answer_thought(claim: CanonicalClaim, query: ClaimQuery) -> ClauseThought:
                 for d in thought.dependencies
             ),
         )
-    from debilgi.config import thought_parts_enabled
+    from debilgi.config import thought_parts_enabled, thought_scales_enabled
 
     if thought_parts_enabled():
-        thought = _said_to_asker(thought, f"discord:user:{query.speaker_id}")
+        # (scales) a claim the asker made is all in their words, marked or not
+        own = thought_scales_enabled() and claim.speaker_id == query.speaker_id
+        thought = _said_to_asker(thought, None if own else f"discord:user:{query.speaker_id}")
     from debilgi.language.joined import TOLD_AS, TOLD_TOGETHER
 
     together = tuple(e for e in thought.evidence
