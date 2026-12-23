@@ -99,6 +99,9 @@ def test_a_mate_is_found_and_a_queen_is_not_left_hanging(mind, tmp_path) -> None
     assert kept.standings[named(game)].adds == mind.standings[named(game)].adds
     thought = kept.think(game, position("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"))
     assert square(thought.move[1]) == "a8" and thought.certain
+    # what it learned holds wherever the game began
+    other = Chess("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1")
+    assert square(kept.think(other, other.start()).move[1]) == "d5"
     # the queen is attacked by a pawn
     thought = kept.think(game, position(
         "rnbqkb1r/ppp1pppp/5n2/3p4/4Q3/8/PPPP1PPP/RNB1KBNR w KQkq -"), 1000)

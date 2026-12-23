@@ -1,7 +1,8 @@
 """What a game is to the mind: rules it can ask, and nothing told about how to win.
 
 Whose turn it is, what may be done, what comes of it and how it ended. A state and a move are only
-things that can be told from others (hashable), so no name in them means anything to the mind.
+things that can be told from others (hashable), so no name in them means anything to the mind. A
+game that may begin in more ways than one keeps that in ``opens``: it is no part of its rules.
 """
 
 from __future__ import annotations

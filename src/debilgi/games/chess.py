@@ -52,10 +52,10 @@ class Chess:
 
     def __init__(self, fen: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
                  ) -> None:
-        self.fen = fen
+        self.opens = fen
 
     def start(self) -> Position:
-        return position(self.fen)
+        return position(self.opens)
 
     def turn(self, state: Position) -> int:
         return state.turn

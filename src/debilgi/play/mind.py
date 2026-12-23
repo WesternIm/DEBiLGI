@@ -52,12 +52,14 @@ _KEPT = 3           # how what is kept is written down
 
 
 def named(game: Rules) -> str:
-    """The rules a game is played by, told from others: what it is and all that it is set to."""
+    """The rules a game is played by, told from others: what it is and all that it is set to.
+    Where it begins (``opens``) is no rule: what was learned holds wherever it began."""
     kind = type(game)
     told = {name: value for one in reversed(kind.__mro__) for name, value in vars(one).items()
             if not name.startswith("__") and not callable(value)
             and not isinstance(value, (property, classmethod, staticmethod))}
     told.update(getattr(game, "__dict__", {}))
+    told.pop("opens", None)
     return f"{kind.__module__}.{kind.__qualname__} {sorted(told.items(), key=itemgetter(0))!r}"
 
 
