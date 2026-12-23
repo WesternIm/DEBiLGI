@@ -132,6 +132,17 @@ def _numbers_apart(book: HeardForms, line: str) -> str:
     return "".join(parts)
 
 
+def _two_or_one(book: HeardForms, said: tuple[str, ...], word: str) -> float:
+    """«вместе» and «в месте» are both good: which of them people say, and how much more."""
+    out = 0.0
+    if (two := book.said_as_two.get(word)) and (one := book.said.get(word, 0)) < two:
+        out += math.log((one + 0.5) / (two + 0.5))
+    both = form_key(said[-1]) + word if said else ""
+    if both in book.said and (two := book.said_as_two.get(both, 0)) < book.said[both]:
+        out += math.log((two + 0.5) / (book.said[both] + 0.5))
+    return out
+
+
 def _slip(book: HeardForms, word: str, brings: dict[str, float]) -> dict[str, float]:
     """A word nobody knows may be a known one with a slip in it («политизированая»), or made on
     one («техпаспорт»)."""
@@ -300,6 +311,7 @@ def _through(book, follows, ways, written: str, several: bool):
                 brings = {k: v if k[0] == "H" else v - _NO_NAME for k, v in brings.items()}
             come = scores[:, None] + follows[np.ix_(kinds, to)] + np.array(
                 list(brings.values())) - inside * _CAPITAL
+            come = come + np.array([[_two_or_one(book, said, word)] for _, _, said in here])
             order = np.argsort(-come, axis=0)[:SAME]
             for column, kind in enumerate(to):
                 at[end] += [(float(come[row, column]), kind,

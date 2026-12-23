@@ -1333,8 +1333,8 @@ class SafeMentionReplyService:
                     context,
                     learned_rules=await self._proposition_memory.server_rules(event),
                     hedges=await self._proposition_memory.server_hedges(event),
-                    written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
-                        str(event.payload.get("content") or ""), event.payload)).strip(),
+                    written_prompt=apart(_WHITESPACE_RE.sub(" ", render_message_content(
+                        str(event.payload.get("content") or ""), event.payload)).strip()),
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
