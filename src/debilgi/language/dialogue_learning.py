@@ -4654,7 +4654,7 @@ class DialogueStructureLearning:
             if (shown := why(prior["response_text"])) is not None:
                 claim = as_answer(shown)
                 return DerivedPlan(
-                    MessagePlan(reader_goal(context.structure), claim), "infer_on_records",
+                    MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
                     (SemanticEvidence(prior["receipt_id"], "sent_turn", prior["response_text"],
                                       claim),), asked_word)
         if variable["role"] == "cause" and prior and not limited and prior.get("basis"):
