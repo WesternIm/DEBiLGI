@@ -8,6 +8,7 @@ and assembles a sentence.  No complete response wording is stored here.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import asdict, dataclass, replace
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
@@ -474,6 +475,48 @@ def realize_argument(
     return _render_argument(argument, case=case)
 
 
+def _called(thought: ClauseThought) -> tuple[ProductiveSurface, ...] | None:
+    """(``DEBILGI_THOUGHT_PARTS``) «Тебя зовут Коля», not «ты называешься Коля»: someone who has
+    a name is called by it."""
+    from debilgi.config import thought_parts_enabled
+
+    roles = {d.role: d.argument for d in thought.dependencies}
+    who, name = roles.get("subject"), roles.get("predicate_complement")
+    if thought.predicate.lemma != "называться" or len(thought.dependencies) != 2 or (
+            who is None or name is None or not thought_parts_enabled()
+            or thought.semantic_time is not None and thought.semantic_time.tense not in {
+                None, "present"}):
+        return None
+    someone = who.head.part_of_speech == "pronoun" or dict(who.head.features).get(
+        "animacy") == "animate" or bool(who.head.entity_kind)
+    whom = someone and realize_argument(
+        replace(who, grammatical_case="accusative"), predicate_lemma="звать", role="direct_object")
+    if not whom:
+        return None
+    if thought.clause_kind == "question":
+        return (ProductiveSurface(text=f"Как {whom} зовут?", role_order=(
+            "predicate_complement", "subject", "predicate"), confidence=0.9,
+            source="productive_grammar"),)
+    if thought.negated:
+        return None
+    said = f"{whom} зовут {name.head.surface[:1].upper()}{name.head.surface[1:]}."
+    return (ProductiveSurface(
+        text=said[:1].upper() + said[1:], confidence=0.9, source="productive_grammar",
+        role_order=("subject", "predicate", "predicate_complement")),)
+
+
+def _limited(said: ProductiveSurface, doing: str) -> ProductiveSurface | None:
+    """The line with «только» right before the doing."""
+    for word in re.finditer(r"[^\W_]+", said.text):
+        if any(r.lemma == doing and r.part_of_speech == "verb"
+               for r in DEFAULT_MORPHOLOGY.parse_word(word.group().casefold())):
+            before, after = said.text[:word.start()], said.text[word.start():]
+            text = f"{before}только {after}" if before else (
+                f"Только {after[:1].lower()}{after[1:]}")
+            return replace(said, text=text)
+    return None
+
+
 def realize_thought(
     thought: ClauseThought,
     patterns: tuple[DependencyPattern, ...] = (),
@@ -488,7 +531,64 @@ def realize_thought(
     before. The network's surface, when accepted, stands first and the deterministic ones
     follow as alternatives for the reader check of the composer.
     """
-    surfaces = _realize_thought_deterministic(thought, patterns, limit=limit)
+    condition = next((d for d in thought.dependencies if d.role == "condition"), None)
+    if condition is not None:
+        # what holds only under a condition is never said without it
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not condition))
+        under = condition.argument.head.surface
+        return tuple(replace(s, text=f"{s.text.rstrip(' .!?…')}, {under}.")
+                     for s in realize_thought(bare, patterns, limit=limit))
+    unread = next((d for d in thought.dependencies if d.role in {"unread", "time"} and (
+        d.argument.head.part_of_speech == "clause")), None)
+    if unread is not None:
+        # when it was, and the piece no one understood, are said as they were heard
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not unread))
+        rest = f" {unread.argument.head.surface}".replace(" ,", ",", 1)
+        return tuple(
+            replace(s, text=re.sub(
+                r"\s*([.!?…]*)\s*$", lambda end: rest + end[1], s.text, count=1))
+            for s in realize_thought(bare, patterns, limit=limit))
+    called = _called(thought)
+    if called is not None:
+        return called
+    limits = next((d for d in thought.dependencies if d.role == "manner"
+                   and d.argument.head.lemma == "только"), None)
+    if limits is not None:
+        # «Вася только начал курить»: it stands right before the doing it limits
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not limits))
+        return tuple(said for s in realize_thought(bare, patterns, limit=limit)
+                     if (said := _limited(s, thought.predicate.lemma)) is not None)
+    if any(d.role.startswith("beside:") for d in thought.dependencies):
+        from debilgi.language.joined import said_together
+
+        return said_together(
+            thought, lambda bare: realize_thought(bare, patterns, limit=limit), realize_argument)
+    toward = _toward(thought)
+    if toward:
+        # «Артём должен Кире 700 рублей»: to whom and what come after the quality
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d not in toward))
+        more = " ".join(realize_argument(
+            d.argument, predicate_lemma=thought.predicate.lemma, role=d.role) or "" for d in toward)
+        return tuple(replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
+            f" {more}{end[1]}"), s.text, count=1))
+            for s in realize_thought(bare, patterns, limit=limit))
+    again = _said_again(thought)
+    if again is not None:
+        # «с компанией … по договору …»: two things of one kind are both said, in their order
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not again))
+        more = realize_argument(
+            again.argument, predicate_lemma=thought.predicate.lemma, role=again.role)
+        return tuple(replace(s, text=re.sub(r"\s*([.!?…]*)\s*$", lambda end: (
+            f" {more}{end[1]}"), s.text, count=1))
+            for s in realize_thought(bare, patterns, limit=limit)) if more else ()
+    surfaces = tuple(
+        replace(s, text=re.sub(r",+(\s*[.!?…]*)\s*$", r"\1", s.text)) if "," in s.text[-4:] else s
+        for s in _realize_thought_deterministic(thought, patterns, limit=limit))
     from debilgi.language import grammarian
 
     if not grammarian.enabled() or not surfaces or thought.predicate_class == "dialogue_act":
@@ -514,6 +614,33 @@ def realize_thought(
     )
     rest = tuple(s for s in surfaces if " ".join(s.text.casefold().split()) != seen)
     return (network, *rest)[: max(1, min(limit, 12))]
+
+
+def _toward(thought: ClauseThought) -> tuple:
+    """(``DEBILGI_THOUGHT_PARTS``) To whom and what, of a quality that is had toward someone."""
+    from debilgi.config import thought_parts_enabled
+
+    if not thought_parts_enabled() or thought.predicate.lemma != "быть" or not any(
+            d.role == "predicate_complement" and d.argument.head.part_of_speech in {
+                "adjective", "participle"} for d in thought.dependencies) or (
+            thought.focus_role in {"indirect_object", "direct_object"}
+            and thought.clause_kind == "question"):
+        return ()
+    return tuple(sorted((d for d in thought.dependencies if not d.argument.preposition
+                         and d.role in {"indirect_object", "direct_object"}),
+                        key=lambda d: d.role == "direct_object"))
+
+
+def _said_again(thought: ClauseThought):
+    """(``DEBILGI_THOUGHT_PARTS``) The last part of a thought whose place another one before it
+    already holds: a wording by places would say only one of them."""
+    from debilgi.config import thought_parts_enabled
+
+    if not thought_parts_enabled():
+        return None
+    held = [d.role for d in thought.dependencies]
+    return next((d for i, d in reversed(list(enumerate(thought.dependencies)))
+                 if d.argument.preposition and d.role in held[:i]), None)
 
 
 def _close_sentence(thought: ClauseThought, body: str) -> str:
@@ -623,7 +750,10 @@ def _realize_thought_deterministic(
         *(("negation",) if thought.negated else ()),
     }
     orders: list[tuple[tuple[str, ...], float, str, str | None]] = []
-    for pattern in patterns:
+    # «Матч отменили», «Пете подарили часы»: with no one named, what it is done to comes first
+    first = next((role for role in ("indirect_object", "direct_object") if role in role_values),
+                 None) if ("unnamed", "true") in role_values["subject"].head.features else None
+    for pattern in () if first else patterns:
         if (
             not pattern.valid
             or pattern.clause_kind not in {"any", thought.clause_kind}
@@ -681,6 +811,8 @@ def _realize_thought_deterministic(
         if thought.predicate_class == "modal"
         else _CORE_ROLE_ORDER
     )
+    if first:
+        base_order = (first, *(role for role in base_order if role != first))
     default = tuple(role for role in base_order if role in present_roles)
     if timed:
         default = (*opened, *default)
@@ -844,7 +976,12 @@ def _realize_order(
                 if governor is not None
                 else _case_for_role(thought.predicate.lemma, role, argument)
             )
-            if role == "comparison" and not argument.preposition:
+            standard = role_values.get("predicate_complement")
+            if role == "comparison" and standard is not None and (
+                    ("degree", "comparative") in standard.head.features):
+                # «старше Пети», «старше, чем Петя»: beside «more» it is no likeness
+                case = "genitive" if not argument.preposition else "nominative"
+            elif role == "comparison" and not argument.preposition:
                 # The relation of likeness is a meaning of the plan; its closed-class word
                 # is the one the plan names, «как» when it names none.
                 argument = replace(argument, preposition="как")
@@ -1007,6 +1144,9 @@ def _render_argument(
             and dict(argument.head.features).get("mood") == "infinitive" and _roles()):
         # (roles) an action inside another («бросить курить»): said as it is, unchanged
         return " ".join((argument.preposition or "", argument.head.lemma)).strip()
+    if ("degree", "comparative") in argument.head.features:
+        # «старше», «значительно больше»: one form, never «большой»
+        return " ".join(m.surface for m in (*argument.modifiers, argument.head)).casefold()
     head_features = _inferred_head_features(argument.head)
     requested: dict[str, str] = {}
     if case:
@@ -1015,7 +1155,7 @@ def _render_argument(
         requested["number"] = head_features["number"]
     if argument.head.part_of_speech in {"adjective", "participle"} and head_features.get("gender"):
         requested["gender"] = head_features["gender"]
-    inflection_base = argument.head.lemma
+    inflection_base = _degree_kept(argument.head)
     name_reading = DEFAULT_MORPHOLOGY.best(inflection_base)
     from debilgi.config import thought_inference_enabled
 
@@ -1026,7 +1166,13 @@ def _render_argument(
         # (inference) a name as its own lemma («Света», not «свет»), a place's name too
         from debilgi.language.semantic_graph import named
 
-        proper_name = proper_name or named(inflection_base)
+        proper_name = proper_name or named(inflection_base) or any(
+            m.part_of_speech == "as_said" and m.surface[:1].isupper()
+            for m in argument.modifiers)  # «Генри Кавендиш»
+    if ("written", "small") in argument.head.features:  # «открыла радий»: a thing, no Радий
+        proper_name = False
+        if case == "accusative" and head_features.get("animacy"):
+            requested["animacy"] = head_features["animacy"]
     if proper_name:
         inflection_base = inflection_base[:1].upper() + inflection_base[1:]
     if argument.head.part_of_speech == "participle":
@@ -1043,6 +1189,13 @@ def _render_argument(
             else "short_adjective"
         )
         short_surface = DEFAULT_MORPHOLOGY.inflect(argument.head.surface, **short)
+        if argument.head.part_of_speech == "adjective" and "case" not in dict(
+                argument.head.features) and any(
+                r.lemma == argument.head.lemma and "ADJS" in r.grammemes
+                for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)):
+            # heard short, said short, though its letters are a noun's too («ты прав»)
+            return DEFAULT_MORPHOLOGY.inflect(argument.head.lemma, **short) or (
+                argument.head.surface)
         original = DEFAULT_MORPHOLOGY.best(argument.head.surface)
         short_reading = DEFAULT_MORPHOLOGY.best(short_surface) if short_surface else None
         if short_surface and (
@@ -1060,6 +1213,12 @@ def _render_argument(
             or head_features.get("indeclinable") == "true")
         else DEFAULT_MORPHOLOGY.inflect(inflection_base, **requested) or argument.head.surface
     )
+    if case == "prepositional" and head_features.get("case") == case and (
+            argument.preposition in {"в", "на"}) and any(
+            r.case == case and r.lemma == argument.head.lemma and r.number == head_features.get(
+                "number") for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)) and not (
+                    proper_name):
+        head = argument.head.surface  # «в лесу» beside «о лесе»: the form it was heard in
     modifier_features = dict(requested)
     for name in ("number", "gender"):
         if head_features.get(name):
@@ -1075,19 +1234,39 @@ def _render_argument(
     ):
         modifier_features["animacy"] = head_features["animacy"]
     modifiers = tuple(
-        DEFAULT_MORPHOLOGY.inflect(item.lemma, **modifier_features) or item.surface
+        item.surface if item.part_of_speech == "as_said" else
+        DEFAULT_MORPHOLOGY.inflect(_degree_kept(item), **modifier_features) or item.surface
         for item in argument.modifiers
     )
     postmodifiers = tuple(item.surface for item in argument.postmodifiers)
     if thought_inference_enabled():  # «брат Оли»: a possessor's name keeps its capital
-        from debilgi.language.semantic_graph import named
+        from debilgi.language.semantic_graph import called
 
         postmodifiers = tuple(
-            surface[:1].upper() + surface[1:] if named(item.lemma) else surface
+            surface[:1].upper() + surface[1:] if called(item) else surface
             for item, surface in zip(argument.postmodifiers, postmodifiers, strict=True))
-    phrase = " ".join((*modifiers, head, *postmodifiers)).strip()
+    phrase = " ".join((*modifiers, head, *postmodifiers)).strip().replace(" ,", ",")
+    if postmodifiers and postmodifiers[-1].startswith(",") or any(
+            ", " in p and m.features for p, m in zip(
+                postmodifiers, argument.postmodifiers, strict=True) if m.part_of_speech == "mark"):
+        phrase += ","  # what a comma opened, a comma closes, unless the line ends there
     preposition = preposition_allomorph(argument.preposition, phrase)
+    from debilgi.config import thought_parts_enabled
+
+    if preposition and argument.head.part_of_speech == "pronoun" and phrase == head and (
+            thought_parts_enabled()) and preposition not in _DATIVE_BY_ORIGIN and any(
+            "Af-p" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word("н" + head)):
+        phrase = "н" + head  # «с ним», «у неё»
     return f"{preposition} {phrase}" if preposition else phrase
+
+
+# These take the plain form: «благодаря ему», «вопреки ей».
+_DATIVE_BY_ORIGIN = frozenset({"благодаря", "вопреки", "согласно", "навстречу", "подобно"})
+
+
+def _degree_kept(word: ConceptLexeme) -> str:
+    """What a word is inflected from: «простейший» stays so, its lemma is only «простой»."""
+    return word.surface.casefold() if ("degree", "superlative") in word.features else word.lemma
 
 
 def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:

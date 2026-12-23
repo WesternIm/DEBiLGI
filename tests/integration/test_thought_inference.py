@@ -253,6 +253,7 @@ def test_the_object_left_without_a_place(inference):
 def test_flag_off_keeps_the_old_reading(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_LANGUAGE", "1")
     monkeypatch.delenv("DEBILGI_THOUGHT_INFERENCE", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_PARTS", raising=False)  # keeps whose they are by itself
     question = read_thoughts("Где живёт брат Оли?", perspective="other")
     assert all(not d.argument.postmodifiers for t in question for d in t.dependencies)
     assert respond_on_records(question, facts_off("Петя живёт в Алматы.")) == ()

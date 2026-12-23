@@ -64,6 +64,13 @@ def nest(structure, by_clause: dict[int, ClauseThought]) -> tuple[ClauseThought,
             break
         held_by_unread |= more
     by_clause = {i: t for i, t in by_clause.items() if i not in held_by_unread}
+    from debilgi.config import thought_conditions_enabled
+
+    if thought_conditions_enabled():
+        # «довожу до сведения, что …» with the rest not understood says nothing worth keeping
+        for link in all_links:
+            if link.child_clause_index not in by_clause:
+                by_clause.pop(link.parent_clause_index, None)
     links = [k for k in all_links if k.parent_clause_index in by_clause
              and k.child_clause_index in by_clause]
     done: dict[int, ClauseThought] = {}
@@ -201,6 +208,16 @@ def what_holds(question: ClauseThought, thoughts) -> tuple[Held, ...]:
                  and (subject is None or h.holder == subject))
 
 
+def _stands(attitude: str) -> bool:
+    """(``DEBILGI_THOUGHT_PARTS``) «сказала», «узнал»: a doing done once and for all leaves what is
+    held standing, unlike «думал», «говорила»."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    first = next(iter(DEFAULT_MORPHOLOGY.parse_word(attitude)), None)
+    return thought_parts_enabled() and first is not None and "perf" in first.grammemes
+
+
 def current(held) -> tuple[list, list]:
     """Holdings in told order split into what stands now and what is history: for each one who
     holds and each thought held, the latest word stands («больше не думает» ends «думает»); a
@@ -211,5 +228,5 @@ def current(held) -> tuple[list, list]:
     for h in held:
         latest[(h.holder, proposition_key(h.content, signed=False))] = h
     now = [h for h in held if latest[(h.holder, proposition_key(h.content, signed=False))]
-           is h and h.tense != "past"]
+           is h and (h.tense != "past" or _stands(h.attitude))]
     return now, [h for h in held if h not in now]

@@ -28,6 +28,7 @@ def language(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_INFERENCE", "1")
     monkeypatch.setenv("DEBILGI_THOUGHT_WIDE", "1")
     monkeypatch.delenv("DEBILGI_THOUGHT_FRAGMENTS", raising=False)
+    monkeypatch.delenv("DEBILGI_THOUGHT_PARTS", raising=False)
 
 
 @pytest.fixture

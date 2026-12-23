@@ -70,6 +70,18 @@ def lexical_valence(text: str) -> float | None:
     Reuse existing social evidence and emotion coordinates. Unknown vocabulary
     stays unknown; no event names or response phrases are bootstrapped here.
     """
+    return _valence(text)
+
+
+def felt_valence(text: str, weights=None) -> float | None:
+    """``lexical_valence`` with what this server showed of its words (``cognition.word_weight``,
+    ``DEBILGI_THOUGHT_WEIGHT``): a learned sign speaks for a word that had none, and a word that
+    only looks like a known one («молоко» — «молодец») has no sign unless people judge by it.
+    Kept apart from ``lexical_valence``, whose answers are cached across servers."""
+    return lexical_valence(text) if weights is None else _valence(text, weights)
+
+
+def _valence(text: str, weights=None) -> float | None:
     from debilgi.language.lexical_matching import expressive_family, same_lexical_family
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.structured_utterance import analyze_structured_utterance
@@ -90,7 +102,8 @@ def lexical_valence(text: str) -> float | None:
                 # by kin to one («рабочий»); only its own word counts, read above)
                 continue
             for words, direction in ((APPROVAL, 1), (DISAPPROVAL | AVERSION, -1)):
-                if token.surface not in words and any(
+                if token.surface not in words and (
+                        weights is None or weights.judged.get(token.lemma, True)) and any(
                     same_lexical_family(token.lemma, word) for word in words
                 ):
                     score += direction
@@ -101,8 +114,12 @@ def lexical_valence(text: str) -> float | None:
                 evidence = evidence_counts((short,))
                 score += evidence["approval"] - evidence["disapproval"] - evidence["aversion"]
             for label, (valence, _) in _POINTS.items():
-                if abs(valence) >= 0.3 and expressive_family(token.lemma, label):
+                if abs(valence) >= 0.3 and expressive_family(token.lemma, label) and (
+                        weights is None or token.lemma == label
+                        or weights.judged.get(token.lemma, True)):
                     score += valence
+            if weights is not None and lexical_valence(token.lemma) is None:
+                score += weights.signs.get(token.lemma, 0.0)
         if score:
             values.append(max(-1.0, min(1.0, -score if clause.negated else score)))
     return sum(values) / len(values) if values else None
@@ -242,10 +259,16 @@ class AffectEngine:
     async def observe(self, event: Event) -> None:
         reaction = await self._reactions.reaction_for_event(event.event_id)
         if reaction is not None:
+            from debilgi.cognition import banter, word_weight
             from debilgi.config import thought_content_enabled
 
+            text = str(event.payload.get("content", ""))
+            weights = word_weight.for_guild(event.guild_id)
             hostile = thought_content_enabled() and bool(hostility_cues(
-                str(event.payload.get("content", ""))))
+                text, False, None, weights)) and (
+                # (``DEBILGI_THOUGHT_WEIGHT``) what is said to someone else, or said laughing, is
+                # no blow to the agent
+                weights is None or event.turn_form.addressed and not banter.laughs(text))
             await self.repository.observe(event, reaction.vector, hostile)
 
 
@@ -317,7 +340,8 @@ _NAMELIKE = frozenset({"Name", "Surn", "Patr", "Geox", "Orgn", "Abbr"})
 
 @lru_cache(maxsize=16384)
 def hostility_cues(text: str, aggravated: bool = False,
-                   signs: tuple[tuple[str, int], ...] | None = None) -> tuple[str, ...]:
+                   signs: tuple[tuple[str, int], ...] | None = None,
+                   weights=None) -> tuple[str, ...]:
     """Evidence that an utterance addressed to the agent is an attack on it.
 
     No word list. Evidence kinds (the prefix is the kind, the rest the lemma):
@@ -343,6 +367,11 @@ def hostility_cues(text: str, aggravated: bool = False,
     answer with hostility. A friendly word addressed to someone is no attack; a hostile one is an
     attack on its own (``chat:``); a word of unknown sign is not an attack by itself — after a
     complaint it counts only as a statement, a question about the addressee is only a question.
+
+    ``weights`` (``DEBILGI_THOUGHT_WEIGHT``; ``None`` = the earlier reading): the signs people's
+    use taught (``word_weight.WordWeights``). A word learned to be bad is an attack
+    (``weight:``) when it lands on the addressee («ты тупой»), never when it lands on anything
+    else («тупой нож»), and one learned to be good is none however heated the talk.
     """
     from debilgi.language.dialogue_learning import exchange_analysis
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
@@ -374,7 +403,7 @@ def hostility_cues(text: str, aggravated: bool = False,
                 (aggravated or chat_sign.get(token.lemma, 0) < 0)
                 and token.part_of_speech == "adjective"):
             continue
-        if (lexical_valence(token.surface) or 0.0) > 0:
+        if (felt_valence(token.surface, weights) or 0.0) > 0:
             continue
         bare_predicate = token.clause_index in bare_clauses
         if register and token.part_of_speech in _ABUSE_PARTS:
@@ -398,8 +427,9 @@ def hostility_cues(text: str, aggravated: bool = False,
         if token.part_of_speech not in {"noun", "adjective"} or not second or negated:
             continue
         # «ты + noun»: the noun is a predicate complement of ты (or of an implicit addressee)
-        clause = structure.clauses[token.clause_index] if token.clause_index < len(
-            structure.clauses) else None
+        clause = structure.clauses[token.clause_index] if (
+            token.clause_index is not None and token.clause_index < len(structure.clauses)
+        ) else None
         if clause is None or token.index not in clause.predicate_complement_indices or not any(
                 structure.tokens[i].lemma in _SECOND_PERSON for i in clause.subject_indices):
             continue
@@ -408,6 +438,9 @@ def hostility_cues(text: str, aggravated: bool = False,
             continue
         if learned < 0:
             cues.append("chat:" + token.lemma)
+        elif weights is not None and (not questioned or rhetorical) and (
+                felt_valence(token.surface, weights) or 0.0) < 0:
+            cues.append("weight:" + token.lemma)
         elif (not token.morphology_known and token.surface.casefold() not in capitalised
                 and not DEFAULT_MORPHOLOGY.has_known_neighbour(token.surface)):
             cues.append("unplaced:" + token.lemma)
@@ -435,6 +468,12 @@ def hostility_cues(text: str, aggravated: bool = False,
                 structure.tokens[i].lemma in _SECOND_PERSON for i in c.subject_indices)
             for c in structure.clauses) and not questioned and not negated):
         cues.append("negative_valence_at_addressee")
+    if not cues and weights is not None and (not questioned or rhetorical):
+        from debilgi.cognition.word_weight import landings
+
+        cues.extend("weight:" + landing.lemma for landing in landings(text, weights)
+                    if landing.on == "addressee" and landing.sign < 0
+                    and chat_sign.get(landing.lemma, 0) <= 0)
     return tuple(cues)
 
 
@@ -491,10 +530,14 @@ async def irritation_reading(
     if thought_content_enabled():
         from debilgi.cognition.chat_norms import load as load_norms
         chat_signs = (await load_norms(database, event.guild_id)).signs()
+    from debilgi.cognition import banter, word_weight
+
+    weights = word_weight.for_guild(event.guild_id)
+    pair = None  # what has passed between this person and the agent, read once it is needed
     seen: dict[str, tuple[str | None, str | None]] = {}
     impulses, total, past, current = [], 0.0, [], ()
     dissatisfied = False
-    for event_id, prompt, status, operation, age, outcome in turns:
+    for place, (event_id, prompt, status, operation, age, outcome) in enumerate(turns):
         if not prompt:
             continue
         # (4.42) the person rejected, or pressed again, what the agent had said (within the
@@ -511,12 +554,27 @@ async def irritation_reading(
                        for earlier_age, value in past)
         carried = 1.0 - math.exp(-gain * in_force)
         # "still in force": earlier attacks weigh at least as much as one attack a half-life ago
-        cues = hostility_cues(prompt, in_force >= 0.5 or was_dissatisfied, chat_signs)
+        cues = hostility_cues(prompt, in_force >= 0.5 or was_dissatisfied, chat_signs, weights)
+        direct = [c for c in cues if not c.startswith("escalation:")]
+        blow = 1.0
+        if direct and weights is not None:
+            if pair is None:
+                pair = await banter.with_agent(
+                    database, event, weights, now - timedelta(seconds=6 * half_life))
+            # the same person's next line, if it came while the jab was still in the air
+            later = next(((text_, age - age_) for _, text_, _, _, age_, _ in turns[place + 1:]
+                          if text_), None)
+            reading = pair.read(
+                prompt, later[0] if later and later[1] <= banter.IN_THE_AIR else None,
+                weights, pending=later is None, one_voice=True)
+            if reading == banter.PLAY:
+                cues, direct = (), []
+            elif reading is None:
+                blow = 0.5  # it may have been either: half the blow until something shows it
         if event_id == event.event_id:
             current = cues
-        direct = [c for c in cues if not c.startswith("escalation:")]
         if direct:
-            kinds["hostile_address"] = 1.0
+            kinds["hostile_address"] = blow
         elif cues:
             kinds["hostile_escalation"] = carried  # the irritation already in force
         if key in seen:

@@ -824,7 +824,13 @@ def _proposition_from_text(text: str) -> CausalProposition | None:
     surface = text.strip(_TRIM)
     if not surface or len(surface) > 240:
         return None
-    structure = analyze_structured_utterance(surface)
+    # «прошёл дождь» by its forms alone may say what was passed as well as what passed: where the
+    # weighed reading leaves no one doing anything, the word's own likelier form is taken
+    return _proposition_of(surface, analyze_structured_utterance(surface)) or _proposition_of(
+        surface, analyze_structured_utterance(surface, whole=False))
+
+
+def _proposition_of(surface: str, structure) -> CausalProposition | None:
     frame = next((item for item in structure.clauses if item.predicate_index is not None), None)
     if frame is None or frame.predicate_index is None:
         return None

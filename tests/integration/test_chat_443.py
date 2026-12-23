@@ -33,6 +33,8 @@ async def db(tmp_path):
 @pytest.fixture
 def flag_on(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_CONTENT", "1")
+    # with it a jab laughed off is the play of that pair, not a friendly word (test_banter)
+    monkeypatch.delenv("DEBILGI_THOUGHT_WEIGHT", raising=False)
 
 
 @pytest.fixture

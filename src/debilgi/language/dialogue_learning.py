@@ -3779,10 +3779,14 @@ class DialogueStructureLearning:
             (event.guild_id, event.channel_id, event.actor_id, event.utc_timestamp.isoformat(),
              (event.utc_timestamp - timedelta(minutes=10)).isoformat()))
         texts.extend(r["content"] or "" for r in rows)
+        from debilgi.cognition import word_weight
+        from debilgi.cognition.affect import felt_valence
+
+        weights = word_weight.for_guild(event.guild_id)
         for item in texts:
             if analyze_pragmatics(item).functions & negative:
                 return "negative_tone"
-            valence = lexical_valence(item)
+            valence = felt_valence(item, weights)
             if valence is not None and valence < 0:
                 return "negative_valence"
         return None
@@ -5886,7 +5890,10 @@ class DialogueStructureLearning:
         register = reaction_register(prompt)
         structure = exchange_analysis(prompt)[0]
         memory_currents, activation_sources = await self.memory_activation(event, structure)
-        valence = lexical_valence(prompt)
+        from debilgi.cognition import word_weight
+        from debilgi.cognition.affect import felt_valence
+
+        valence = felt_valence(prompt, word_weight.for_guild(event.guild_id))
         if hostile and valence is None:
             valence = -1.0  # an attack on the addressee (cognition.affect.hostility_cues)
         condition = reaction == "self_report" and any(

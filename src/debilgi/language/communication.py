@@ -449,7 +449,14 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
     compact_limit = plan.knowledge_limit is not None and plan.knowledge_limit.question is None
     if claim.clause_kind == "statement" and goal.kind == "answer_slot" and not compact_limit:
         roles = {(d.role, d.argument.head.lemma) for d in claim.dependencies}
-        if goal.predicate == claim.predicate.lemma:
+        # An answer that says who or what someone is and fills the question's own hole from a
+        # record has compared the two already: in «Кто брат Оли?» the brother is what is told of
+        # the one asked for, whatever the question's own parse called him.
+        # So has an answer of several («Что продали бабушка и дед?»), asked of each of them.
+        filled = (claim.predicate.lemma == "быть" or any(
+            d.role.startswith("beside:") for d in claim.dependencies)) and any(
+            e.startswith("answer_on:") for e in claim.evidence)
+        if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:
                 if (role, lemma) not in roles and any(
                     other != role and value == lemma for other, value in roles
@@ -462,7 +469,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
             subjects = {lemma for role, lemma in goal.known_roles if role == "subject"}
             targets = {lemma for role, lemma in roles if role in {"subject", "direct_object"}}
             qualities = {lemma for role, lemma in roles if role == "predicate_complement"}
-            if subjects.intersection(qualities) and not subjects.intersection(targets):
+            if (subjects.intersection(qualities) and not subjects.intersection(targets)
+                    and not filled):
                 issues.append("question_subject_became_property")
     return tuple(dict.fromkeys(issues))
 
@@ -592,8 +600,11 @@ def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
         issues = []
         if back.negated != thought.negated:
             issues.append("heard_other_negation")
+        on_condition = all(any(d.role == "condition" for d in t.dependencies)
+                           for t in (thought, back))
         if thought.clause_kind in {"statement", "question"} and back.clause_kind != (
-                thought.clause_kind):
+                thought.clause_kind) and not (
+                on_condition and thought.clause_kind == "statement"):
             # (an embedded «что …» clause is said on its own as a statement: not a change)
             issues.append("heard_other_clause_kind")
         got = {d.role: word(d.argument) for d in back.dependencies if d.role in _EAR_ROLES}
@@ -656,10 +667,9 @@ def _particle_li_order(question, words: list[str], nominal: bool) -> list[str] |
     """Place "ли" after the focus of a nominal-predicate question ("рад ли я").
 
     The subject (leading or trailing in the realized text) follows the particle; a negation
-    belongs to its focus word ("не рад ли я"). Verbal questions keep the old placement.
+    belongs to its focus word ("не рад ли я"). A verbal question said from its subject on
+    ("я бегаю по утрам") turns to its verb; one that begins with it keeps the old placement.
     """
-    if not nominal:
-        return None
     dependency = next((d for d in question.dependencies if d.role == "subject"), None)
     if dependency is None:
         return None
@@ -672,6 +682,12 @@ def _particle_li_order(question, words: list[str], nominal: bool) -> list[str] |
     folded = [w.casefold() for w in subject]
     if [w.casefold() for w in words[:n]] == folded:
         rest = words[n:]
+        doing = rest[1 if len(rest) > 1 and rest[0].casefold() == "не" else 0]
+        if not nominal and question.predicate.lemma not in {
+                r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(doing.casefold())}:
+            return None
+    elif not nominal:
+        return None
     elif [w.casefold() for w in words[-n:]] == folded:
         rest = words[:-n]
     else:

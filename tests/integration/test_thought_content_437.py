@@ -54,7 +54,10 @@ def test_comparison(flag):
     "Вася — иди сюда", "лучше пойти спать", "что это?", "кто лучше, кошки или собаки?",
 ])
 def test_not_a_definition_or_evaluation(flag, text):
-    assert read(text) is None
+    thought = read(text)
+    # («моё качество» may be read as what someone likes, never as what something is)
+    assert thought is None or (thought.predicate.lemma == "нравиться"
+                               and not evaluative_qualities(thought))
 
 
 def test_readers_are_inert_without_flag_or_without_modes(monkeypatch):

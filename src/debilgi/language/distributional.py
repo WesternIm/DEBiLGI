@@ -126,6 +126,19 @@ def build(texts: Iterable[str], *, rank: int = RANK, window: int = WINDOW,
         for clause in clauses(text):
             sequences.append(clause)
             frequency.update(clause)
+    now = datetime.now(UTC).isoformat()
+    vocabulary, vectors = vectors_of(sequences, window=window, min_count=min_count,
+                                     max_vocab=max_vocab, rank=rank, seed=seed)
+    counts = np.array([frequency[w] for w in vocabulary], dtype=np.int64)
+    return Embeddings(vocabulary, vectors, counts, messages, now)
+
+
+def vectors_of(sequences: Iterable[tuple[str, ...]], *, window: int, min_count: int,
+               max_vocab: int, rank: int, seed: int = 0) -> tuple[tuple[str, ...], np.ndarray]:
+    """(vocabulary by frequency, unit rows) of the words of ``sequences`` by the company they
+    keep within ``window``; one zero column when nothing can be told."""
+    sequences = list(sequences)
+    frequency = Counter(word for sequence in sequences for word in sequence)
     vocabulary = tuple(sorted((w for w, c in frequency.items() if c >= min_count),
                               key=lambda w: (-frequency[w], w))[:max_vocab])
     index = {word: i for i, word in enumerate(vocabulary)}
@@ -142,10 +155,8 @@ def build(texts: Iterable[str], *, rank: int = RANK, window: int = WINDOW,
                     pairs[left, right] += weight
                     pairs[right, left] += weight
     size = len(vocabulary)
-    now = datetime.now(UTC).isoformat()
-    counts = np.array([frequency[w] for w in vocabulary], dtype=np.int64)
     if size < 2 or not pairs:
-        return Embeddings(vocabulary, np.zeros((size, 1), np.float32), counts, messages, now)
+        return vocabulary, np.zeros((size, 1), np.float32)
     keys = np.array(list(pairs.keys()), dtype=np.int64)
     rows, cols = keys[:, 0], keys[:, 1]
     values = np.fromiter(pairs.values(), dtype=np.float64, count=len(pairs))
@@ -162,7 +173,7 @@ def build(texts: Iterable[str], *, rank: int = RANK, window: int = WINDOW,
     vectors = _truncated_svd(rows, cols, values, size, k, seed)
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     vectors = np.divide(vectors, norms, out=np.zeros_like(vectors), where=norms > 0)
-    return Embeddings(vocabulary, vectors.astype(np.float32), counts, messages, now)
+    return vocabulary, vectors.astype(np.float32)
 
 
 def _sparse_dot(rows, cols, values, size, dense) -> np.ndarray:

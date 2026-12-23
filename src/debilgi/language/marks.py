@@ -23,10 +23,12 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -34,6 +36,7 @@ from debilgi.language.productive_nlg import (
     SemanticDependency,
 )
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
+from debilgi.language.whole_line import place_in
 
 # what a word can be in a thought; «small»: it only helps other words (a preposition, «не», «the»)
 ROLES = ("doing", "who", "what", "to", "at", "from", "with", "about", "whose", "kind", "how",
@@ -67,6 +70,7 @@ class Telling:
     negated: bool = False
     tense: str | None = None
     asked: str | None = None
+    state: bool = False  # its «doing» is no act: it is what someone is («ты добрый»)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +83,8 @@ class Clause:
     tense: str | None = None
     asking: bool = False
     sure: float = 1.0
+    state: bool = False  # the doing is what someone is («ты добрый», «ты добрый человек»)
+    kinds: tuple[str, ...] = ()  # of a state: what stands before it («добрый» человек)
 
 
 # --- Russian, the language the agent reads already: its own table of marks -----------------
@@ -98,12 +104,15 @@ _RUSSIAN_SAYS = {
 _RUSSIAN_SPELLINGS = {"во": "в", "ко": "к", "со": "с", "ото": "от", "изо": "из", "об": "о",
                       "обо": "о"}
 _RUSSIAN_ASKS = {"где": "at", "куда": "to", "откуда": "from", "когда": "how", "как": "how"}
+_BEING = "being"  # inside the table: what someone is; outside it is a doing like any other
+_VERBAL = ("doing", _BEING)
 # what one doing has at most one of; the doer first
 _ONCE = ("who", "what", "to", "at", "from", "with", "about")
 _NOBODY = 0.1
 _SHOWS = 0.2  # an ending on fewer of the words of a role than this does not show the role
 _CERTAIN = 0.9  # a match of a word and a concept surer than this is a sense the word has
 _OFTEN, _STEADY = 3, 0.5  # met so often and with one meaning in so few of the times: a helper
+_AGAIN = 1.5  # ... unless one meaning came back: then it has several («жақсы»)
 _HELPER = 3  # how many times more often than a doing its helper is heard
 # the concepts a question leaves open, and the role each asks
 OPENINGS = {**_RUSSIAN_ASKS, "кто": "who", "что": "what"}
@@ -116,27 +125,43 @@ _SMALL_PARTS = {"preposition", "conjunction", "particle", "interjection"}
 
 def telling_in_russian(line: str) -> Telling:
     """A Russian line through the agent's usual reader, its cases put into roles."""
-    structure = analyze_structured_utterance(line)
+    return told_words(line)[0]
+
+
+def told_words(line: str) -> tuple[Telling, tuple]:
+    """``telling_in_russian`` and the word of the line behind each of its words."""
+    structure = analyze_structured_utterance(line, whole=True)
     tokens = structure.tokens
     before = {}
     for clause in structure.clauses:
         for complement in clause.complements:
             for index in complement.object_indices:
                 before[index] = tokens[complement.preposition_index].lemma
-    said, asked, tense = [], None, None
+    said, nominative, asked, tense = [], [], None, None
     for token in tokens:
         if not _spoken(token.surface):
             continue
         features = dict(token.grammatical_features)
         case = features.get("case")
         preposition = before.get(token.index)
+        if preposition is None and token.index and token.part_of_speech == "pronoun" and tokens[
+                token.index - 1].part_of_speech == "preposition":
+            preposition = tokens[token.index - 1].lemma  # «у кого»: the reader leaves it bare
         preposition = _RUSSIAN_SPELLINGS.get(preposition, preposition)
+        if preposition is not None and case == "nominative":
+            # a preposition asks for no nominative: the word is another case of the same form
+            # («пришёл в Отюкен»), or stands by itself («у кого живёт Маша»)
+            if token.index and tokens[token.index - 1].part_of_speech == "preposition":
+                case = "accusative"
+            else:
+                preposition = None
         role = _READER_ROLE.get(token.semantic_role)
         if token.lemma in _RUSSIAN_ASKS:
             role = asked = _RUSSIAN_ASKS[token.lemma]
         elif token.lemma in {"кто", "что"} and "?" in line:
-            role = _RUSSIAN_SHOWS.get((preposition, case)) or (
-                "who" if token.lemma == "кто" else "what")
+            role = "what" if (preposition, case) == (None, "accusative") else (
+                _RUSSIAN_SHOWS.get((preposition, case)) or (
+                    "who" if token.lemma == "кто" else "what"))
             asked = role
         elif role is None or preposition is not None:
             if token.part_of_speech in _SMALL_PARTS:
@@ -147,8 +172,29 @@ def telling_in_russian(line: str) -> Telling:
                 role = _RUSSIAN_SHOWS.get((preposition, case))
         if role == "doing" and features.get("tense"):
             tense = features["tense"]
-        said.append((token.lemma, role))
-    return Telling(tuple(said), any(c.negated for c in structure.clauses), tense, asked)
+        place = place_in(DEFAULT_MORPHOLOGY.parse_word(token.surface)) if (
+            token.part_of_speech == "adverb") else None
+        said.append((place, "at") if place else (token.lemma, role))
+        nominative.append(case == "nominative")
+    state = not any(role == "doing" for _, role in said) and _find_state(said, nominative)
+    return (Telling(tuple(said), any(c.negated for c in structure.clauses), tense, asked, state),
+            tuple(t for t in tokens if _spoken(t.surface)))
+
+
+def _find_state(said: list[tuple[str, str | None]], nominative: list[bool]) -> bool:
+    """A Russian line with no verb says what someone is by two words in the nominative: puts the
+    first noun as «who» and the last word as the doing, in place."""
+    named = [i for i, (_, role) in enumerate(said) if role in {None, "who"} and nominative[i]]
+    # («этот нож тупой»: the last word may read as another case, but it has no noun to describe)
+    last = len(said) - 1
+    while last > 0 and said[last][1] in {"how", "small"}:
+        last -= 1  # («он не дорогой особо»)
+    if not named or named[0] >= last or not (
+            said[last][1] == "kind" or nominative[last] and said[last][1] in {None, "who"}):
+        return False
+    said[named[0]] = (said[named[0]][0], "who")
+    said[last] = (said[last][0], "doing")
+    return all(role is not None for _, role in said)
 
 
 # --- any language ---------------------------------------------------------------------------
@@ -329,8 +375,14 @@ class _Cues:
             # as a share of all lines with that answer, so a rare answer can have its marks
             lean = math.log((hits / answers[answer] + 0.02)
                             / ((whole - hits) / max(len(examples) - answers[answer], 1) + 0.02))
-            if hits >= 2 and lean > 0:
+            if hits >= (_OFTEN if m[0] == "begins" else 2) and lean > 0:
                 self.cues[m] = (lean, answer)
+
+    def strongest(self, marks: set) -> str | None:
+        """By the one mark that says most: «not» is said once, and all else of the line is as in
+        any other."""
+        met = [self.cues[m] for m in marks if m in self.cues]
+        return max(met)[1] if met else self.usual
 
     def say(self, marks: set) -> str | None:
         met: Counter = Counter()
@@ -350,6 +402,7 @@ class LanguageMarks:
     def __init__(self) -> None:
         self.frequent: set[str] = set()
         self.heard: Counter = Counter()  # how often each word was met
+        self.letters: frozenset[str] = frozenset()  # what those words are written with
         self.roles_known: list[str] = []
         # a form met in the lesson → the agent's concept it says
         self.means: dict[str, str] = {}
@@ -357,6 +410,9 @@ class LanguageMarks:
         self._senses: dict[str, set[str]] = {}
         self.helpers: set[str] = set()  # words of the lesson with no meaning of their own
         self._deeds: set[str] = set()  # the concepts told as a doing
+        self._little: set[str] = set()  # the concepts that only help others («не»)
+        self.states: set[str] = set()  # those of them that are no acts
+        self._describe: set[str] = set()  # what is only said of others («добрый»), no thing itself
         self.openings: dict[str, str] = OPENINGS
         # a word that asks → the roles it was met asking for in the lesson
         self._asks: dict[str, set[str]] = {}
@@ -378,6 +434,7 @@ class LanguageMarks:
         counts = Counter(t.casefold() for text in (*heard, *(p[0] for p in pairs))
                          for t in words(text) if _spoken(t))
         self.heard = counts
+        self.letters = frozenset(c for w in counts for c in w)
         self.frequent = {w for w, n in counts.most_common(_FREQUENT) if n > 2}
         self.forms = _Forms((t.casefold() for line in lines for t in line.tokens if _spoken(t)),
                             counts)
@@ -385,7 +442,18 @@ class LanguageMarks:
         for line in lines:
             line.labels[:] = [("small", 1.0) if t.casefold() in self.helpers else label
                               for t, label in zip(line.tokens, line.labels, strict=True)]
+        for line, telling in zip(lines, tellings, strict=True):
+            if telling.state:  # being something is marked otherwise than doing it
+                line.labels[:] = [label and (_BEING if label[0] == "doing" else label[0], label[1])
+                                  for label in line.labels]
         self._deeds = {c for t in tellings for c, role in t.words if role == "doing"}
+        said_small = {c for t in tellings for c, role in t.words if role == "small"}
+        self._little = said_small - {c for t in tellings for c, role in t.words
+                                     if role != "small"}
+        self.states = {c for t in tellings if t.state for c, role in t.words if role == "doing"}
+        self._describe = (self.states | {c for t in tellings for c, role in t.words
+                                         if role == "kind"}) - {
+            c for t in tellings for c, role in t.words if role in _ONCE or role == "whose"}
         asked: dict = defaultdict(set)
         for line in lines:
             for token, label in zip(line.tokens, line.labels, strict=True):
@@ -411,7 +479,7 @@ class LanguageMarks:
         met = Counter(t.casefold() for line in lines for t in line.tokens if _spoken(t))
         for form, concepts in votes.items():
             concept, best = concepts.most_common(1)[0]
-            if met[form] >= _OFTEN and best < _STEADY * met[form]:
+            if met[form] >= _OFTEN and best < _STEADY * met[form] and best < _AGAIN:
                 self.helpers.add(form)
             elif best > _MEANT * concepts.total():
                 self.means[form] = concept
@@ -518,25 +586,32 @@ class LanguageMarks:
             self._weight = np.maximum(0, self._weight + 0.1 * step / np.sqrt(moved))
             self._lean = self._lean + 0.1 * lean / np.sqrt(moved_lean)
 
-    def _whole_marks(self, tokens: list[str], doing: int | None) -> tuple[set, set]:
+    def _whole_marks(self, tokens: list[str], doing: int | None, state: bool = False
+                     ) -> tuple[set, set]:
         """The marks «not» and time can sit in: inside and at the end of the doing, and in the
         frequent words of the line."""
         small = {("word", t.casefold()) for t in tokens
                  if t.casefold() in self.frequent or t.casefold() in self.helpers}
+        # a helper keeps its sense in another form («değil», «değilsin»)
+        small |= {("word", helper) for t in tokens for helper in self.helpers
+                  if self._helping(t) and self.forms.shared(t.casefold(), helper) > 2}
         if doing is None:
             return small, small
         word = tokens[doing].casefold()
-        inside = {("in", word[a:a + size]) for size in (1, 2, 3)
-                  for a in range(2, len(word) - size + 1)}
-        return small | inside, small | {("end", word[-size:]) for size in (1, 2, 3, 4)
+        # «not» may be a word of its own («емес», «değil»): any word met only in such lines is
+        begins = {("begins", t.casefold()[:4]) for t in tokens if len(t) > 2}
+        # ... and in the doing itself, where it is one: what someone is holds no «not» in it
+        inside = set() if state else {("in", word[a:a + size]) for size in (1, 2, 3)
+                                      for a in range(2, len(word) - size + 1)}
+        return small | inside | begins, small | {("end", word[-size:]) for size in (1, 2, 3, 4)
                                         if len(word) > size + 1}
 
     def _fit_whole(self, lines, tellings) -> None:
         negation, time = [], []
         for line, telling in zip(lines, tellings, strict=True):
             doing = next((i for i, label in enumerate(line.labels)
-                          if label and label[0] == "doing"), None)
-            inside, end = self._whole_marks(line.tokens, doing)
+                          if label and label[0] in _VERBAL), None)
+            inside, end = self._whole_marks(line.tokens, doing, telling.state)
             negation.append((inside, "not" if telling.negated else "yes"))
             if telling.tense:
                 time.append((end, telling.tense))
@@ -556,7 +631,7 @@ class LanguageMarks:
     def _doings(self, tokens) -> list[bool]:
         place = [False] * len(tokens) if ("place", ("none", 0)) in self._seen else None
         found = [_spoken(t) and self.roles_known[int(self._shares(tokens, i, place).argmax())]
-                 == "doing" for i, t in enumerate(tokens)]
+                 in _VERBAL for i, t in enumerate(tokens)]
         # places are counted from the doing itself, not from its helper («does the cat eat»)
         doings = [t for t, yes in zip(tokens, found, strict=True) if yes]
         return [yes and not self._helps(t, doings) for t, yes in zip(tokens, found, strict=True)]
@@ -584,6 +659,17 @@ class LanguageMarks:
                 shares.append(share)
                 result.append(token)
         agreed = self._agreed(shares)
+        if _BEING in self.roles_known:
+            being, doing = (self.roles_known.index(r) for r in (_BEING, "doing"))
+            top = max(agreed, key=lambda share: share[doing] + share[being], default=None)
+            if top is not None and top[being] > top[doing] and {"who", "what"} <= set(
+                    self.roles_known):
+                # to be something is done to nothing: «кітап жаман» is said of the book
+                who, what = self.roles_known.index("who"), self.roles_known.index("what")
+                for share in agreed:
+                    share[who], share[what] = share[who] + share[what], 0.0
+            for share in agreed:
+                share[doing], share[being] = share[doing] + share[being], 0.0
         return [(token, self.roles_known[int(share.argmax())], float(share.max()))
                 for token, share in zip(result, agreed, strict=True)]
 
@@ -669,21 +755,67 @@ class LanguageMarks:
                 return word[:-size].rstrip("'’")
         return word
 
+    def foreign(self, word: str) -> bool:
+        """Written mostly in letters this language was never met in."""
+        spoken = [c for c in word.casefold() if c.isalpha()]
+        return 2 * sum(c in self.letters for c in spoken) < len(spoken)
+
     def clause(self, line: str) -> Clause | None:
         """One simple clause taken apart: the doing and what takes part in it. Nothing where a
-        word's role is not sure, or the line has no doing or no doer."""
-        found = self.roles(line)
+        word's role is not sure, or the line has no doing or no doer, or half of it or more is
+        written in other letters: a name may be («Марат Minecraft ойнайды»), a line is not."""
+        spoken = [w for w in words(line) if _spoken(w)]
+        if 2 * sum(self.foreign(w) for w in spoken) >= max(len(spoken), 1):
+            return None
+        found = self.described(line)
         said = [(w, r) for w, r, _ in found if r != "small"]
-        doing = self._one_doing([w for w, r in said if r == "doing"])
+        doings = [w for w, r in said if r == "doing"]
+        doing = self._one_doing(doings)
         if doing is None or any(sure < _SURE for w, r, sure in found if r != "small" and (
                 r != "doing" or w == doing)):
             return None
         tokens = words(line)
-        inside, end = self._whole_marks(tokens, tokens.index(doing))
+        state = self.concept(doing, "doing") in self.states
+        inside, end = self._whole_marks(tokens, tokens.index(doing), state)
+        said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
-            doing, tuple((w, r) for w, r in said if r != "doing"),
-            negated=self._not.say(inside) == "not", tense=self._time.say(end),
+            doing, said, state=state, kinds=kinds,
+            negated=self._not.strongest(inside) == "not",
+            tense=None if state else self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))
+
+    def _helping(self, word: str) -> bool:
+        """A helper of the lesson, or another form of one («емес», «емессің»)."""
+        word = word.casefold()
+        return word in self.helpers or self.concept(word) in self._little or (
+            word not in self.means) and any(
+            self.forms.shared(word, helper) > 2 for helper in self.helpers)
+
+    def described(self, line: str) -> list[tuple[str, str, float]]:
+        """``roles``, and the words that only describe others by what stands after them: before
+        the name of a thing they are its kind («добрый врач»), and last in a line where nothing
+        is done they are what someone is («врач добрый», «ол ақымақ емес»)."""
+        found = [(word, "small", sure) if self._helping(word) else (word, role, sure)
+                 for word, role, sure in self.roles(line)]
+        known = [self.concept(word, role) for word, role, _ in found]
+        done = any(role == "doing" and concept in self._deeds - self.states
+                   for (_, role, _), concept in zip(found, known, strict=True))
+        after = None  # what stands after a word: «thing», «doing», or nothing yet
+        for at in range(len(found) - 1, -1, -1):
+            (word, role, sure), concept = found[at], known[at]
+            if concept in self._describe:
+                if after == "thing":
+                    found[at] = (word, "kind", max(sure, _SURE))
+                    continue
+                if after is None and not done:
+                    found = [(w, "small" if r == "doing" else r, s) for w, r, s in found]
+                    found[at] = (word, "doing", max(sure, _SURE))
+                    after = "doing"
+                    continue
+            if role != "small":
+                # a thing someone is said to be is described like any other («добрый человек»)
+                after = "doing" if role == "doing" and concept not in self.states else "thing"
+        return found
 
     def read(self, line: str) -> ClauseThought | None:
         """A simple clause as a thought, in the agent's own concepts where the lesson gave the
@@ -712,6 +844,16 @@ class LanguageMarks:
     def _lexeme(self, word: str, role: str) -> ConceptLexeme:
         lemma = self.concept(word, role) or self.root(word, role)
         return ConceptLexeme(lemma, word, _ROLE_PART.get(role, "noun"))
+
+
+def apart(said, doing: str, state: bool) -> tuple[tuple, tuple]:
+    """What takes part in a doing, and the kinds that stand right before a state."""
+    at = [w for w, _ in said].index(doing)
+    first = at
+    while state and first and said[first - 1][1] == "kind":
+        first -= 1
+    return (tuple((w, r) for w, r in (*said[:first], *said[at:]) if r != "doing"),
+            tuple(w for w, _ in said[first:at]))
 
 
 def whole_clause(clause: Clause) -> Clause | None:
@@ -755,6 +897,46 @@ def scene(clause: Clause, lexeme_of, openings: dict[str, str], place=None
         dependencies=tuple(dependencies), negated=clause.negated,
         clause_kind="question" if clause.asking else "statement", focus_role=focus,
         confidence=clause.sure, semantic_time=SemanticTime(tense=clause.tense))
+
+
+THINGS = frozenset({"who", "what", "to", "at", "from", "with", "about"})
+
+
+def falls(
+    parts: Sequence[tuple[str | None, bool | None]], state: bool, negated: bool,
+) -> tuple[tuple[int, int | None, bool], ...]:
+    """On what each word of a clause falls, by the roles alone, so in any language: ``parts`` are
+    (role, whether it is someone living; ``None``: not known) in the order said; the answer is
+    (the word, what it falls on or ``None`` for the one it is said to, whether «not» turns it
+    round).
+
+    What someone is said to be falls on them; what stands before a thing falls on that thing; a
+    word that names someone living falls on them; alone in its clause it falls on the hearer."""
+    if len(parts) == 1:
+        return ((0, None, negated),) if parts[0][1] is not False else ()
+    found: dict[int, tuple[int, int | None, bool]] = {}
+    who = next((i for i, (role, _) in enumerate(parts) if role == "who"), None)
+    said = next((i for i, (role, _) in enumerate(parts) if role == "doing"), None)
+    if state and who is not None and said is not None:
+        described = said - 1
+        while described > who and parts[described][0] == "kind":
+            found[described] = (described, who, negated)  # («ты тупой человек»)
+            described -= 1
+        found[said] = (said, who, negated)
+    for i, (role, living) in enumerate(parts):
+        if i in found:
+            continue
+        if role == "kind":
+            on = next((j for j in range(i + 1, len(parts)) if parts[j][0] != "kind"), None)
+            if on is not None and parts[on][0] in THINGS | {"whose"}:
+                found[i] = (i, on, False)
+        elif role == "as":  # «назвал меня дебилом»: called so is the one it was done to
+            on = next((j for j, (r, _) in enumerate(parts) if r == "what"), None)
+            if on is not None:
+                found[i] = (i, on, negated)
+        elif role != "doing" and living:
+            found[i] = (i, i, False)
+    return tuple(found[i] for i in sorted(found))
 
 
 def _thought_role(role: str, has_what: bool, lexeme: ConceptLexeme):

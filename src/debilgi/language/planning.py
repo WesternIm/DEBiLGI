@@ -72,6 +72,7 @@ class ReplyContext:
     written_prompt: str = ""
     # (answer on records) this server's word vectors (Н6), for a rule to reach a word alike
     word_vectors: object = None
+    word_weights: object = None
     source_event_id: str = ""
     affect_features: tuple[tuple[str, float], ...] = ()
     dialogue_situation: DialogueSituation | None = None

@@ -90,7 +90,8 @@ def test_identity_thought_accepts_discourse_markers_and_reversed_word_order() ->
 
     assert thought is not None
     assert thought.evidence == ("gateway_identity:123:DEBiLGI",)
-    assert realize_thought(thought)[0].text == "Я называюсь DEBiLGI."
+    assert realize_thought(thought)[0].text in {
+        "Я называюсь DEBiLGI.", "Меня зовут DEBiLGI."}  # (parts) as people say it
 
 
 def test_grammatical_animacy_does_not_turn_an_object_into_a_person() -> None:

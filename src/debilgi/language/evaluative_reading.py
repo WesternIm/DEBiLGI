@@ -17,6 +17,7 @@ changes a plan or an answer: the thought is produced only for a caller that asks
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from debilgi.language.productive_nlg import (
@@ -180,7 +181,14 @@ def read_evaluative(
         return None
     if tokens_all[0].surface in _DASHES:
         return None  # a dialogue line, not a definition
-    if any(t.semantic_role == "question_target" or t.lemma in _QUESTION_WORDS for t in tokens):
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled():
+        while len(tokens) > 2 and tokens[0].lemma in {"а", "но", "и", "ну"}:
+            tokens = tokens[1:]  # «а Петя был прав»: it only ties the line to what was said
+    if any((t.semantic_role == "question_target" or t.lemma in _QUESTION_WORDS) and not (
+            thought_parts_enabled() and allow_question and t is tokens[0]
+            and t.lemma in {"кто", "что"} and "COMP" in tokens[1].grammemes) for t in tokens):
         return None
     complements = {
         c.preposition_index: c.role for c in clause.complements
@@ -189,7 +197,14 @@ def read_evaluative(
     i = 0
     subject_token = None
     subject_arg = None
-    phrase = _noun_phrase(tokens, 0, perspective, possessive_deixis, post=False)
+    # (parts) «плотность тела меньше плотности среды»: each side with whose it is
+    parts = thought_parts_enabled() and any("COMP" in t.grammemes for t in tokens)
+    phrase = _noun_phrase(tokens, 0, perspective, possessive_deixis, post=parts)
+    if parts and allow_question and tokens[0].lemma in {"кто", "что"} and (
+            "COMP" in tokens[1].grammemes):
+        asked = tokens[0].surface.casefold()  # «Кто старше Пети?»
+        phrase = ConceptArgument(ConceptLexeme(asked, asked, "pronoun", (
+            ("case", "nominative"),)), grammatical_case="nominative"), 1
     if phrase is not None and not (tokens[0].lemma == "этот" and tokens[0].part_of_speech
                                    == "adjective" and phrase[1] == 1):
         subject_arg, i = phrase
@@ -210,7 +225,10 @@ def read_evaluative(
             marker = True
             tense = ("tense", _features(token).get("tense", "present"))
         elif token.lemma == "этот" and token.part_of_speech in {"adjective", "pronoun"} \
-                and "Anph" in token.grammemes and subject_token is not None:
+                and "Anph" in token.grammemes and subject_token is not None or (
+                    # «Вектор — это математический объект»: before a quality it reads otherwise
+                    thought_parts_enabled() and token.lemma == "это"
+                    and subject_token is not None and subject_token.part_of_speech == "noun"):
             marker = True
         elif token.lemma == "не":
             negated = True
@@ -250,16 +268,24 @@ def read_evaluative(
         return SemanticDependency("predicate_complement", argument)
 
     # comparison: «кошки лучше собак», «лучше, чем собаки»
+    far = None
+    if thought_parts_enabled() and predicate.part_of_speech == "adverb" and i + 1 < len(
+            tokens) and "COMP" in tokens[i + 1].grammemes:
+        far, i = predicate.surface.casefold(), i + 1  # «значительно больше гаража»
+        predicate = tokens[i]
     if evaluation and _is_adjective(predicate) and "COMP" in predicate.grammemes \
             and (subject_token is not None or fallback_subject is not None):
         deps = [complement(_adjective_lexeme(predicate, perspective, possessive_deixis,
                                               degree="comparative"))]
+        if far is not None:
+            deps = [replace(deps[0], argument=replace(deps[0].argument, modifiers=(
+                ConceptLexeme(far, far, "adverb"),)))]
         rest = i + 1
         if rest < len(tokens) and tokens[rest].lemma == "чем":
-            standard = _noun_phrase(tokens, rest + 1, perspective, possessive_deixis, post=False)
+            standard = _noun_phrase(tokens, rest + 1, perspective, possessive_deixis, post=parts)
             marker_word = "чем"
         elif rest < len(tokens):
-            standard = _noun_phrase(tokens, rest, perspective, possessive_deixis, post=False)
+            standard = _noun_phrase(tokens, rest, perspective, possessive_deixis, post=parts)
             marker_word = None
         else:
             standard = marker_word = None
@@ -290,6 +316,8 @@ def read_evaluative(
     if phrase is None:
         return None
     argument, j = phrase
+    if thought_parts_enabled() and marker and argument.grammatical_case == "genitive":
+        argument = _as_told(argument)
     evaluative = bool(argument.modifiers) and evaluation
     if not (definition or evaluative) or not (marker or (pronoun_subject and evaluative)):
         return None
@@ -298,11 +326,48 @@ def read_evaluative(
     if argument.head.lemma in {"это", "этот"}:
         return None
     dependents = _dependents(tokens, j, perspective, possessive_deixis, complements)
+    further = _said_further(structure, tokens[j]) if (
+        dependents is None and marker and subject_token is not None
+        and thought_parts_enabled()) else None
+    dependents = further if dependents is None else dependents
     if dependents is None:
         return None
-    if dependents and not definition:
+    if dependents and not definition and further is None:
         return None
     return finish([complement(argument), *dependents])
+
+
+def _as_told(argument):
+    """«Металлы — это простые вещества»: a form that is of the genitive and of the nominative
+    both tells, after «это», what a thing is."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    def forms(word):
+        return {(r.features().get("case"), r.number)
+                for r in DEFAULT_MORPHOLOGY.parse_word(word.surface)}
+
+    shared = set.intersection(*(forms(w) for w in (argument.head, *argument.modifiers)))
+    number = next((n for case, n in sorted(shared, key=str) if case == "nominative"), None)
+    if number is None:
+        return argument
+    kept = tuple((k, v) for k, v in argument.head.features if k not in {"case", "number"})
+    return replace(argument, grammatical_case="nominative", head=replace(
+        argument.head, features=(*kept, ("case", "nominative"), ("number", number))))
+
+
+def _said_further(structure, token):
+    """(``DEBILGI_THOUGHT_PARTS``) «Скорость — это величина, равная пути за время»: what a
+    definition says further after a comma stays with it as it was heard."""
+    from debilgi.language.semantic_graph import _token_starts
+
+    starts = _token_starts(structure)
+    if not starts or not token.index or structure.tokens[token.index - 1].surface != ",":
+        return None
+    rest = structure.text[starts[token.index]:].strip().rstrip(" .!…")
+    if not rest or re.search(r"[.!?…:;]", rest):
+        return None
+    return [SemanticDependency("unread", ConceptArgument(
+        ConceptLexeme(f", {rest}", f", {rest}", "clause")))]
 
 
 def evaluative_qualities(

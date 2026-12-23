@@ -1550,6 +1550,7 @@ class SafeMentionReplyService:
             from debilgi.config import thought_answer_enabled
 
             if thought_answer_enabled():
+                from debilgi.cognition import word_weight
                 from debilgi.language import distributional
 
                 # (answer on records) the rules of this server and its words for not sure
@@ -1560,6 +1561,7 @@ class SafeMentionReplyService:
                     written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
                         str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
+                    word_weights=word_weight.for_guild(event.guild_id),
                 )
                 from debilgi.config import thought_dispute_enabled, thought_revision_enabled
 
@@ -3149,10 +3151,12 @@ def _fragments_enabled() -> bool:
 
 def _reads_back(text: str, claim) -> bool:
     """The surface read by the thought reader is the planned thought, not another one."""
+    from debilgi.language.joined import apart
     from debilgi.language.semantic_graph import proposition_key, read_thoughts
 
     read = [t for t in read_thoughts(text, perspective="agent") if t.clause_kind == "statement"]
-    return len(read) == 1 and proposition_key(read[0]) == proposition_key(claim)
+    meant = [proposition_key(t) for t in apart(claim)]  # what is said of two is read of each
+    return len(read) == len(meant) and {proposition_key(t) for t in read} == set(meant)
 
 
 def _one_line(value: str, limit: int = 600) -> str:

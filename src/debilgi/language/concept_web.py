@@ -29,6 +29,8 @@ from debilgi.language.marks import (
     Clause,
     LanguageMarks,
     Telling,
+    apart,
+    falls,
     scene,
     telling_in_russian,
     whole_clause,
@@ -116,7 +118,20 @@ class Said:
     language: str
     line: str
     senses: dict[str, frozenset[str]]  # each node of it → every node its word there may name
-    doubt: bool = False  # a word of it that is no name was taken for a known one by its sound
+    state: bool = False  # it says what someone is, not what they do
+    kinds: tuple[ConceptLexeme, ...] = ()  # ... with what describes that («добрый» человек)
+    # a word of it that is no name was taken for a known one by its sound, or most are unknown
+    doubt: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Landing:
+    """One word with a sign and what it is said about."""
+
+    node: str
+    sign: float
+    on: str  # addressee | speaker | person | thing | unknown
+    whom: str | None  # its node; ``None`` for who talks
 
 
 class ConceptWeb:
@@ -130,6 +145,9 @@ class ConceptWeb:
         self._nodes: dict[tuple[str, str], str] = {}  # (language, word) → node
         self._sounds: dict[tuple[str, str], Sounds] = {}
         self._by_sound: set[tuple[str, str]] = set()  # (language, word) known by sound alone
+        self.signs: dict[str, float] = {}  # node → how good or bad it is to be called so
+        self.persons: dict[str, str] = {}  # the nodes of who talks («addressee», «speaker»)
+        self.alive: dict[str, bool] = {}  # node → whether it is someone, where that was told
         self._plain: set[str] = set()  # the nodes met with a small first letter: no names
         self._made = 0
 
@@ -190,8 +208,9 @@ class ConceptWeb:
             node = self._heard_as(language, {root, word.casefold()})
             if node is None:
                 node = self._new()
-            elif word == word.casefold() or node in self._plain:
-                # «магазин» is no «magazine»: only names keep both the sound and the meaning
+            elif word[:1].islower() or node in self._plain:
+                # «магазин» is no «magazine»: only names keep both the sound and the meaning. A
+                # script with no capitals does not say which it is, so nothing speaks against
                 self._by_sound.add((language, root))
             self.name(node, language, root)
         return node
@@ -218,6 +237,7 @@ class ConceptWeb:
         for names in self.names.values():
             names.pop(language, None)
         self._nodes = {key: node for key, node in self._nodes.items() if key[0] != language}
+        self._by_sound = {known for known in self._by_sound if known[0] != language}
         self.readers.pop(language, None)
         self._sounds.clear()
 
@@ -227,7 +247,7 @@ class ConceptWeb:
             told = telling_in_russian(line)
             return Telling(tuple(
                 (self._russian(lemma, role), role) for lemma, role in told.words),
-                told.negated, told.tense, told.asked)
+                told.negated, told.tense, told.asked, told.state)
         clause = self._clause(line, language)
         if clause is None:
             return None
@@ -238,14 +258,79 @@ class ConceptWeb:
             said.append((node, role))
             if clause.asking and node in self.openings:
                 asked = role
-        return Telling(tuple(said), clause.negated, clause.tense, asked)
+        return Telling(tuple(said), clause.negated, clause.tense, asked, clause.state)
 
     def _russian(self, lemma: str, role: str | None) -> str:
         known = self.node(RUSSIAN, lemma)
         node = known or self._of(RUSSIAN, lemma, role or "small")
-        if known is None and lemma in OPENINGS:
-            self.openings[node] = OPENINGS[lemma]
+        if known is None:
+            if lemma in OPENINGS:
+                self.openings[node] = OPENINGS[lemma]
+            if lemma in _TALKERS:
+                self.persons[node] = _TALKERS[lemma]
+            alive = _alive_in_russian(lemma)
+            if alive is not None:
+                self.alive.setdefault(node, alive)
         return node
+
+    # what a word does to whoever it is said about
+
+    def weigh(self, language: str, sign_of) -> None:
+        """Give the nodes the signs their words have in one language (``sign_of(word)`` → sign
+        or ``None``): the words of every other language for them then weigh the same."""
+        for node, names in self.names.items():
+            signs = [sign for word in names.get(language, ()) if (sign := sign_of(word))]
+            if signs:
+                self.signs[node] = sum(signs) / len(signs)
+
+    def someone(self, node: str) -> bool | None:
+        """Whether a node is someone, not something: told so, or else a name, or else by its
+        doings: those that someone does or those that things do. ``None``: nothing says."""
+        if node in self.alive:
+            return self.alive[node]
+        if node not in self._plain:
+            return True
+        does = {s.thought.predicate.lemma for s in self.told for d in s.thought.dependencies
+                if d.role == "subject" and d.argument.head.lemma == node}
+        votes = [self.alive[other] for s in self.told if s.thought.predicate.lemma in does
+                 for d in s.thought.dependencies
+                 if d.role == "subject" and (other := d.argument.head.lemma) in self.alive]
+        return sum(votes) * 2 > len(votes) if votes else None
+
+    def landings(self, line: str, language: str) -> tuple[Landing, ...]:
+        """Each word of a line that has a sign, and on whom it lands: what someone is said to be
+        lands on them, what describes a thing on the thing («тупой нож»), and a word alone on
+        the one it is said to. «Not» turns what someone is round."""
+        reader = self.readers.get(language)
+        said = self.read(line, language)
+        state = said is not None and said.state
+        parts = [(self._russian(word, role) if reader is None
+                  else self._of(language, word, role), role) for word, role in (
+            (word, role or "small") for word, role in (
+                telling_in_russian(line).words if reader is None
+                else ((word, role) for word, role, _ in reader.described(line))))
+            if role != "small"]
+        if state:
+            # (what the line says someone is was settled by reading the whole of it)
+            inside = {d.argument.head.lemma for d in said.thought.dependencies
+                      if d.role == "subject"}
+            parts = [(word, "doing" if word == said.thought.predicate.lemma else
+                      "who" if word in inside else role) for word, role in parts]
+        found = []
+        for at, on, turn in falls(
+                [(role, None if len(parts) == 1 else word not in self.persons
+                  and self.someone(word)) for word, role in parts],
+                state, state and said.thought.negated):
+            word, whom = parts[at][0], None if on is None else parts[on][0]
+            sign = self.signs.get(word)
+            if not sign:
+                continue
+            someone = whom and self.someone(whom)
+            where = "addressee" if whom is None else self.persons.get(whom) or (
+                "unknown" if someone is None else "person" if someone else "thing")
+            found.append(Landing(word, -sign if turn else sign, where,
+                                 None if whom is None or whom in self.persons else whom))
+        return tuple(found)
 
     # reading
 
@@ -269,17 +354,18 @@ class ConceptWeb:
         doings = [lemma for lemma, role in said if role == "doing"]
         if len(doings) != 1 or any(role is None for _, role in said):
             return None
-        return whole_clause(Clause(
-            doings[0], tuple((lemma, role) for lemma, role in said if role != "doing"),
-            told.negated, told.tense, "?" in words(line)))
+        parts, kinds = apart(said, doings[0], told.state)
+        return whole_clause(Clause(doings[0], parts, told.negated, told.tense, "?" in words(line),
+                                   state=told.state, kinds=kinds))
 
     def read(self, line: str, language: str) -> Said | None:
         """A line as a thought made of nodes and roles, with no language in it."""
         clause = self._clause(line, language)
-        if clause is None:
+        if clause is None or not self._understood(clause, language):
             return None
 
         reader, senses = self.readers.get(language), {}
+        strangers = reader is not None and self._mostly_strange(line, language, reader)
 
         def lexeme(word: str, role: str) -> ConceptLexeme:
             node = (self._russian(word, role) if reader is None
@@ -289,9 +375,31 @@ class ConceptWeb:
 
         thought = scene(clause, lexeme, self.openings, _place)
         self._note_plain(line, language)
-        return thought and Said(thought, language, line, senses, any(
+        kinds = tuple(lexeme(word, "kind") for word in clause.kinds)
+        return thought and Said(thought, language, line, senses, clause.state, kinds, any(
             word in self.names[node].get(language, ()) for node in senses
-            for spoken, word in self._by_sound if spoken == language))
+            for spoken, word in self._by_sound if spoken == language)
+            or strangers)
+
+    def _understood(self, clause: Clause, language: str) -> bool:
+        """The place of its words alone makes no thought of a line: what is done has to be a word
+        known in this language. A line of another language looks like one with every word
+        strange («Kýr drekkr vatn» told as Turkish)."""
+        reader = self.readers.get(language)
+        return reader is None or reader.concept(clause.doing, "doing") is not None or (
+            self.node(language, clause.doing) is not None)
+
+    def _mostly_strange(self, line: str, language: str, reader) -> bool:
+        """More than half of a line is no word of the language, no name written as one and has no
+        ending the language marks a place with: one known word does not make it that language's,
+        so what it tells is only likely."""
+        parts = reader.described(line)
+        written = {w.casefold() for w in words(line) if w[:1].isupper()}
+        strange = [w for w, role, _ in parts if role != "small" and w.casefold() not in written
+                   and not reader.heard[w.casefold()] and reader.concept(w) is None
+                   and self.node(language, w) is None
+                   and reader.root(w, role) == w.casefold()]
+        return 2 * len(strange) > len(parts)
 
     def tell(self, line: str, language: str) -> Said | None:
         """Take a line as said; nothing where it is not read."""
@@ -388,6 +496,19 @@ class _Nodes:
 
     def means(self, concept: str, primitive: str) -> bool:
         return False
+
+
+# who talks, in the language the first lesson starts from; the nodes then carry it to the others
+_TALKERS = {"ты": "addressee", "вы": "addressee", "я": "speaker", "мы": "speaker"}
+
+
+def _alive_in_russian(lemma: str) -> bool | None:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    reading = DEFAULT_MORPHOLOGY.best(lemma)
+    if reading is None or reading.part_of_speech != "noun":
+        return True if lemma in {"он", "она", "они", "кто"} else None
+    return "anim" in reading.grammemes
 
 
 _PART = {"doing": "verb", "kind": "adjective", "how": "adverb"}

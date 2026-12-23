@@ -259,6 +259,17 @@ def thought_grounds_enabled() -> bool:
         "DEBILGI_THOUGHT_GROUNDS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_weight_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WEIGHT=1``: a word weighs what the people of the server show it weighs,
+    and on whom it lands (``cognition.word_weight``). Its sign is learned at night from how they
+    use it (and, while their lines are few, from a book); «ты тупой» lands on the agent, «тупой
+    нож» on a knife. Whether such a word was an attack or play is read from what followed it
+    (``cognition.banter``): laughter, the history of that very pair, the next line. Off: the sign
+    of a word is its place in the lists of ``social.signals`` or its likeness to one of them."""
+    return os.environ.get("DEBILGI_THOUGHT_WEIGHT", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_order_enabled() -> bool:
     """``DEBILGI_THOUGHT_ORDER=1`` (with ``DEBILGI_THOUGHT_LANGUAGE``): a statement worded with
     its subject behind the verb («Пьёт Маша кофе.») never beats the same plan in the neutral
@@ -350,6 +361,30 @@ def thought_reading_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_whole_line_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WHOLE_LINE=1``: the readings of a clause are weighed together: one doer
+    that agrees with the doing, one thing done to, whose is whose («Петрова проверила акт»,
+    «директор Омеги», «Кто варит суп?»). Off: each word is read by itself, as before."""
+    return os.environ.get("DEBILGI_THOUGHT_WHOLE_LINE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_heard_enabled() -> bool:
+    """``DEBILGI_THOUGHT_HEARD=1``: what a book of real talk taught about forms is used in reading
+    («тож» is «тоже», «походу» is no thing), and a reading its neighbours speak against is not
+    kept. Needs the book ``book.forms.json.gz``; off or without it nothing changes."""
+    return os.environ.get("DEBILGI_THOUGHT_HEARD", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_parts_enabled() -> bool:
+    """``DEBILGI_THOUGHT_PARTS=1``: a line with a piece the reader has no place for is read
+    without it, and the piece stays with the thought word for word («договор № 42-П», «в течение
+    15 дней»). Off: such a line is not read at all."""
+    return os.environ.get("DEBILGI_THOUGHT_PARTS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_revision_enabled() -> bool:
     """``DEBILGI_THOUGHT_REVISION=1``: what was said later stands. Where people of this server
     keep one thing (``places_held_one``: where one lives), a new thing told there takes the old
@@ -358,6 +393,16 @@ def thought_revision_enabled() -> bool:
     think stands over the earlier one. Off: as before."""
     return os.environ.get("DEBILGI_THOUGHT_REVISION", "").strip().lower() in {
         "1", "true", "yes", "on"}
+
+
+def thought_conditions_enabled() -> bool:
+    """``DEBILGI_THOUGHT_CONDITIONS=1`` (with ``DEBILGI_THOUGHT_BELIEFS``): what is said under a
+    condition («если идёт дождь, Петя сидит дома») is kept with it and is no fact without it;
+    it answers a question only together with the condition, and only when no fact does. A
+    holding thought whose content was not understood («довожу до сведения, что …») is not kept
+    either. Off: the condition is dropped and the rest taken as told, as before."""
+    return thought_beliefs_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_CONDITIONS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def thought_beliefs_enabled() -> bool:
@@ -476,6 +521,60 @@ def alternatives_enabled() -> bool:
     """
     return os.environ.get("DEBILGI_ALTERNATIVES", "0").strip().lower() in {
         "1", "true", "yes", "on"}
+
+
+# --- one switch for the mind -------------------------------------------------------------------
+
+# every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
+THOUGHT_FLAGS = (
+    "AMEND", "ANSWER", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS",
+    "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS", "HEARD", "HOLDING",
+    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
+    "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
+    "SATIATION", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
+    "WHOLE_LINE", "WIDE",
+)
+# a flag → the flags it does nothing without
+THOUGHT_NEEDS = {
+    "ANSWER": ("LANGUAGE", "INFERENCE"),
+    "CONDITIONS": ("LANGUAGE", "BELIEFS"),
+    "DISPUTE": ("LANGUAGE", "FRAGMENTS"),
+    "EAR": ("LANGUAGE",),
+    "EARS": ("LANGUAGE",),
+    "FRAGMENTS": ("LANGUAGE",),
+    "GROUNDS": ("RECORD",),
+    "GUESSES": ("LANGUAGE",),
+    "HEARD": ("LANGUAGE", "PARTS"),
+    "IMAGE": ("LANGUAGE",),
+    "INFERENCE": ("LANGUAGE",),
+    "NIGHT": ("LANGUAGE",),
+    "ORDER": ("LANGUAGE",),
+    "PARTS": ("LANGUAGE",),
+    "RULES": ("LANGUAGE", "INFERENCE"),
+    "WHOLE_LINE": ("LANGUAGE",),
+    "WIDE": ("LANGUAGE",),
+}
+_ON = frozenset({"1", "true", "yes", "on"})
+
+
+def apply_thought_profile() -> None:
+    """``DEBILGI_THOUGHT=all`` turns every flag of thought on; one set by hand stays as it was
+    set, so a single part can still be turned off beside it (``DEBILGI_THOUGHT_WEIGHT=0``)."""
+    if os.environ.get("DEBILGI_THOUGHT", "").strip().lower() != "all":
+        return
+    for name in ("DEBILGI_THINKING", "DEBILGI_THINKING_GENERALIZE",
+                 *(f"DEBILGI_THOUGHT_{flag}" for flag in THOUGHT_FLAGS)):
+        os.environ.setdefault(name, "1")
+
+
+def idle_thought_flags() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """The flags that are on and do nothing, each with those it lacks."""
+    def on(flag: str) -> bool:
+        return os.environ.get(f"DEBILGI_THOUGHT_{flag}", "").strip().lower() in _ON
+
+    return tuple((f"DEBILGI_THOUGHT_{flag}", lacks) for flag, needs in THOUGHT_NEEDS.items()
+                 if on(flag) and (lacks := tuple(
+                     f"DEBILGI_THOUGHT_{need}" for need in needs if not on(need))))
 
 
 def _path_from_env(name: str, default: str, root: Path) -> Path:
@@ -627,6 +726,7 @@ class Settings:
         for name, value in dotenv_values(root / ".env.local").items():
             if name not in external_environment and value is not None:
                 os.environ[name] = value
+        apply_thought_profile()
 
         raw_guild_id = os.getenv("DEBILGI_DEV_GUILD_ID")
         try:

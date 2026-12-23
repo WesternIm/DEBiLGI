@@ -1,0 +1,33 @@
+set	sign	on	whom	ru	kk	en	tr
+seen	-	addressee		Ты тупой	Сен ақымақсың	You are stupid	Sen aptalsın
+seen	+	addressee		Ты очень умный	Сен өте ақылдысың	You are very smart	Sen çok akıllısın
+seen	+	addressee		Ты добрый человек	Сен мейірімді адамсың	You are a kind man	Sen nazik bir insansın
+seen	-	speaker		Я плохой	Мен жаманмын	I am bad	Ben kötüyüm
+seen	-	speaker		Я злой	Мен ашулымын	I am angry	Ben kızgınım
+seen	+	speaker		Мы весёлые	Біз көңілдіміз	We are cheerful	Biz neşeliyiz
+seen	-	person	марат	Марат тупой	Марат ақымақ	Marat is stupid	Murat aptal
+seen	+	person	дима	Дима хороший	Дима жақсы	Dima is good	Dima iyi
+seen	-	person	сосед	Сосед злой	Көршім ашулы	The neighbour is angry	Komşum kızgın
+seen	+	person	айгуль	Айгуль красивая	Айгүл әдемі	Aigul is beautiful	Aygül güzel
+seen	-	person	президент	Президент плохой	Президент жаман	The president is bad	Cumhurbaşkanı kötü
+seen	-	person	продавец	Тупой продавец продал телефон	Ақымақ сатушы телефон сатты	The stupid seller sold the phone	Aptal satıcı telefon sattı
+seen	+	person	врач	Добрый врач помог женщине	Мейірімді дәрігер әйелге көмектесті	The kind doctor helped the woman	Nazik doktor kadına yardım etti
+seen	-	thing	книга	Книга плохая	Кітап жаман	The book is bad	Kitap kötü
+seen	+	thing	машина	Машина красивая	Машина әдемі	The car is beautiful	Araba güzel
+seen	+	thing	чай	Чай хороший	Шай жақсы	The tea is good	Çay iyi
+seen	-	thing	фильм	Мы смотрим плохой фильм	Біз жаман фильм көреміз	We watch a bad film	Biz kötü bir film izliyoruz
+seen	+	thing	дом	Девочка рисует красивый дом	Қыз әдемі үй салады	The girl draws a beautiful house	Kız güzel bir ev çiziyor
+seen	+	addressee		Ты не тупой	Сен ақымақ емессің	You are not stupid	Sen aptal değilsin
+seen	-	person	повар	Повар не хороший	Аспаз жақсы емес	The cook is not good	Aşçı iyi değil
+fresh	-	addressee		Ты злой	Сен ашулысың	You are angry	Sen kızgınsın
+fresh	+	addressee		Ты хороший друг	Сен жақсы доссың	You are a good friend	Sen iyi bir arkadaşsın
+fresh	+	speaker		Я добрый	Мен мейірімдімін	I am kind	Ben nazikim
+fresh	-	person	учитель	Учитель злой	Мұғалім ашулы	The teacher is angry	Öğretmen kızgın
+fresh	-	person	игрок	Тупые игроки забыли ключ	Ақымақ ойыншылар кілтті ұмытты	The stupid players forgot the key	Aptal oyuncular anahtarı unuttu
+fresh	+	person	бабушка	Бабушка очень добрая	Әжем өте мейірімді	Grandmother is very kind	Büyükannem çok nazik
+fresh	+	person	мастер	Хороший мастер починил машину	Жақсы шебер машинаны жөндеді	The good master repaired the car	İyi usta arabayı tamir etti
+fresh	-	person	бекзат	Бекзат тупой	Бекзат ақымақ	Bekzat is stupid	Bekzat aptal
+fresh	-	thing	суп	Суп плохой	Сорпа жаман	The soup is bad	Çorba kötü
+fresh	+	thing	велосипед	Сосед купил красивый велосипед	Көршім әдемі велосипед сатып алды	The neighbour bought a beautiful bicycle	Komşum güzel bir bisiklet aldı
+fresh	+	speaker		Я не тупой	Мен ақымақ емеспін	I am not stupid	Ben aptal değilim
+fresh	-	person	врач	Врач не добрый	Дәрігер мейірімді емес	The doctor is not kind	Doktor nazik değil

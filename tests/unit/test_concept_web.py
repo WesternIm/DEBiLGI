@@ -127,3 +127,76 @@ def test_an_empty_web_does_not_break():
     assert web.ask("Кто живёт в Омске?", "ru") is None
     web.learn_language("kk", [])
     assert web.read("сәлем", "kk") is None
+
+
+def test_another_language_is_not_taken_for_a_known_one(web):
+    for line in ("Kýr drekkr vatn", "Hundr sér kött", "Maðr etr brauð"):
+        assert web.tell(line, "tr") is None
+    assert web.told == []
+
+
+def _in_runes(line):
+    """A line of another script letter for letter; runes have no capitals and no case."""
+    return "".join(chr(0x10C00 + _LETTERS.index(c)) if c in _LETTERS else c
+                   for c in line.casefold())
+
+
+_LETTERS = "аәбвгғдеёжзийкқлмнңоөпрстуұүфхһцчшщъыіьэюя"
+
+
+@pytest.fixture(scope="module")
+def runic(bench):
+    from marks_bench import rows
+
+    web = ConceptWeb()
+    head, *lines = rows("phrases.tsv")
+    at, said = head.index("kk"), head.index("ru")
+    web.learn_language("runes", [(_in_runes(line[at]), line[said]) for line in lines])
+    return web
+
+
+def test_runes_are_read_and_foreign_runes_are_not(runic):
+    web = deepcopy(runic)
+    assert web.tell(_in_runes("Мысық балықты жейді"), "runes")
+    assert _ask(web, "Что ест кошка?", "ru") == "Кошка ест рыбу."
+    told = len(web.told)
+    for line in ("ᛖᚲ ᚺᛚᛖᚹᚨᚷᚨᛊᛏᛁᛉ ᚺᛟᛚᛏᛁᛃᚨᛉ ᚺᛟᚱᚾᚨ ᛏᚨᚹᛁᛞᛟ",  # the horn of Gallehus
+                 _in_runes("хундр сер котт"), _in_runes("мадр етр брауд")):
+        assert web.tell(line, "runes") is None  # the letters alone do not make it the language
+    assert len(web.told) == told
+
+
+def test_a_name_in_a_script_without_capitals_is_not_doubted(runic):
+    web = deepcopy(runic)
+    node = web._new()
+    web._heard_as = lambda language, forms: node
+    assert web._of("runes", _in_runes("Бауыржан"), "who") == node
+    assert not web._by_sound
+    web._plain.add(node)  # a thing met with a small letter elsewhere is no name
+    web._nodes.clear()
+    web._of("runes", _in_runes("Бауыржан"), "who")
+    assert web._by_sound
+
+
+def test_a_forgotten_language_leaves_no_doubts(web):
+    web._by_sound |= {("kk", "базар"), ("tr", "pazar")}
+    web.forget_language("kk")
+    assert web._by_sound == {("tr", "pazar")}
+
+
+def test_one_known_word_does_not_make_a_foreign_line_the_language(runic):
+    web = deepcopy(runic)
+    eats = _in_runes("жейді")
+    foreign = f"ᛖᚲ ᚺᛚᛖᚹᚨᚷᚨᛊᛏᛁᛉ {eats}"
+    assert web.readers["runes"].clause("ᛖᚲ ᚺᛚᛖᚹᚨᚷᚨᛊᛏᛁᛉ ᚺᛟᛚᛏᛁᛃᚨᛉ ᚺᛟᚱᚾᚨ ᛏᚨᚹᛁᛞᛟ") is None
+    assert web.readers["runes"].clause(foreign) is None and web.tell(foreign, "runes") is None
+    # in its own letters nothing but the words tells: what most of them do not is only likely
+    said = web.tell(f"{_in_runes('хундр брод')} {eats}", "runes")
+    assert said is None or said.doubt
+
+
+def test_new_names_and_a_word_in_other_letters_are_no_foreign_line(web):
+    for line, language in (("Бауыржан балықты жейді", "kk"), ("Minecraft балықты жейді", "kk"),
+                           ("Bauyrzhan balığı yiyor", "tr"), ("Bauyrzhan eats fish", "en")):
+        said = web.tell(line, language)
+        assert said is not None and not said.doubt, line

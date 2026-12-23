@@ -569,6 +569,12 @@ def evaluate_task_progress(
         # share no word («Казань», «Уфа») to be about the same thing
         return TaskProgress(0.6, ("holds_up_own_earlier_word",))
     if (metadata.get("reader_checked")
+            and "tell_held_thought" in {metadata.get("derivation"),
+                                        metadata.get("semantic_operation")}):
+        # (speech) «Кто сказал, что Игорь уволился?», «Кто уволился?» met with whose word it is:
+        # the holding and what is held are the asker's own record of what they ask about
+        return TaskProgress(0.7, ("tells_whose_word_the_asked_is",))
+    if (metadata.get("reader_checked")
             and "guess_kin_cause" in {metadata.get("derivation"),
                                       metadata.get("semantic_operation")}):
         # (``DEBILGI_THOUGHT_ROLES``, causes) «почему я не высыпаюсь?» answered with «ты не
@@ -1514,6 +1520,11 @@ def _requested_utterance(
 ) -> str | None:
     if clause is None or predicate not in _COMMUNICATION_ACTIONS or clause.predicate_index is None:
         return None
+    from debilgi.config import thought_parts_enabled
+
+    if thought_parts_enabled() and dict(
+            structure.tokens[clause.predicate_index].grammatical_features).get("tense") == "past":
+        return None  # «кто сказал, что Игорь уволился?»: what was said is no request to say it
     if any(
         structure.tokens[index].lemma.endswith(("-нибудь", "-то", "-либо"))
         for index in clause.direct_object_indices

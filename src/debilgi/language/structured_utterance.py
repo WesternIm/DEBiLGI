@@ -260,20 +260,25 @@ def analyze_structured_utterance(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
     entity_analysis: EntityAnalysis | None = None,
+    *,
+    whole: bool | None = None,
 ) -> StructuredUtterance:
-    """Build token cards and clause roles without affecting response selection."""
+    """Build token cards and clause roles without affecting response selection. ``whole``: the
+    readings of a clause are weighed together; ``None``: as the flag says."""
 
-    from debilgi.config import thought_inference_enabled
+    from debilgi.config import thought_inference_enabled, thought_whole_line_enabled
 
     names = thought_inference_enabled()
+    if whole is None:
+        whole = thought_whole_line_enabled()
     if not lexical_analyses and entity_analysis is None:
-        return _cached_structure(text, names)
-    return _analyze_structure(text, lexical_analyses, entity_analysis, names=names)
+        return _cached_structure(text, names, whole)
+    return _analyze_structure(text, lexical_analyses, entity_analysis, names=names, whole=whole)
 
 
 @lru_cache(maxsize=2048)
-def _cached_structure(text: str, names: bool = False) -> StructuredUtterance:
-    return _analyze_structure(text, names=names)
+def _cached_structure(text: str, names: bool = False, whole: bool = False) -> StructuredUtterance:
+    return _analyze_structure(text, names=names, whole=whole)
 
 
 _NAME_GRAMMEMES = frozenset({"Name", "Surn", "Patr", "Geox"})
@@ -306,6 +311,8 @@ def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = Fa
     nominative (the form a clause takes for a subject or a predicate noun); right after a noun
     the genitive comes first («сестра Кати»); a name with a form for each case comes before one
     that never changes («Ани» of «Аня», not the name «Ани»)."""
+    if opening and reading is not None and reading.part_of_speech in {"preposition", "conjunction"}:
+        return reading  # «По договору …»: every first word has a capital, and «По» is a river
     names = [a for a in alternatives if _NAME_GRAMMEMES & set(a.grammemes)]
     if reading is not None and _NAME_GRAMMEMES & set(reading.grammemes) and (
             "Fixd" not in reading.grammemes) and not (
@@ -336,8 +343,9 @@ def _analyze_structure(
     entity_analysis: EntityAnalysis | None = None,
     *,
     names: bool = False,
+    whole: bool = False,
 ) -> StructuredUtterance:
-    sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text)
+    sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text, whole)
     written, opening = (_written_names(text, sentence.tokens) if names
                         else (frozenset(), frozenset()))
     addressing = DEFAULT_ADDRESSING.analyze(text)
@@ -355,6 +363,8 @@ def _analyze_structure(
             readings[index] = named
             switched.add(index)
     verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
+    if whole:  # «суп начал остывать»: a doing and what it leads to are no two doings
+        verbs = [i for i in verbs if "INFN" not in readings[i].grammemes]
     if names and len(verbs) > 1:
         # (inference) «Где живёт сын матери Наташи?»: of two verbs, a word right after a noun
         # that is also that noun's genitive is the possessor, and the clause keeps one verb

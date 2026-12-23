@@ -109,7 +109,9 @@ def test_on_records_the_latest_told_stands_where_one_thing_is_kept(flags):
             if d.role == "location"] == ["москва"] and len(answers) == 1
     drinks = moves_on_records(one("что пьёт Маша?"), read("Маша пьёт кофе", "Маша пьёт квас"),
                               single=frozenset({("жить", "location")}))
-    assert len([m for kind, m in drinks if kind == "answer"]) == 2
+    # each by itself, or both in one where the parts of a line are read
+    assert sorted(d.argument.head.lemma for kind, m in drinks if kind == "answer"
+                  for d in m.dependencies if d.role.endswith("direct_object")) == ["квас", "кофе"]
 
 
 TIMUR = "Тимур врёт"

@@ -1268,11 +1268,13 @@ class ContinuousCognitionService:
         """Night, by server (Н6, flag only): the server's own word vectors are recounted from the
         messages people wrote there, at most once a day. They say which words are used alike,
         never what is true; nothing transfers between servers."""
-        from debilgi.config import thought_image_enabled
+        from debilgi.cognition import word_weight
+        from debilgi.config import thought_image_enabled, thought_weight_enabled
         from debilgi.language import distributional
 
         vectors, images = distributional.enabled(), thought_image_enabled()
-        if not vectors and not images:
+        weights = thought_weight_enabled()
+        if not vectors and not images and not weights:
             return 0
         running = getattr(self, "_vector_task", None)
         if running is not None and not running.done():
@@ -1282,7 +1284,8 @@ class ContinuousCognitionService:
             "('MESSAGE_CREATED', 'MESSAGE_REPLIED') ORDER BY guild_id")
         stale = [row[0] for row in guilds
                  if (vectors and distributional.stale(row[0]))
-                 or (images and distributional.stale_images(row[0]))]
+                 or (images and distributional.stale_images(row[0]))
+                 or (weights and word_weight.stale(row[0]))]
         if not stale:
             return 0
 
@@ -1296,6 +1299,8 @@ class ContinuousCognitionService:
                         await distributional.rebuild(self._database, guild_id)
                     if images and distributional.stale_images(guild_id):
                         await distributional.rebuild_images(self._database, guild_id)
+                    if weights and word_weight.stale(guild_id):
+                        await word_weight.rebuild(self._database, guild_id)
                 except Exception:
                     logger.exception("sleep=word_vectors_failed guild=%s", guild_id)
 
