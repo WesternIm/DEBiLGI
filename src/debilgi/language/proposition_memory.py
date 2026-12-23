@@ -1217,7 +1217,12 @@ class PropositionMemory:
             "ORDER BY d.observed_at DESC LIMIT 512",
             (event.guild_id, event.utc_timestamp.isoformat(), *patterns),
         )
-        return hedge_words(r["content"] or "" for r in rows)
+        from debilgi.config import thought_parts_enabled
+
+        # where nobody has said one yet (a new server), a guess is still said as a guess and not
+        # kept back as if nothing were known
+        return hedge_words(r["content"] or "" for r in rows) or (
+            (("наверное", 1),) if thought_parts_enabled() else ())
 
     async def _observe_meanings(self, event: Event, text: str) -> None:
         records = extract_meanings(text, event.event_id, structure=event.meaning)
