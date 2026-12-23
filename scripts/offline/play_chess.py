@@ -2,8 +2,9 @@
 
     python scripts/offline/play_chess.py [file]
 
-It knows only the rules. The first time it plays with itself for a minute or two, to learn what the
-pieces are worth, and keeps that in the file (chess_mind.json.gz by default).
+It was given only the rules. What the pieces are worth it learned from games with itself, kept in
+chess_mind.json.gz beside this script (what three who practised apart agree on). Given a file that
+is not there yet, it learns anew, which takes several minutes, and keeps it there.
 """
 
 from __future__ import annotations
@@ -28,13 +29,14 @@ def show(state, me: int) -> None:
 
 
 def main() -> None:
-    kept = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("chess_mind.json.gz")
+    kept = Path(sys.argv[1]) if len(sys.argv) > 1 else (
+        Path(__file__).with_name("chess_mind.json.gz"))
     game = Chess()
     if kept.exists():
-        mind = Mind.load(kept, thoughts=2000)
+        mind = Mind.load(kept, thoughts=1000)
     else:
-        print("Играю сам с собой, чтобы понять, что почём. Минута или две...")
-        mind = Mind(thoughts=2000)
+        print("Играю сам с собой, чтобы понять, что почём. Несколько минут...")
+        mind = Mind(thoughts=1000)
         mind.feel_out(game, 800)
         mind.save(kept)
     white = input("Ты белыми? (да/нет) ").strip().casefold().startswith("д")
