@@ -699,13 +699,17 @@ def read_thoughts(
     if (full := _in_full(text)) is not text:
         # what people mostly write for another word («ток» for «только») may be the word itself:
         # where the line says nothing with the other one, it is read as it is written
-        # (and so it is where the other one leaves the doer unsaid: «Ток увеличился?»)
+        # (and so it is where the other one leaves unsaid what grew: «Ток увеличился?», but not
+        # «Ток проснулся»)
         found = _read_line(full, perspective=perspective, heard=heard, before=before)
         if (found and _doer_said(found, full)) or not _of_its_own(
                 text := _in_full(text, spelled=False), full):
             return found
         written = _read_line(text, perspective=perspective, heard=heard, before=before)
-        return written if not found or written and _doer_said(written, text) else found
+        from debilgi.language.together import changes
+
+        return written if not found or written and all(
+            map(changes, written)) and _doer_said(written, text) else found
     return _read_line(text, perspective=perspective, heard=heard, before=before)
 
 

@@ -108,3 +108,8 @@ def test_one_pair_is_no_answer_to_who_is_the_most():
 def test_off_nothing_of_it_is_read(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_SCALES", "0")
     assert said(LAW) != [LAW]
+
+
+def test_a_word_that_is_mostly_another_is_itself_where_it_grows():
+    assert [t.dependencies[0].argument.head.lemma for t in read_thoughts(
+        "Ток увеличился?", perspective="other")] == ["ток"]

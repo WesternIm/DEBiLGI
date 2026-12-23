@@ -179,8 +179,14 @@ def _change(thought: ClauseThought):
     return None
 
 
+def changes(thought: ClauseThought) -> bool:
+    """Whether it tells that a thing became more or less, and nothing else."""
+    told = _change(thought)
+    return told is not None and told[1] == "большой"
+
+
 _BEFORE = ("у", "по", "с", "о", "за", "раз", "рас", "вы", "")
-_AFTER = ("иться", "ить", "еть", "аться", "ать")
+_AFTER = ("иться", "еть", "аться", "ать")  # what becomes so itself, not what makes another so
 
 
 def _quality_of(verb: str) -> str | None:
@@ -193,17 +199,17 @@ def _quality_of(verb: str) -> str | None:
             if not (verb.startswith(before) and verb.endswith(after)):
                 continue
             root = verb[len(before):len(verb) - len(after)]
-            if len(root) < 4:
+            if len(root) < 4 or root.endswith(("ов", "ев")):  # («рисовать»: no quality of rice)
                 continue
             for form in (root + "е", root + "ее"):  # «меньше», «теплее», «больше»
                 for r in DEFAULT_MORPHOLOGY.parse_word(form):
                     if r.is_known and "COMP" in r.grammemes and r.corrected_form is None:
                         return r.lemma
-            # «увеличиться»: «велик»
-            short = root[:-1] + "к" if root.endswith("ч") else root
-            for r in DEFAULT_MORPHOLOGY.parse_word(short):
-                if r.is_known and "ADJS" in r.grammemes and r.corrected_form is None:
-                    return "большой" if r.lemma in {"великий", "большой"} else r.lemma
+            # «увеличиться»: «велик», which is «большой» in its short form
+            if root.endswith("ч") and any(
+                    r.lemma in {"великий", "большой"} and "ADJS" in r.grammemes
+                    for r in DEFAULT_MORPHOLOGY.parse_word(root[:-1] + "к")):
+                return "большой"
     return None
 
 
