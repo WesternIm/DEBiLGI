@@ -185,7 +185,8 @@ class Reflex:
     def _see(self, frame: Iterable[Seen]) -> list[_Thing]:
         """Which seen thing is which; gives back those that are gone or are another kind now."""
         frame, changed = list(frame), []
-        pairs = sorted((math.hypot((s.x - x) / s.size[0], (s.y - y) / s.size[1]), i, j)
+        pairs = sorted((math.hypot((s.x - x) / s.size[0], (s.y - y) / s.size[1])
+                        + min(1.0, math.dist(s.look, t.look)), i, j)
                        for i, t in enumerate(self.things)
                        for x, y in (self.lead.place(t.path, 1 + t.out),)
                        for j, s in enumerate(frame))

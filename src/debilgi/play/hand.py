@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from debilgi.play.chain import Chain
 from debilgi.play.reflex import Felt, Reflex, _solved
 from debilgi.play.sight import Seen
 
@@ -206,10 +207,14 @@ class Driver:
     thrown: tuple | None = None  # (when it lands, how long it was, its pushes, from where)
     odd: int = 0  # throws one after another that ended far from where they were to
     now: int = 0
+    rest: int = 0  # till then the pushes of a throw that was given up are on their way
     log: list = field(default_factory=list)  # of each throw: how far off it ended, in sizes
 
     def begin(self) -> None:
         self.reflex.begin()
+        if isinstance(self.reflex, Chain):
+            self.reflex.down = False
+        self.rest = 0
         self.gone, self.queue, self.goal, self.thrown = (0.0, 0.0), deque(), None, None
         self.hand.sent.extend([(0.0, 0.0)] * (LATEST + 2))
         self.before = []
@@ -235,7 +240,7 @@ class Driver:
         """What is seen and felt now; gives a push and whether to press."""
         frame, felt, dice = tuple(frame), tuple(felt), dice or random.Random(0)
         self.now += 1
-        stand = [(s.x - pointer[0], s.y - pointer[1], s.look) for s in frame]
+        stand = [(s.x - pointer[0], s.y - pointer[1], s.look, s.size) for s in frame]
         self.hand.learn(self._bends(stand))
         self.before = [*self.before[-1:], stand]
         push, press = (0.0, 0.0), False
@@ -257,7 +262,9 @@ class Driver:
             return []
         out = []
         one, two = self.before
-        for x, y, look in stand:
+        # what lies under the pointer may go along with it, and tells of the hand only when alone
+        apart = [s for s in stand if math.hypot(s[0] / s[3][0], s[1] / s[3][1]) > 1]
+        for x, y, look, _ in apart or stand:
             last = _nearest(two, x, y, look)
             first = last and _nearest(one, 2 * last[0] - x, 2 * last[1] - y, look)
             if first:
@@ -272,13 +279,20 @@ class Driver:
             self.reflex.orders[0] = replace(self.reflex.orders[0], x=px, y=py)
         self.reflex.look((replace(s, x=s.x - pointer[0] + px, y=s.y - pointer[1] + py)
                           for s in frame), felt)
+        if isinstance(self.reflex, Chain):
+            self.reflex.follow(px, py)
+            if self.reflex.upset and not self.press:
+                self.queue.clear()
+                self.goal = self.thrown = None
+                self.rest = self.now + self.hand.late
+            self.reflex.upset = False
         if self.queue:
             push = self.queue.popleft()
             return push, self._pressed_with(push)
         if self.thrown and self.now >= self.thrown[0]:
             self._landed()
         self.reflex.steady = not any(map(any, self.hand.sent))
-        if self.thrown or self.reflex.orders:
+        if self.thrown or self.reflex.orders or self.now < self.rest:
             return (0.0, 0.0), False
         if self.goal is None or self.goal[0] not in self.reflex.things or self.goal[0].out:
             self.goal = self.reflex.wish(dice)
@@ -292,7 +306,7 @@ class Driver:
         nx, ny = thing.path[-1]
         own = ((x - nx) / late, (y - ny) / late)
         far = math.hypot((x - px) / thing.size[0], (y - py) / thing.size[1])
-        if self.reflex.body.reach(far) >= SURE and self.miss * far * 2 > far:
+        if self.goal[1] and self.reflex.body.reach(far) >= SURE and self.miss * far * 2 > far:
             return (0.0, 0.0), self._pressed_with(None)  # it stands on it already
         self.queue.extend(self.hand.throw(x - px, y - py, own))
         self.was = nx, ny
@@ -300,7 +314,7 @@ class Driver:
             len(self.queue) - 1 + late)
         if not self.queue:
             return (0.0, 0.0), False
-        self.press = self.reflex.body.reach(self.miss * far) >= SURE
+        self.press = self.goal[1] is not None and self.reflex.body.reach(self.miss * far) >= SURE
         self.thrown = self.now + len(self.queue) - 1 + late, far, list(self.queue), (
             nx - px, ny - py)
         push = self.queue.popleft()
@@ -360,7 +374,7 @@ class Driver:
             self.reflex.begin()  # where things are, it reckoned by a hand it did not know
             self.gone, self.goal = (0.0, 0.0), None
             return
-        if self.press or thing.out:
+        if self.press or thing.out or self.goal[1] is None:
             self.goal = None
 
 
