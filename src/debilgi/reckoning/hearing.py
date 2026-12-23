@@ -92,7 +92,8 @@ def told_of(thought: ClauseThought, numbers: Mapping[str, int]) -> Told | None:
             return None
         (role, thing), many = some[0], None
     # «отдал Оле 2»: a bare number stands by whoever it was said after
-    bare = any(w.part_of_speech == "mark" and w.surface.isdigit() for w in thing.postmodifiers)
+    bare = any(w.part_of_speech == "mark" and w.surface.isdigit() for w in thing.postmodifiers
+               ) or thing.head.part_of_speech == "pronoun"  # («8 он отдал Лёше»)
     own = thing.head.lemma not in {"сколько"} and not bare
     verb = thought.predicate.lemma
     if thought.predicate_class == "copular" or verb == "быть":
@@ -153,7 +154,7 @@ def _sex(person: ConceptArgument) -> str | None:
 def _meant(instead: str, people: list[tuple[str, str | None]]) -> str:
     """Who «он» is: the last one spoken of whom it can be said of."""
     of = _INSTEAD[instead]
-    return next((who for who, sex in reversed(people) if of is None or sex in {of, None}), instead)
+    return next((who for who, sex in reversed(people) if of is None or sex in {of, None}), _ASKED)
 
 
 def went_past(line: str, thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> bool:

@@ -329,7 +329,8 @@ def by_the_same(line: str, thoughts, read, has) -> tuple:
         tokens = analyze_structured_utterance(piece).tokens
         if any(t.lemma in _SUBORDINATE_MARKERS for t in tokens):
             return thoughts  # whose doing it is may be told inside another
-        doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+        doing = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes
+                 ] or [t for t in tokens if t.surface.casefold() == "было"]
         if len(doing) != 1 or "impr" in doing[0].grammemes:
             if doing:
                 who = None
@@ -340,8 +341,13 @@ def by_the_same(line: str, thoughts, read, has) -> tuple:
                  and d.argument.head.surface.casefold() in piece.casefold().split()]
         if doers:
             who = doers[0] if len(own) == 1 else None
+            if who is not None and form.get("tense") == "past" and form.get("gender"):
+                # («Саша нашла»: the doing tells who is meant by a name that is his and hers)
+                who = replace(who, head=replace(who.head, features=tuple(sorted({
+                    **dict(who.head.features), "gender": form["gender"]}.items()))))
             continue
-        if not own and doing[0].lemma == "быть" and re.match(r"(?i)у\s", piece) and len(alone := has(piece)) == 1 and (
+        if not own and doing[0].lemma in {"быть", "было"} and re.match(
+                r"(?i)(?:\w+\s)?у\s", piece) and len(alone := has(piece)) == 1 and (
                 alone[0].clause_kind == "statement"):
             found.append(alone[0])  # («…, а у бабушки было 20 пирожков»: a clause of its own)
             who = None
@@ -367,6 +373,12 @@ def by_the_same(line: str, thoughts, read, has) -> tuple:
         found = [t for t in found if t not in own]  # (it had been taken for the speaker's)
         found.append(replace(told[0], evidence=(*told[0].evidence, SAME_DOER)))
     return tuple(found)
+
+
+def as_told(line: str, thoughts) -> tuple:
+    """The thoughts of a line in the order they are told in."""
+    low = line.casefold()
+    return tuple(sorted(thoughts, key=lambda t: low.find(t.predicate.surface.casefold())))
 
 
 def each_clause(line: str, read) -> tuple:

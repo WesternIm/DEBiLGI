@@ -230,9 +230,11 @@ class Stories:
         moments = [start]
         touched = False
         for told in story:
+            if told.thing is None and told.many is not None:
+                raise NotTold(told.verb)  # so many of what?
             if told.thing != asked.thing:
                 continue
-            if not told.holders and told.each is None:
+            if told.each is None and (not told.holders or _ASKED in {h for _, h in told.holders}):
                 raise NotTold(f"{told.verb}: {told.thing}")  # whose they are was not said
             for where, holder in _places(told):
                 if holder != who:

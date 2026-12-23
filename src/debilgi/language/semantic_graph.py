@@ -789,6 +789,10 @@ def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
     asked = read_thoughts(f"Пять {rest[1]}", perspective=perspective)
     if not asked and (put := _done_first(rest[1])):
         asked = read_thoughts(put, perspective=perspective)  # («Сколько билетов купила Оля?»)
+    if not asked and (words := rest[1].rstrip(" ?").split())[2:]:
+        # («Сколько у Оли осталось шаров?»: the number stands by its thing)
+        asked = read_thoughts(" ".join([
+            words[0].capitalize(), *words[1:-1], "пять", words[-1]]) + "?", perspective=perspective)
     whole = re.sub(r"(?i)\s*\b(вместе|всего)\b", "", rest[1])
     if len(asked) != 1 and whole != rest[1]:
         asked = read_thoughts(f"Пять {whole}", perspective=perspective)
@@ -1003,7 +1007,7 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
         thoughts = read_in_parts(text, conditioned, analyze_structured_utterance,
                                  _said_to_speaker, perspective)
     if thoughts and thought_parts_enabled():
-        from debilgi.language.left_out import by_the_same, each_clause, said_through
+        from debilgi.language.left_out import as_told, by_the_same, each_clause, said_through
         from debilgi.language.line_core import things_not_names
         from debilgi.language.soundness import sound
         from debilgi.language.unread_parts import nothing_lost, of_several, owed
@@ -1041,6 +1045,8 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
                 conditioned(said)), lambda said: read_thoughts(said, perspective=perspective))
         kept = tuple(t for t in thoughts if t in recalled or t in kept) + tuple(
             t for t in kept if t not in thoughts)
+        if len(kept) > len(thoughts) and not recalled:
+            kept = as_told(line, kept)
         if len(sentences) > 1 and not recalled:
             # a sentence that gave nothing beside the others is read as it would be alone
             held = [{w for x in (t.predicate, *(d.argument.head for d in t.dependencies))
