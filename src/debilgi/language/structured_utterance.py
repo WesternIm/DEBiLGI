@@ -337,6 +337,28 @@ def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = Fa
     return names[0]
 
 
+def _named_by_a_quality(tokens, readings):
+    """«Алая — роза», «Алая растение?»: a word that tells a quality is no attribute of a thing it
+    is parted from, or that it doesn't agree with; it is what someone or something is called."""
+    from debilgi.config import thought_parts_enabled
+
+    said = [i for i, token in enumerate(tokens) if token[:1].isalnum()]
+    if not thought_parts_enabled() or len(said) != 2 or said[0] != 0:
+        return None
+    one, what = readings[0], readings[said[1]]
+    if one is None or what is None or [
+            one.part_of_speech, one.case, one.number, what.part_of_speech, what.case] != [
+                "adjective", "nominative", "singular", "noun", "nominative"] or (
+                    "Apro" in one.grammemes):
+        return None
+    if said[1] == 1 and (one.gender == what.gender or what.number != "singular"):
+        return None
+    if said[1] > 1 and tokens[1] not in {"—", "–", "-"}:
+        return None
+    return replace(one, lemma=one.surface_form, part_of_speech="noun", animacy="animate",
+                   grammemes=(one.grammemes - {"ADJF", "Qual"}) | {"NOUN", "Name", "anim"})
+
+
 def _analyze_structure(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
@@ -362,6 +384,9 @@ def _analyze_structure(
         if named is not readings[index]:
             readings[index] = named
             switched.add(index)
+    if opening and (named := _named_by_a_quality(sentence.tokens, readings)) is not None:
+        readings[0] = named
+        switched.add(0)
     verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
     if whole:  # «суп начал остывать»: a doing and what it leads to are no two doings
         verbs = [i for i in verbs if "INFN" not in readings[i].grammemes]
@@ -571,6 +596,10 @@ def _analyze_structure(
         )
         clauses.append(frame)
         role_updates = _roles_for_frame(frame)
+        if frame.predicate_index is None and len(role_updates) == 2 and len(
+                frame.subject_indices) == len(frame.predicate_complement_indices) == 1:
+            one, what = frame.subject_indices[0], frame.predicate_complement_indices[0]
+            mutable_cards[what] = _what_one_is(mutable_cards[one], mutable_cards[what])
         for index in range(start, end):
             card = mutable_cards[index]
             role_name = role_updates.get(index, card.semantic_role)
@@ -1248,6 +1277,24 @@ def _another_is_done_to(cards, content_indices, predicate_index: int) -> bool:
         index > predicate_index and cards[index].part_of_speech == "noun"
         and cards[index - 1].part_of_speech == "number"
         and (index - 1 == predicate_index + 1) for index in content_indices)
+
+
+def _what_one_is(one: TokenInterpretation, what: TokenInterpretation) -> TokenInterpretation:
+    """«Глеб человек»: of one living thing the other says what it is, where its form can say that
+    («рота солдат» is of a thing, and stays as it was)."""
+    from debilgi.config import thought_parts_enabled
+
+    if (not thought_parts_enabled() or what.part_of_speech != "noun"
+            or _feature(what, "case") == "nominative" or [
+                _feature(one, f) for f in ("case", "number", "animacy")] != [
+                    "nominative", "singular", "animate"]):
+        return what
+    said = next((r for r in DEFAULT_MORPHOLOGY.parse_word(what.surface)
+                 if r.lemma == what.lemma and r.case == "nominative"
+                 and r.number == "singular"), None)
+    return what if said is None else replace(
+        what, grammatical_features=tuple(sorted(said.features().items())),
+        grammemes=tuple(sorted(said.grammemes)))
 
 
 def _subject_index(

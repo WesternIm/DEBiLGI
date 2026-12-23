@@ -26,6 +26,7 @@ from debilgi.reckoning.heaps import Tree, Turns, find, trees, unlike
 NOW, START, NOTHING = "now", "start", "nothing"
 _ASKED = "?"
 EACH = "каждый"
+FROM = "from"  # the place in a doing of the one heap it may have been out of
 _PROBES = (211, 340, 517)  # what a letter may be, to see whether anything hangs on it
 
 
@@ -137,7 +138,9 @@ def _plainly(story, asked: Told) -> tuple[tuple[Told, ...], Told]:
             asked = replace(asked, each=others.pop(), holders=())
     if asked.unit:
         return story, asked
+    story, takers = _taken_from(story, asked)
     owners = {h for t in story if t.thing == asked.thing and not t.unit for _, h in t.holders}
+    owners -= takers - {h for _, h in asked.holders}
     bare = [t for t in story if t.thing == asked.thing and not t.holders and not t.unit]
     if asked.holders and len(asked.holders) == 1:
         # «В автобусе ехало 20. На остановке вышли 6»: the stop is no heap of people
@@ -153,6 +156,25 @@ def _plainly(story, asked: Told) -> tuple[tuple[Told, ...], Told]:
     return tuple(replace(t, holders=(("", whose),)) if t in bare or (
         t.thing == asked.thing and {h for _, h in t.holders} & passing) else t for t in story), (
             asked if asked.holders else replace(asked, holders=(("", whose),)))
+
+
+def _taken_from(story: tuple[Told, ...], asked: Told) -> tuple[tuple[Told, ...], set[str]]:
+    """«В корзине 24 яйца. Повар взял 5 яиц»: where one heap of them was told of, and someone who
+    was told to have none did something with some, that heap has a place in his doing too
+    (``FROM``); what is done to it from there is learnt as for any other place. And who they are."""
+    heaps, takers, out = set(), set(), []
+    for told in story:
+        if told.thing == asked.thing and not told.unit and told.many is not None:
+            doer = told.holders[0][1] if len(told.holders) == 1 and (
+                told.holders[0][0] == "subject") else None
+            if doer and told.place == "direct_object" and not told.lasts and len(heaps) == 1 and (
+                    doer not in heaps) and told.beside is None:
+                takers.add(doer)
+                told = replace(told, holders=(*told.holders, (FROM, *heaps)))
+            else:
+                heaps |= {h for _, h in told.holders}
+        out.append(told)
+    return tuple(out), takers
 
 
 @dataclass
@@ -369,6 +391,9 @@ class Stories:
         place, who = _places(asked)[0]
         if asked.beside:
             return self._how_far(story, asked)
+        story = tuple(replace(t, holders=tuple(h for h in t.holders if h[0] != FROM)) if any(
+            p == FROM for p, _ in t.holders) and f"{t.verb}/{FROM}" not in self.effects else t
+            for t in story)  # (whether it is out of that heap, nobody told)
         effect = self._effect(place, asked)
         same = [t for t in story if t.thing == asked.thing and t.place == asked.place
                 and not t.unit and (place, who) in _places(t)]
@@ -469,6 +494,9 @@ class Stories:
                 had |= {h for _, h in places}
                 continue
             for where, holder in places:
+                if len(places) == 1 and holder not in had and self.effects.get(
+                        f"{told.verb}/{FROM}", NOTHING) != NOTHING:
+                    return where  # (out of one of two heaps, or how much was not heard)
                 does = self._effect(where, told)
                 if does is None:
                     if not told.lasts:

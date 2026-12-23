@@ -1340,12 +1340,17 @@ class SafeMentionReplyService:
                 from debilgi.config import (
                     thought_dispute_enabled,
                     thought_numbers_enabled,
+                    thought_parts_enabled,
                     thought_revision_enabled,
                 )
+                from debilgi.language.left_out import WHO_BEFORE
 
                 if thought_numbers_enabled() and "сколько" in context.written_prompt.casefold():
                     context = replace(
                         context, own_lines=await self._proposition_memory.own_lines(event))
+                if thought_parts_enabled() and WHO_BEFORE.search(context.written_prompt):
+                    context = replace(context, lines_before=(
+                        await self._proposition_memory.lines_before(event)))
                 if thought_dispute_enabled() or thought_revision_enabled():
                     # (dispute) where people here keep one thing: another thing there, even
                     # without «нет», says otherwise
@@ -1357,6 +1362,9 @@ class SafeMentionReplyService:
                 # (surprise) how the agent's own guesses with this person came out
                 context = replace(context, reasoning_record=(
                     await self._semantic_assimilation.dialogue_learning.reasoning_record(event)))
+            from debilgi.language.generative_planner import as_it_stands
+
+            context = as_it_stands(context)
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)
         planning = plan_from_evidence(

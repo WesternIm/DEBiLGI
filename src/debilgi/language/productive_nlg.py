@@ -561,9 +561,11 @@ def realize_thought(
     if called is not None:
         return called
     from debilgi.language.being import said as said_being
+    from debilgi.language.no_doer import said as said_of_none
     from debilgi.language.together import said as said_changing
 
-    if (words := said_being(thought) or said_changing(thought)) is not None:
+    if (words := said_being(thought) or said_changing(thought) or said_of_none(
+            thought)) is not None:
         return (ProductiveSurface(
             text=_close_sentence(thought, words), confidence=thought.confidence,
             role_order=tuple(d.role for d in thought.dependencies), source="being",
@@ -678,6 +680,12 @@ def _roles() -> bool:
     from debilgi.config import thought_roles_enabled
 
     return thought_roles_enabled()
+
+
+def _thought_parts() -> bool:
+    from debilgi.config import thought_parts_enabled
+
+    return thought_parts_enabled()
 
 
 def _thought_content() -> bool:
@@ -1249,6 +1257,12 @@ def _render_argument(
         m.part_of_speech == "number" for m in argument.modifiers)
     if counted:
         head = argument.head.surface  # «два кота», «пять студентов»: the number asks its form
+    if head_features.get("case") == case and _thought_parts() and (
+            argument.head.part_of_speech == "noun" and argument.head.surface.islower()) and any(
+            r.lemma == argument.head.lemma and r.corrected_form is None and r.case == case
+            and r.number == head_features.get("number") == requested.get("number")
+            for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)) and not proper_name:
+        head = argument.head.surface  # «цветы» beside «цветки»: of two such forms the one heard
     if case == "prepositional" and head_features.get("case") == case and (
             argument.preposition in {"в", "на"}) and any(
             r.case == case and r.lemma == argument.head.lemma and r.number == head_features.get(
@@ -1311,8 +1325,19 @@ def _degree_kept(word: ConceptLexeme) -> str:
     return word.surface.casefold() if ("degree", "superlative") in word.features else word.lemma
 
 
+_HARD_START = r"двор|дн[оуа]|сне$|сну$|снах$|рт[уае]|льд|лб[уеа]|мн[еоу]|вс[её]|вся"
+_BEFORE_A_CLUSTER = {
+    "в": re.compile(rf"[вф][^\Wаеёиоуыэюя]|{_HARD_START}"),
+    "с": re.compile(rf"[сзшжщ][^\Wаеёиоуыэюя]|{_HARD_START}"),
+    "к": re.compile(r"мне$|мног|вс[её]|дну$|сну$|льду$"),
+}
+
+
 def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:
     """«о» stands as «об» before a vowel (shared by every realizer)."""
+    if preposition in _BEFORE_A_CLUSTER and _BEFORE_A_CLUSTER[preposition].match(
+            next_word.casefold()):
+        return preposition + "о"  # «во дворе», «со стола», «ко мне»
     if preposition == "о" and next_word[:1].casefold() in "аэиоуы":
         return "об"
     return preposition

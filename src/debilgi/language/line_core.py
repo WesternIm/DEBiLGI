@@ -121,6 +121,19 @@ def _clause_end(tokens, comma: int, relative: bool) -> int:
     return last
 
 
+def _of_one_of(which, before) -> bool:
+    """«Который» is of a thing said before it in its number and gender («деньгу, которые»: none)."""
+    def kinds(token, *parts):
+        return {(r.number, r.gender if r.number == "singular" else None) for r in _readings(token)
+                if r.part_of_speech in parts and r.number}
+
+    said = kinds(which, "adjective", "pronoun")
+    things = [t for t in before if t.part_of_speech == "noun"]
+    return not said or any(
+        {(n, g) for n, g in said if (n, g) in own or (n, None) in own} for t in things
+        if (own := kinds(t, "noun"))) or "plural" in {n for n, _ in said} and len(things) > 1
+
+
 def _spans(tokens, sure_only: bool):
     """What may be folded: (first token, last + 1), in order, none inside another."""
     i, found = 1, []
@@ -134,6 +147,8 @@ def _spans(tokens, sure_only: bool):
             describes = any(r.part_of_speech == "participle" and r.features().get("case")
                             for r in _readings(after[0])[:1])
             thing = next((t for t in reversed(tokens[:i]) if t.part_of_speech == "noun"), None)
+            refers = refers and _of_one_of(next(t for t in after if t.lemma == "который"),
+                                           tokens[:i])
             if thing is not None and (refers or describes and {
                     c for c, _ in _forms(after[0], "participle")} & {
                     c for t in tokens[:i] for c, _ in _forms(t, "noun")}):
@@ -381,9 +396,13 @@ def unknown_names(text: str, structure) -> dict[str, str]:
 def _left_to_do_it(reads, tokens, word) -> bool:
     """«Бильге живёт в Омске», «Где живёт Бумын?»: no dictionary holds the name, as it is guessed
     it could not do what is said, and nothing else in the line could: so it is the doer."""
-    if not reads or any(r.is_known and not r.corrected_form for r in reads) or any(
-            r.case == "nominative" and r.number == "singular" for r in reads):
+    if not reads or any(r.is_known and not r.corrected_form for r in reads):
         return False
+    one_form = all("Fixd" in r.grammemes for r in reads)  # («Дарси»: any case may be meant)
+    if not one_form and any(r.case == "nominative" and r.number == "singular" for r in reads):
+        return False
+    # («Лок»: like no word there is)
+    unlike_any = one_form or not any(r.part_of_speech for r in reads)
     others = [t for t in tokens if t.index != word.index and t.surface.isalpha()]
     said = [t for t in others if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
     if len(said) != 1 or any(t.index == word.index - 1 and t.part_of_speech == "preposition"
@@ -391,10 +410,26 @@ def _left_to_do_it(reads, tokens, word) -> bool:
         return False
     how = dict(said[0].grammatical_features)
     # (of what was, «я» may be left out: «Сабаке купил корм», «Вчера звонил Бильге»)
-    return how.get("number") == "singular" and how.get("tense") != "past" and (
-        how.get("person") == "third") and not said[0].lemma.endswith("ся") and not any(
-        r.case == "nominative" for t in others if t.part_of_speech in {"noun", "pronoun"}
+    past = how.get("tense") == "past" and unlike_any and not _small_talk(word.surface) and (
+        # («Вчера купил Дарси хлеб»: for whom it was, maybe)
+        not one_form or word.index < said[0].index) and (
+        how.get("gender") in {"masculine", "feminine"})
+    return how.get("number") == "singular" and (past or how.get("tense") != "past" and (
+        how.get("person") == "third")) and not said[0].lemma.endswith("ся") and not any(
+        r.case == "nominative" and not (past and r.number != how["number"])
+        for t in others if t.part_of_speech in {"noun", "pronoun"} and not (
+            # («за локоть», «открыл файл»: it stands behind another word, or is what is opened)
+            past and (_governed(tokens, t.index) or t.index > said[0].index and any(
+                o.case == "accusative" and o.lemma == t.lemma for o in _readings(t))))
         for r in _readings(t))
+
+
+def _small_talk(word: str) -> bool:
+    """What people say in passing («кароч»), and no name."""
+    from debilgi.language.heard_forms import form_key, heard
+
+    book = heard()
+    return book is not None and form_key(word) in book.small | book.asides | book.odd
 
 
 def _many_for_one(reads, tokens, word) -> bool:

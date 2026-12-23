@@ -39,6 +39,9 @@ def _many(argument: ConceptArgument, numbers: Mapping[str, int]) -> tuple[int | 
             return n, True
     if argument.head.lemma == "сколько":
         return _ASKED, True
+    if argument.head.part_of_speech == "number":  # («нашла ещё 2»)
+        said = argument.head.surface
+        return (int(said) if said.isdigit() else _number(said, numbers)), True
     return None, False
 
 
@@ -168,7 +171,7 @@ def tells(thought: ClauseThought, numbers: Mapping[str, int]) -> tuple[Told, ...
     for role, thing, many in counted:
         # «отдал Оле 2»: a bare number stands by whoever it was said after
         bare = any(w.part_of_speech == "mark" and w.surface.isdigit() for w in thing.postmodifiers
-                   ) or thing.head.part_of_speech == "pronoun"  # («8 он отдал Лёше»)
+                   ) or thing.head.part_of_speech in {"pronoun", "number"}  # («8 он отдал Лёше»)
         own = thing.head.lemma not in {"сколько"} and not bare
         who = tuple(sorted(
             (f"{r} {a.preposition or ''}".strip(), a.head.lemma) for r, a in (
