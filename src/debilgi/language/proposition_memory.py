@@ -1400,8 +1400,10 @@ class PropositionMemory:
                     if key not in map(proposition_key, read):
                         # («Не все птицы летают»: the «не» is of «все», and lost with it the
                         # line would be told as its opposite)
+                        # («кипит при температуре выше 100»: so only under that condition)
                         thought = None if read or not thought.negated and any(
-                            s.operator == "negation" for s in thought.scopes) else next(
+                            s.operator == "negation" for s in thought.scopes) or any(map(
+                                conditional, read_thoughts(line, perspective="user"))) else next(
                             iter(sound((thought,), line, turned_thought)), None)
                 # («разводит кур, собак и свиней»: all that is told, not only the first of it)
                 thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)

@@ -28,7 +28,11 @@ class NotTold(Exception):
 
 
 class CannotBe(Exception):
-    """The story cannot be: something was taken that was not there."""
+    """The story cannot be: something was taken that was not there. ``told``: by which doing."""
+
+    def __init__(self, what: str, told: Told | None = None) -> None:
+        super().__init__(what)
+        self.told = told
 
 
 @dataclass(frozen=True)
@@ -227,7 +231,7 @@ class Stories:
             raise NotTold(place)
         start = Tree("start")
         now, letters, equations = start, itertools.count(), []
-        moments = [start]
+        moments = [(start, None)]
         touched, changes = False, []  # (where in what doing, how many)
         for told in story:
             if told.thing is None and told.many is not None:
@@ -255,9 +259,12 @@ class Stories:
                 else:
                     now = does.with_names({"had": now, "n": many})
                     changes.append((where, many))
-                moments.append(now)
+                moments.append((now, told))
         if not touched:
             raise NotTold(f"{who}: {asked.thing}")
+        other = self._through(story, who, asked.thing) if effect != START else None
+        if other is not None:
+            raise NotTold(f"{other.verb}: {other.thing}")
         known = self._settled(equations, moments)
         if effect == NOW:
             wanted = now
@@ -277,6 +284,16 @@ class Stories:
                 raise NotTold(place)
             wanted = turned.with_names({"now": now, "had": start})
         return self._value(wanted, known, f"{who}: {asked.thing}")
+
+    @staticmethod
+    def _through(story, who: str, thing: str | None) -> Told | None:
+        """What was told of the asked thing by way of another one in the same hands: a notebook
+        costs so much, and he bought eight. His heap may be another for it, and how much is not
+        said by any word done to that heap."""
+        dealt = {t.thing for t in story if t.thing != thing and t.many is not None and any(
+            h == who for _, h in t.holders)}
+        return next((t for t in story if t.thing == thing and t.many is not None and (
+            t.each in dealt or dealt & {h for _, h in t.holders})), None)
 
     def _settled(self, equations, moments) -> dict[str, int]:
         """What the letters are, by what was told of the same heap twice."""
@@ -299,9 +316,9 @@ class Stories:
             if {n for t in (one, other) for n in t.names if not n.isdigit()} <= set(known) and (
                     one(known) != other(known)):
                 raise CannotBe("told two ways")
-        for heap in moments:
+        for heap, told in moments:
             if {n for n in heap.names if not n.isdigit()} <= set(known) and heap(known) is None:
-                raise CannotBe("nothing left to take")
+                raise CannotBe("nothing left to take", told)
         return known
 
     @staticmethod

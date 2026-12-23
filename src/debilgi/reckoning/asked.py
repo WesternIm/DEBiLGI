@@ -14,7 +14,13 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
-from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.productive_nlg import (
+    ClauseThought,
+    ConceptArgument,
+    ConceptLexeme,
+    SemanticDependency,
+)
 from debilgi.reckoning.hearing import _INSTEAD, _many, heard, number_words, told_of, went_past
 from debilgi.reckoning.stories import CannotBe, NotTold, Stories, Told
 
@@ -82,20 +88,49 @@ def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
     """The question with the number found, or ``None`` where the story does not give it."""
     if not asks_how_many(question) or (known := lesson()) is None:
         return None
-    told = heard((*(f for f in facts if f.clause_kind == "statement" and not f.negated), question),
-                 known.numbers)
+    facts = [f for f in facts if f.clause_kind == "statement" and not f.negated]
+    told = heard((*facts, question), known.numbers)
     if not told or not told[-1].asks or any(t.asks for t in told[:-1]):
         return None
     try:
         number = known.stories.answer(told[:-1], told[-1])
-    except (NotTold, CannotBe):
+    except NotTold:
         return None
+    except CannotBe as why:
+        return _could_not(why.told, facts, known.numbers)
     return replace(
         question, focus_role=None, clause_kind="statement",
         evidence=(*question.evidence, *_rests_on(question, facts, known.numbers), RECKONED),
         dependencies=tuple(replace(d, argument=_so_many(d.argument, number, (
             "accusative" if d.role == "direct_object" else "nominative")))
                            if d.role == question.focus_role else d for d in question.dependencies))
+
+
+def _could_not(told: Told | None, facts, numbers) -> ClauseThought | None:
+    """«Петя не мог отдать 9 яблок»: the doing the story stumbles on, said not to have been able
+    to be."""
+    from debilgi.language.semantic_graph import proposition_key
+
+    fact = next((f for f in facts if told and (t := told_of(f, numbers)) is not None and (
+        t.verb, t.many, t.holders) == (told.verb, told.many, told.holders)), None)
+    if fact is None or fact.predicate.lemma == "быть" or not any(
+            d.role == "subject" for d in fact.dependencies):
+        return None
+    of = dict(fact.predicate.features)
+    could = DEFAULT_MORPHOLOGY.inflect("мочь", tense="past", number=of.get("number", "singular"),
+                                       **({"gender": of["gender"]} if "gender" in of else {}))
+    if of.get("tense") != "past" or could is None:
+        return None
+    doing = ConceptArgument(ConceptLexeme(fact.predicate.lemma, fact.predicate.lemma, "verb", (
+        ("aspect", of.get("aspect", "")), ("transitivity", of.get("transitivity", "")))))
+    return replace(
+        fact, negated=True, evidence=(f"answer_on:{proposition_key(fact)!r}", RECKONED),
+        predicate=ConceptLexeme("мочь", could, "verb", tuple(sorted({
+            **of, "aspect": "imperfective", "transitivity": "intransitive"}.items()))),
+        dependencies=(*(d for d in fact.dependencies if d.role == "subject"),
+                      SemanticDependency("action_complement", doing),
+                      *(replace(d, head="action_complement") for d in fact.dependencies
+                        if d.role != "subject")))
 
 
 def _rests_on(question: ClauseThought, facts, numbers) -> tuple[str, ...]:
@@ -115,8 +150,6 @@ def unheard(question: ClauseThought, lines, held) -> bool:
     """An amount the person told in one of their ``lines`` (id, text) is in no record of it, and
     it may be of what is asked: what is reckoned without it would be wrong. ``held``: (id, thought)
     of the records."""
-    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-
     if (known := lesson()) is None:
         return True
 

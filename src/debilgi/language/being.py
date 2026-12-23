@@ -128,6 +128,12 @@ def _how_many(line: _Line, i: int, asks: bool):
     at = i if asks else i + 1
     counted = line.reading(at, lambda r: r.part_of_speech == "noun" and r.is_known and (
         r.case == "genitive" or word.isdigit() and r.case == "nominative"))
+    if counted is None and asks and at < len(line.readings) and line.readings[at] and all(
+            r.part_of_speech == "noun" and not r.is_known for r in line.readings[at]):
+        # («Сколько тенге было …»: a word no dictionary holds is counted in the form it has)
+        return ConceptArgument(
+            ConceptLexeme(line.word(at), line.word(at), "noun", _AS_HEARD),
+            (ConceptLexeme("сколько", "сколько", "number"),), grammatical_case="nominative"), at + 1
     if counted is None or line.readings[at][0].part_of_speech != "noun" and (
             counted.score < line.readings[at][0].score):  # («20 пирожков»: as much a thing)
         return None

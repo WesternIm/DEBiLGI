@@ -347,7 +347,7 @@ def read_core(text: str, read, analyze, say_back, perspective: str) -> tuple:
 
 
 # Names no dictionary holds, that keep one form («Лавуазье»), are read as names it does hold.
-_KNOWN_NAMES = ("Дюма", "Гюго", "Верди")
+_KNOWN_NAMES = ("Гюго", "Гёте", "Верди")
 _ONE_FORM = re.compile(r"[А-ЯЁ][а-яё]+(?:ье|ьё|[оуюэиы]|а)$")
 
 

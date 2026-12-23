@@ -1339,6 +1339,14 @@ def _subject_index(
     return max(candidates, key=agreement_score)
 
 
+def _counts(cards, index: int, content: set[int]) -> bool:
+    """(``DEBILGI_THOUGHT_NUMBERS``) A number right before the thing it says how many of."""
+    from debilgi.config import thought_numbers_enabled
+
+    return (cards[index].part_of_speech == "number" and index + 1 in content
+            and cards[index + 1].part_of_speech == "noun" and thought_numbers_enabled())
+
+
 def _complements(
     cards: tuple[TokenInterpretation, ...],
     syntactic_indices: tuple[int, ...],
@@ -1367,6 +1375,9 @@ def _complements(
         if target is None:
             continue
         object_indices = [target]
+        if _counts(cards, target, content_set):
+            object_indices.append(target + 1)  # «с 3 друзьями»: so many of a thing
+            target += 1
         for following in range(target + 1, min(len(cards), target + 3)):
             if following not in content_set:
                 break

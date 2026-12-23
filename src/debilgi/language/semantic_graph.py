@@ -943,14 +943,20 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
         if being := read_being(text, perspective):
             return being
     if thought_parts_enabled():
+        from debilgi.config import thought_conditions_enabled
+        from debilgi.language.applied import as_condition
         from debilgi.language.line_core import named_again, unknown_names, with_names
 
+        conditions = thought_conditions_enabled()
         line = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
         if names := unknown_names(line.text, line):
             return tuple(named_again(t, names) for t in read_thoughts(
                 with_names(line.text, names), perspective=perspective, heard=heard,
                 before=before))
         text = _with_commas(text)
+        if conditions and (put := as_condition(line.text)) != line.text and (
+                found := read_thoughts(put, perspective=perspective, heard=heard, before=before)):
+            return found
         from debilgi.language.left_out import with_doing, with_things
 
         said = text.text if isinstance(text, StructuredUtterance) else text
@@ -2901,6 +2907,7 @@ def moves_on_records(
     way round (``DEBILGI_THOUGHT_WHOLE_LINE``: «Что отменяет приказ?» asks what an order cancels or
     what cancels it), the way that has an answer is the one meant."""
     from debilgi.config import (
+        thought_apply_enabled,
         thought_numbers_enabled,
         thought_parts_enabled,
         thought_whole_line_enabled,
@@ -2917,6 +2924,16 @@ def moves_on_records(
                 question, facts, posed=posed, rules=rules, alike=alike, single=single)
             return told if told and told[0][0] == "answer" and same_number(
                 told[0][1], many, question.focus_role) else (("answer", many),)
+    if thought_numbers_enabled() and thought_apply_enabled():
+        from debilgi.language.applied import supposing
+
+        if (so := supposing(question, facts)) is not None:
+            asked, held, at = so
+            moves = moves_on_records(asked, held, posed=posed, rules=rules, alike=alike,
+                                     single=single)
+            return tuple((kind, thought if conditional(thought) or kind not in {
+                "answer", "guess"} else replace(thought, dependencies=(
+                    *thought.dependencies, at))) for kind, thought in moves)
     if beside(question):
         return asked_of_each(question, lambda part: moves_on_records(
             part, facts, posed=posed, rules=rules, alike=alike, single=single))
@@ -4624,6 +4641,8 @@ def parse_proposition(
         heads = [
             tokens[i] for i in indices if tokens[i].part_of_speech in {"noun", "pronoun", "number"}
         ]
+        counted = len(heads) == 2 and preposition is not None and heads[0].part_of_speech == (
+            "number") and heads[1].index == heads[0].index + 1 and heads.pop(0)
         if len(heads) != 1:
             return False
         head = heads[0]
@@ -4633,7 +4652,7 @@ def parse_proposition(
             if tokens[before] not in modifiers:
                 modifiers.append(tokens[before])
             before -= 1
-        if any(t.part_of_speech != "adjective" for t in modifiers):
+        if any(t.part_of_speech != "adjective" for t in modifiers if t is not counted):
             return False
         dependencies.append(
             SemanticDependency(
@@ -5202,7 +5221,12 @@ def extract_meanings(
     results = []
     parts = thought_parts_enabled()
     if parts:
+        from debilgi.config import thought_conditions_enabled
+        from debilgi.language.applied import as_condition
         from debilgi.language.line_core import named_again, unknown_names, with_names
+
+        if thought_conditions_enabled() and (put := as_condition(text)) != text:
+            return extract_meanings(put, source_event_id, perspective=perspective)
 
         line = structure or analyze_structured_utterance(text)
         if names := unknown_names(text, line):

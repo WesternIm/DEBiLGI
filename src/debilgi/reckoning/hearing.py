@@ -164,15 +164,14 @@ def _meant(instead: str, people: list[tuple[str, str | None]]) -> tuple[str, ...
 def went_past(line: str, thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> bool:
     """An amount of the line is in none of its thoughts: a part of the story was not heard, and
     what is reckoned without it would be wrong."""
-    thoughts = tuple(thoughts)
-    words = {w.surface.casefold() for t in thoughts for d in t.dependencies for w in (
-        d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)}
+    kept = [w for t in thoughts for d in t.dependencies if d.role != "unread" for w in (
+        d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)]
+    words = {w.surface.casefold() for w in kept}
     if any((_number(w, numbers) or 0) > 1 and w not in words
            for w in re.findall(r"[^\W\d_]+", line.casefold())):
         return True
     said = re.findall(r"\d+", line)
-    for word in (w for t in thoughts for d in t.dependencies for w in (
-            d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)):
+    for word in kept:
         for n in re.findall(r"\d+", word.surface):
             if n in said:
                 said.remove(n)
