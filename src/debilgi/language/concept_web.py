@@ -20,7 +20,7 @@ Everything lives in memory: nothing is written to the base, and the live chat do
 from __future__ import annotations
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
@@ -29,10 +29,12 @@ from debilgi.language.marks import (
     Clause,
     LanguageMarks,
     Telling,
+    _thought_role,
     apart,
     falls,
     scene,
     telling_in_russian,
+    told_words,
     whole_clause,
     words,
 )
@@ -150,6 +152,10 @@ class ConceptWeb:
         self.alive: dict[str, bool] = {}  # node → whether it is someone, where that was told
         self._plain: set[str] = set()  # the nodes met with a small first letter: no names
         self._made = 0
+        # how Russian told them: (doing or any, node, role) → (preposition, case); (node, role) →
+        # one or many
+        self._by: dict = defaultdict(Counter)
+        self._number: dict = defaultdict(Counter)
 
     # nodes and their names
 
@@ -244,10 +250,12 @@ class ConceptWeb:
     def _telling(self, line: str, language: str) -> Telling | None:
         """What a line says, in nodes: what a lesson of another language starts from."""
         if language == RUSSIAN:
-            told = telling_in_russian(line)
-            return Telling(tuple(
+            told, tokens = told_words(line)
+            telling = Telling(tuple(
                 (self._russian(lemma, role), role) for lemma, role in told.words),
                 told.negated, told.tense, told.asked, told.state)
+            self._note_said(telling, tokens)
+            return telling
         clause = self._clause(line, language)
         if clause is None:
             return None
@@ -259,6 +267,50 @@ class ConceptWeb:
             if clause.asking and node in self.openings:
                 asked = role
         return Telling(tuple(said), clause.negated, clause.tense, asked, clause.state)
+
+    def _note_said(self, told: Telling, tokens) -> None:
+        """How Russian said it: «идёт по земле», «притесняет людей». The bare role («at») and the
+        bare lemma («человек») do not hold that, and it is for the mouth to say it so again."""
+        deed = next((node for node, role in told.words if role == "doing"), None)
+        small = None
+        for (node, role), token in zip(told.words, tokens, strict=True):
+            if token.part_of_speech == "preposition":
+                small = token.lemma
+            if token.part_of_speech != "noun":
+                continue
+            shape = dict(token.grammatical_features)
+            if shape.get("number"):
+                self._number[node, role][shape["number"]] += 1
+            if small and shape.get("case") not in {None, "nominative"}:
+                for of in (deed, None):
+                    self._by[of, node, role][small, shape["case"]] += 1
+            small = None
+
+    def _as_said(self, deed: str, node: str, role: str) -> tuple[str, str] | None:
+        """The preposition and the case it was told with, best of all in the same doing."""
+        for of in (deed, None):
+            told = self._by.get((of, node, role), Counter()) + self._by.get(
+                (of, node, None), Counter())
+            if told:
+                return max(sorted(told), key=told.get)
+        return None
+
+    def _place_as_said(self, clause: Clause):
+        nodes = {self.word(node, RUSSIAN): node for node, _ in clause.said}
+
+        def place(role: str, has_what: bool, lexeme: ConceptLexeme):
+            name, argument = _thought_role(role, has_what, lexeme)
+            node = nodes.get(lexeme.lemma)
+            if node and argument.preposition and (how := self._as_said(clause.doing, node, role)):
+                argument = replace(argument, preposition=how[0], grammatical_case=how[1])
+            return name, argument
+
+        return place
+
+    def _many(self, node: str, role: str) -> bool:
+        told = self._number.get((node, role)) or sum(
+            (n for (one, _), n in self._number.items() if one == node), Counter())
+        return told["plural"] > told["singular"]
 
     def _russian(self, lemma: str, role: str | None) -> str:
         known = self.node(RUSSIAN, lemma)
@@ -450,7 +502,9 @@ class ConceptWeb:
             if all(self.word(node, RUSSIAN) for node in (
                     clause.doing, *(node for node, _ in clause.said))):
                 said = realize_thought(scene(clause, lambda node, role: ConceptLexeme(
-                    word := self.word(node, RUSSIAN), word, _PART.get(role, "noun")), {}))
+                    word := self.word(node, RUSSIAN), word, part := _PART.get(role, "noun"),
+                    (("number", "plural"),) if part == "noun" and self._many(node, role) else (),
+                    ), {}, self._place_as_said(clause)))
                 if said:
                     return said[0].text
         if answer.node is None:

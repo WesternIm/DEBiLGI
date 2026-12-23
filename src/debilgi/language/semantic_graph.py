@@ -674,9 +674,10 @@ def _in_full(text, *, spelled: bool = True):
 def _apart(text):
     """(``DEBILGI_THOUGHT_APART``) The line with words written together set apart."""
     from debilgi.language.run_together import apart
+    from debilgi.language.same_marks import without_accents
 
     line = text.text if isinstance(text, StructuredUtterance) else text
-    put = apart(line)
+    put = apart(without_accents(line))
     return text if put == line else analyze_structured_utterance(put) if isinstance(
         text, StructuredUtterance) else put
 
@@ -5233,6 +5234,10 @@ def extract_meanings(
 ) -> tuple[MeaningRecord, ...]:
     if isinstance(text, StructuredUtterance):
         structure, text = text, text.text
+    from debilgi.language.same_marks import without_accents
+
+    if (put := without_accents(text)) != text:
+        structure, text = None, put
     from debilgi.config import thought_parts_enabled, thought_scales_enabled
     from debilgi.language.being import state_alone
     from debilgi.language.left_out import SAID_THROUGH

@@ -1,4 +1,5 @@
-"""One mark for what every script writes in its own way: «？», «؟» and «?» all ask.
+"""One mark for what every script writes in its own way: «？», «؟» and «?» all ask; and what
+stands on a letter belongs to its word: «Фи́зика», «بِسْمِ», «हिन्दी» are one word each.
 
 Nothing is listed here: what a mark is, its own name in Unicode says («FULLWIDTH QUESTION MARK»,
 «ARABIC COMMA»).  Letters, digits and small raised signs are left as they are: «x²» is not «x2».
@@ -7,8 +8,10 @@ Nothing is listed here: what a mark is, its own name in Unicode says («FULLWIDT
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 from functools import lru_cache
+from itertools import groupby
 
 _KINDS = {"QUESTION MARK": "?", "EXCLAMATION MARK": "!", "SEMICOLON": ";", "COLON": ":",
           "COMMA": ",", "FULL STOP": "."}
@@ -33,3 +36,35 @@ def _same(mark: str) -> str:
 
 def same_marks(text: str) -> str:
     return _OTHER.sub(lambda found: _same(found[0]), text)
+
+
+def _stands_on_letters(code: int) -> bool:
+    """The signs that are written on another one, but for those that only make an emoji."""
+    return unicodedata.category(chr(code))[0] == "M" and not (
+        0xFE00 <= code <= 0xFE0F or 0x20D0 <= code <= 0x20FF)
+
+
+def _ranges() -> str:
+    signs = (code for code in range(sys.maxunicode + 1) if _stands_on_letters(code))
+    runs = ([code for _, code in run] for _, run in groupby(
+        enumerate(signs), lambda pair: pair[1] - pair[0]))
+    return "".join(f"{chr(run[0])}-{chr(run[-1])}" for run in runs)
+
+
+ON_LETTERS = _ranges()  # for a pattern: what may stand on a letter
+_ON_LETTERS = re.compile(f"[{ON_LETTERS}]+")
+_ON_A_LETTER = re.compile(rf"(?<=\w)[{ON_LETTERS}]+")
+
+
+def bare(word: str) -> str:
+    """The word with nothing on its letters; «й» is a letter, and no «и» with something on it."""
+    return _ON_LETTERS.sub("", unicodedata.normalize("NFC", word))
+
+
+def without_accents(text: str) -> str:
+    """The line as it is written where no one shows which vowel is stressed («Фи́зика»). A letter
+    written as two signs is put together first («и» and its bow are «й»); the vowels and points
+    that Arabic, Hebrew or Hindi write on a letter are no accents and stay."""
+    text = unicodedata.normalize("NFC", text)
+    return _ON_A_LETTER.sub(lambda found: "".join(
+        sign for sign in found[0] if not 214 <= unicodedata.combining(sign) <= 234), text)

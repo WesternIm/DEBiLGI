@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -37,14 +38,15 @@ from debilgi.language.productive_nlg import (
     ConceptLexeme,
     SemanticDependency,
 )
-from debilgi.language.same_marks import same_marks
+from debilgi.language.same_marks import ON_LETTERS, bare, same_marks
 from debilgi.language.structured_utterance import SemanticTime, analyze_structured_utterance
 from debilgi.language.whole_line import place_in
 
 # what a word can be in a thought; «small»: it only helps other words (a preposition, «не», «the»)
 ROLES = ("doing", "who", "what", "to", "at", "from", "with", "about", "whose", "kind", "how",
          "small")
-_WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?|\d+|[^\w\s]", re.U)
+_LETTER = rf"[^\W\d_][{ON_LETTERS}]*"
+_WORD = re.compile(rf"(?:{_LETTER})+(?:['’](?:{_LETTER})+)?|\d+|[^\w\s]", re.U)
 _LETTERS = 3  # the longest ending looked at
 _FREQUENT = 60  # how many of the most heard words can be marks for their neighbours
 _NOTHING = "∅"  # what a word says when nothing in the other telling matches it
@@ -58,7 +60,7 @@ _SURE = 0.4  # a word read with less than this is not read, and neither is its l
 
 
 def words(line: str) -> list[str]:
-    return _WORD.findall(same_marks(line))
+    return _WORD.findall(same_marks(unicodedata.normalize("NFC", line)))
 
 
 def _nothing_parts(pairs) -> bool:
@@ -104,6 +106,7 @@ class Clause:
 # the role a preposition with a case shows in Russian, and the mark Russian says a role with
 _RUSSIAN_SHOWS = {
     ("в", "prepositional"): "at", ("на", "prepositional"): "at", ("у", "genitive"): "at",
+    ("по", "dative"): "at", ("по", "prepositional"): "at",  # («земле» looks the same in both)
     ("в", "accusative"): "to", ("на", "accusative"): "to", ("к", "dative"): "to",
     ("из", "genitive"): "from", ("от", "genitive"): "from", ("с", "genitive"): "from",
     ("с", "instrumental"): "with", ("о", "prepositional"): "about",
@@ -414,6 +417,7 @@ class LanguageMarks:
     def __init__(self) -> None:
         self.frequent: set[str] = set()
         self.heard: Counter = Counter()  # how often each word was met
+        self._bare: dict[str, list[str]] = {}  # with nothing on the letters → as it was met
         self.letters: frozenset[str] = frozenset()  # what those words are written with
         self.pieces = Pieces(whole=True)  # the words it is cut into where nothing parts them
         self.roles_known: list[str] = []
@@ -425,6 +429,7 @@ class LanguageMarks:
         self._deeds: set[str] = set()  # the concepts told as a doing
         self._nobody = _NOBODY
         self._denies: set[str] = set()  # the concept that turns a line round («не»)
+        self._by_word = False  # it is always a word that turns it
         self._little: set[str] = set()  # the concepts that only help others («не»)
         self.states: set[str] = set()  # those of them that are no acts
         self._describe: set[str] = set()  # what is only said of others («добрый»), no thing itself
@@ -435,7 +440,7 @@ class LanguageMarks:
 
     def words(self, line: str) -> list[str]:
         """The words of a line, also of one that is written with nothing between them."""
-        said = words(line)
+        said = [self._as_met(word) for word in words(line)]
         if not thought_apart_enabled():
             return said
         out: list[str] = []
@@ -450,6 +455,16 @@ class LanguageMarks:
                 out.append(run[at:at + len(piece)])
                 at += len(piece)
         return out
+
+    def _as_met(self, word: str) -> str:
+        """«بِسْمِ» and «بسم»: a word met only with other signs on its letters, or with none, is
+        heard as it was met, where all it was met as say one thing."""
+        small = word.casefold()
+        if small in self.heard or not (met := self._bare.get(bare(small))):
+            return word
+        if len(met) > 1 and len({self.concept(one) for one in met}) > 1:
+            return word
+        return max(met, key=lambda one: (self.heard[one], one))
 
     # learning
 
@@ -492,6 +507,11 @@ class LanguageMarks:
         self._denies = {c for c, n in Counter(c for told in denied for c in told).items()
                         if 2 * n > len(denied)} - {
             c for t in tellings if not t.negated for c, _ in t.words}
+        # where each line that denies holds a word that says it, nothing else says it: that one
+        # doing was mostly denied in the lesson is chance
+        self._by_word = bool(denied) and all(
+            any(self.means.get(w.casefold()) in self._denies for w in line.tokens)
+            for line, t in zip(lines, tellings, strict=True) if t.negated)
         self._deeds = {c for t in tellings for c, role in t.words if role == "doing"}
         said_small = {c for t in tellings for c, role in t.words if role == "small"}
         self._little = said_small - {c for t in tellings for c, role in t.words
@@ -514,6 +534,8 @@ class LanguageMarks:
                               if own == "doing" for _, role in telling.words)
         self._fit_all(lines)
         self._fit_whole(lines, tellings)
+        for word in counts:
+            self._bare.setdefault(bare(word), []).append(word)
         return self
 
     def _meanings(self, lines, tellings) -> None:
@@ -831,7 +853,7 @@ class LanguageMarks:
         return whole_clause(Clause(
             doing, said, state=state, kinds=kinds,
             # a word matched to «not» itself says it, however few the lines it was met in
-            negated=self._not.strongest(inside) == "not" or any(
+            negated=not self._by_word and self._not.strongest(inside) == "not" or any(
                 w != doing and self.concept(w) in self._denies for w in spoken),
             tense=None if state else self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))

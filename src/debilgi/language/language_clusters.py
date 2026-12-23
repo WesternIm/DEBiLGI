@@ -22,10 +22,13 @@ import heapq
 import math
 import random
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
-_WORD = re.compile(r"[^\W\d_]+", re.U)
+from debilgi.language.same_marks import ON_LETTERS, bare
+
+_WORD = re.compile(rf"(?:[^\W\d_][{ON_LETTERS}]*)+", re.U)
 # two groups are one language when talks across them are at least this share as alike as talks
 # within the looser one (checked at 0.4 and 0.5: the same languages either way)
 _ACROSS_LEAST = 0.4
@@ -46,7 +49,8 @@ _SURE = 0.6
 
 
 def words(line: str) -> list[str]:
-    return [w.casefold() for w in _WORD.findall(line)]
+    """What is on the letters is left out: with it and without it is one language."""
+    return [bare(w.casefold()) for w in _WORD.findall(unicodedata.normalize("NFC", line))]
 
 
 def _grams(word: str) -> list[str]:
