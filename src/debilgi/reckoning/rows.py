@@ -36,6 +36,7 @@ class Found:
     way: Tree | None = None
     given: tuple[tuple[str, int], ...] = ()
     proved: bool = False
+    # (a way that is not proved is a guess: the row was walked all the same, and it agreed)
     steps: int = 0  # deeds done by hand on the small rows
     thrown: int = 0  # guesses that missed
 
@@ -80,17 +81,35 @@ def _own(cases: int, numbers: Iterable[int] = (1, 2)) -> dict[str, tuple[int, ..
 
 def goes_by(terms: list[int]) -> Callable[[int, int], int | None] | None:
     """How a row goes on, from what is seen of it: (the one before, its place) -> the next. By the
-    simplest way there is; where two as simple would part further on, it is not known."""
+    simplest way there is. It is not known where two as simple part further on, or where the way
+    is made of more pieces than there are steps to see it by: some such way fits any numbers."""
     if len(terms) < 3:
         return None
-    before, after = terms[:-1], tuple(terms[1:])
-    names = {"before": tuple(before), "place": tuple(range(2, len(terms) + 1)),
-             **_own(len(before)), "gap": (abs(terms[1] - terms[0]),) * len(before)}
-    values = {"1": 1, "2": 2, "gap": abs(terms[1] - terms[0])}
-    fit = next((t for t, v in _ways_to(names, 3) if v == after), None)
-    if fit is None:
+    after = tuple(terms[1:])
+    seen, gap = len(after), abs(terms[1] - terms[0])
+    # (two made-up cases more, so that ways that only look the same so far are told apart)
+    names = {"before": (*terms[:-1], 5040, 55440), "place": (*range(2, len(terms) + 1), 12, 30),
+             **_own(seen + 2), "gap": (gap,) * (seen + 2)}
+    fit: list[Tree] = []
+
+    def goes(tree: Tree, last: int, place: int) -> int | None:
+        return tree({"before": last, "place": place, "1": 1, "2": 2, "gap": gap})
+
+    for tree, values in _ways_to(names, min(3, seen)):
+        if fit and len(tree) > len(fit[0]):
+            break
+        if values[:seen] == after and (
+                "before" in tree.names or goes(tree, 0, 1) == terms[0]):
+            fit.append(tree)  # (what goes by the place alone tells the first one too)
+
+    if not fit:
         return None
-    return lambda last, place: fit({"before": last, "place": place, **values})
+    ahead = {tree: terms[-1] for tree in fit}
+    for place in range(len(terms) + 1, len(terms) + 9):
+        ahead = {t: None if last is None else goes(t, last, place) for t, last in ahead.items()}
+        if len(set(ahead.values())) > 1:
+            return None
+    return lambda last, place: goes(fit[0], last, place)
 
 
 def short_way(whole_of: Callable[[int], tuple[dict[str, int], int] | None],
@@ -122,16 +141,17 @@ def whole_row(terms: list[int], last: int | None, way: Way) -> Found | None:
     (``None``: the terms are all there is)."""
     if (goes := goes_by(terms)) is None:
         return None
-    row, up = [terms[0]], terms[1] > terms[0]
-    while len(row) < len(terms) if last is None else row[-1] != last:
-        after = goes(row[-1], len(row) + 1)
-        if after is None or len(row) > FAR or last is not None and (
-                after == row[-1] or (after > last if up else after < last)):
-            return None  # it never comes to the last one
-        row.append(after)
-    if last is None and row != terms or len(row) < len(terms):
-        return None
-    last, small, wholes, steps = row[-1], [terms[0]], [terms[0]], 0
+    gap = terms[1] - terms[0]
+    steady = _steady(goes, terms[0], gap)
+    if last is not None and steady and gap:  # how long it is has a short way too
+        many = _how_long(terms[0], abs(gap), last, up=gap > 0) or 0
+        if many < len(terms):
+            return None
+    else:
+        if (row := _walked(terms, last, goes)) is None:
+            return None
+        many, last = len(row), row[-1]
+    small, wholes, steps = [terms[0]], [terms[0]], 0
 
     def by_hand(n: int) -> tuple[dict[str, int], int] | None:
         nonlocal steps
@@ -144,16 +164,55 @@ def whole_row(terms: list[int], last: int | None, way: Way) -> Found | None:
             steps += 1
         return {"many": n, "first": small[0], "last": small[n - 1]}, wholes[n - 1]
 
-    asked = {"many": len(row), "first": row[0], "last": last}
-    short, missed = short_way(by_hand, asked) if len(row) >= LONG else (None, 0)
-    if short is None:  # no short way was seen: one by one, then
-        whole = row[0]
-        for one in row[1:]:
-            whole = way(whole, one)
-        return None if whole is None else Found(whole, len(row), steps=len(row) - 1, thrown=missed)
-    whole = short({**asked, "1": 1, "2": 2})
-    return Found(whole, len(row), short, tuple(asked.items()),
-                 _grows_so(short, terms, goes, way), steps, missed)
+    asked = {"many": many, "first": terms[0], "last": last}
+    short, missed = short_way(by_hand, asked) if many >= LONG else (None, 0)
+    whole = None if short is None else short({**asked, "1": 1, "2": 2})
+    if short is not None and steady and _grows_so(short, terms, way):
+        return Found(whole, many, short, tuple(asked.items()), True, steps, missed)
+    # no short way was seen, or it is only a guess that has not missed yet: one by one, then
+    if (row := _walked(terms, last, goes)) is None:
+        return None
+    walked = row[0]
+    for one in row[1:]:
+        walked = way(walked, one)
+    if walked is None:
+        return None
+    if whole != walked:
+        short, missed = None, missed + (whole is not None)
+    return Found(walked, many, short, tuple(asked.items()), steps=many - 1, thrown=missed)
+
+
+def _walked(terms: list[int], last: int | None, goes) -> list[int] | None:
+    """The row one by one up to ``last`` (or all that is written); ``None``: it never comes
+    there."""
+    row, up = [terms[0]], terms[1] > terms[0]
+    while len(row) < len(terms) if last is None else row[-1] != last:
+        after = goes(row[-1], len(row) + 1)
+        if after is None or len(row) > FAR or last is not None and (
+                after == row[-1] or (after > last if up else after < last)):
+            return None
+        row.append(after)
+    return None if last is None and row != terms or len(row) < len(terms) else row
+
+
+def _steady(goes, first: int, gap: int) -> bool:
+    """Whether every one is so much more than the one before."""
+    return all(goes(first + (k - 2) * gap, k) == first + (k - 1) * gap
+               for k in (*range(2, 12), 97, 1000) if first + (k - 1) * gap >= 0)
+
+
+def _how_long(first: int, gap: int, last: int, up: bool) -> int | None:
+    """How many there are in a steady row, by its ends; tried on small ones as any other way."""
+    base = first if up else first + (GUESS + TRY) * gap  # (a small one must have where to go down)
+
+    def small(n: int) -> tuple[dict[str, int], int]:
+        far = base + (n - 1) * gap if up else base - (n - 1) * gap
+        return {"span": abs(far - base), "gap": gap}, n
+
+    if last != first and (last > first) != up:
+        return None
+    return (way := short_way(small, asked := {"span": abs(last - first), "gap": gap})[0]) and way(
+        {**asked, "1": 1, "2": 2})
 
 
 # why it is so
@@ -188,14 +247,11 @@ def _kind(way: Way) -> str | None:
         if way(a, b) == c), None)
 
 
-def _grows_so(tree: Tree, terms: list[int], goes, way: Way) -> bool:
-    """Right for a row of one, and with one more in the row it is more by just that one: then it
-    is right for a row of any length. Told only of rows whose every one is so much more than the
-    one before."""
+def _grows_so(tree: Tree, terms: list[int], way: Way) -> bool:
+    """Right for a row of one, and with one more in a steady row it is more by just that one: then
+    it is right for a row of any length."""
     gap = terms[1] - terms[0]
-    steady = all(goes(terms[0] + (k - 2) * gap, k) == terms[0] + (k - 1) * gap
-                 for k in (*range(2, 12), 97, 1000) if terms[0] + (k - 1) * gap >= 0)
-    if _kind(way) != "+" or not steady:
+    if _kind(way) != "+":
         return False
     n, first = {1: Fraction(1)}, {0: Fraction(terms[0])}
 
@@ -209,3 +265,37 @@ def _grows_so(tree: Tree, terms: list[int], goes, way: Way) -> bool:
     more = {p: then.get(p, Fraction()) - now.get(p, Fraction()) for p in {*now, *then}}
     grows = {p: a for p, a in more.items() if a} == {p: a for p, a in added.items() if a}
     return grows and sum(now.values()) == terms[0]
+
+
+def why(
+        found: Found, terms: list[int], letter: str,
+) -> tuple[Tree, list[tuple[Tree, Tree]]] | None:
+    """Why the short way is right for a row of any length: (the last one of a row so long, what is
+    the same as what): it is right for a row of one, and one more in the row adds just that one."""
+    if not found.proved:
+        return None
+    ways = {_kind(way): way for way in WAYS}
+    first, gap = terms[0], terms[1] - terms[0]
+
+    def made(sign: str, one: Tree, other: Tree) -> Tree:
+        return Tree(way=ways[sign], left=one, right=other)
+
+    def last(before: int) -> Tree:  # so much stands before the first step
+        long = Tree(letter)
+        far = long if abs(gap) == 1 else made("*", long, Tree(str(abs(gap))))
+        if gap == 0:
+            return Tree(str(first))
+        if gap < 0:
+            return made("-", Tree(str(before)), far)
+        return far if not before else made(
+            "+" if before > 0 else "-", far, Tree(str(abs(before))))
+
+    def whole(length: Tree, end: Tree) -> Tree:
+        return found.way.with_names({"many": length, "first": Tree(str(first)), "last": end})
+
+    end, added = last(first - gap), last(first)
+    one = Tree("1")
+    return end, [
+        (Tree(str(first)), whole(one, Tree(str(first)))),
+        (made("+", whole(Tree(letter), end), added),
+         whole(made("+", Tree(letter), one), added))]

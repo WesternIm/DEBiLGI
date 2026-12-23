@@ -16,6 +16,7 @@ from debilgi.reckoning.heaps import Tree
 from debilgi.reckoning.signs import NotKnown, Signs
 
 WRITTEN = "written:"
+_ANY = "n"  # a row of any length is so long
 _PART = re.compile(r"\d+|[^\W\d_]+|\S")
 _OPENS, _ENDS = frozenset("«\"'„“"), frozenset("?!.,;:»\"'”…")
 
@@ -134,6 +135,43 @@ def long_row(text: str, known: Signs) -> str | None:
     done by a short way where one is found. ``""``: a row, but how it goes on is not known."""
     from debilgi.reckoning import rows
 
+    row = _row(text, known)
+    if not row:
+        return row
+    terms, last, one = row
+    whole = rows.whole_row(terms, last, known.means[one])
+    if whole is None:
+        return "" if last is not None else None
+    said = f" {one} ".join([*map(str, terms[:3]), "…", str(terms[-1] if last is None else last)])
+    way = "" if whole.way is None else f" {known.same} " + known.say(whole.way.with_names(
+        {name: Tree(str(many)) for name, many in whole.given}))
+    return f"{said}{way} {known.same} {whole.whole}"
+
+
+def why(said: str) -> str | None:
+    """Why what was said of a row is so, in signs, where the bot has a proof of it: what a row of
+    any length comes to, that it is so for one, and that one more adds just that one."""
+    from debilgi.reckoning import rows
+
+    if (known := signs()) is None or not known.same:
+        return None
+    row = _row(said.split(f" {known.same} ")[0], known)
+    if not row or (found := rows.whole_row(*row[:2], known.means[row[2]])) is None or (
+            told := rows.why(found, row[0], _ANY)) is None:
+        return None
+    (terms, _, one), (last, same) = row, told
+    end = known.say(last) if last.way is None else f"({known.say(last)})"
+    long = f" {one} ".join([*map(str, terms[:3]), "…", end])
+    return "; ".join(f"{a} {known.same} {b}" for a, b in (
+        (long, known.say(found.way.with_names(
+            {"many": Tree(_ANY), "first": Tree(str(terms[0])), "last": last}))),
+        *((known.say(left), known.say(right)) for left, right in same)))
+
+
+def _row(text: str, known: Signs) -> tuple[list[int], int | None, str] | str | None:
+    """The first ones of a written row, the last one if it is told, and its sign."""
+    from debilgi.reckoning import rows
+
     sign = "|".join(map(re.escape, known.means))
     found = re.search(rf"(?<![\w.,/^)])\d+(?:\s*(?:{sign})\s*\d+)+(?![\w(]|[.,]\d)", text)
     if found is None:
@@ -155,14 +193,7 @@ def long_row(text: str, known: Signs) -> str | None:
             _stands_alone(text[:found.start()], -1) and _stands_alone(rest, 0)) or re.search(
                 r"\d", text[:found.start()] + rest):
         return ""
-    (one,) = signs_in
-    whole = rows.whole_row(terms, last, known.means[one])
-    if whole is None:
-        return "" if last is not None else None
-    said = f" {one} ".join([*map(str, terms[:3]), "…", str(terms[-1] if last is None else last)])
-    way = "" if whole.way is None else f" {known.same} " + known.say(whole.way.with_names(
-        {name: Tree(str(many)) for name, many in whole.given}))
-    return f"{said}{way} {known.same} {whole.whole}"
+    return terms, last, signs_in.pop()
 
 
 def _named(word: str) -> int | None:

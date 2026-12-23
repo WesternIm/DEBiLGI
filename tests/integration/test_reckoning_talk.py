@@ -37,6 +37,9 @@ def talk(tmp_path, monkeypatch):
     (["F = m * a. m = 5, a = 10. Чему равно F?"], "F = 50"),
     (["а = б + в, как найти б в этой формуле?"], "б = а - в"),
     (["Сколько будет 2.5 * 4?"], None),
+    # its own sum it can show the ground of
+    (["1 + 3 + 5 + … + 99 = ?", "Почему?"], "1 + 3 + 5 + … + (n * 2 - 1) = n * n; 1 = 1 * 1; "
+     "n * n + (n * 2 + 1) = (n + 1) * (n + 1)"),
 ])
 async def test_a_sum_from_the_ear_to_the_mouth(talk, said, answer):
     async with talk() as chat:
