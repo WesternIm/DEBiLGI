@@ -34,6 +34,7 @@ from debilgi.reckoning.stories import CannotBe, NotTold, Stories, Told
 
 ENV_LESSON = "DEBILGI_RECKONING_LESSON"
 RECKONED = "reckoned"
+_POINTS_BACK = frozenset({"он", "она", "оно", "они"})
 _ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -183,8 +184,10 @@ def unheard(question: ClauseThought, lines, held) -> bool:
     def may_be(word: str) -> set[str]:
         return {r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(word)}
 
+    # (not «я» and «ты»: every line of a person's own names them)
     asked = set().union(*(may_be(d.argument.head.surface.casefold())
-                          for d in question.dependencies))
+                          for d in question.dependencies
+                          if d.argument.head.part_of_speech != "pronoun"))
     kept: dict[str, list[ClauseThought]] = {}
     for source, thought in held:
         kept.setdefault(source, []).append(thought)
@@ -195,7 +198,10 @@ def unheard(question: ClauseThought, lines, held) -> bool:
         named = bool(words & asked)
         does = any(r.part_of_speech == "verb" for w in re.findall(r"[^\W\d_]+", text.casefold())
                    for r in DEFAULT_MORPHOLOGY.parse_word(w)[:1])
-        if "?" not in text and does and (named or about) and source not in kept and any(
+        # (a line said after that, by itself, goes on about it where it does what amounts change
+        # by, or points back: «Съел почти все», «Они сгнили»; «Спать хочу» does neither)
+        goes_on = about and bool(words & (known.stories.effects.keys() | _POINTS_BACK))
+        if "?" not in text and does and (named or goes_on) and source not in kept and any(
                 not read_thoughts(s, perspective="user") for s in re.split(
                     r"(?<=[.!?])\s+", text) if re.search(r"\w", s)):
             return True  # («Он съел почти все груши», and no word of it was understood)
@@ -210,6 +216,37 @@ def unheard(question: ClauseThought, lines, held) -> bool:
         if words & asked or words & set(_INSTEAD):
             return True
     return False
+
+
+def changed_since(question: ClauseThought, told: list[ClauseThought]) -> bool:
+    """After the last amount told of what is asked («У Пети 10 груш.»), something was done with it
+    with no number to it («Груши сгнили.», «Петя съел почти все.»): how many there are now is not
+    told. ``told``: in the order it was told."""
+    if (known := lesson()) is None:
+        return False
+    named = {d.argument.head.lemma for d in question.dependencies}
+    things = {d.argument.head.lemma for d in question.dependencies
+              if any(m.lemma == "сколько" for m in d.argument.modifiers)}
+
+    def heads(thought):
+        return {d.argument.head.lemma for d in thought.dependencies}
+
+    def counted(thought):
+        return any(dict(d.argument.head.features).get("count") or any(
+            m.part_of_speech == "number" or m.lemma in known.numbers
+            for m in d.argument.modifiers) for d in thought.dependencies)
+
+    since = max((i for i, t in enumerate(told) if t.predicate.lemma == "быть" and counted(t)
+                 and things & heads(t)), default=None)
+    if since is None:
+        return False
+    return any(
+        t.clause_kind == "statement" and not t.negated and not counted(t)
+        and dict(t.predicate.features).get("tense") == "past" and any(
+            r.aspect == "perfective" for r in DEFAULT_MORPHOLOGY.parse_word(t.predicate.surface)
+            if r.lemma == t.predicate.lemma)
+        and (things & heads(t) or t.predicate.lemma in known.stories.effects and named & heads(t))
+        for t in told[since + 1:])
 
 
 def _so_many(thing: ConceptArgument, number: int, place: str) -> ConceptArgument:

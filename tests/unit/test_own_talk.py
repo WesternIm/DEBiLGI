@@ -161,3 +161,30 @@ def test_a_spoilt_layer_does_nothing_to_the_words_it_knew() -> None:
             written_for={"любит": "сыр", "купила": "чай"}, small=("живёт",),
             said={"любит": 60, "купила": 60, "живёт": 60}, built_at="spoilt")):
         assert [read_thoughts(line, perspective="other") for line in lines] == before != [()] * 3
+
+
+def test_a_way_of_asking_shown_in_talk_teaches_when_the_answer_comes_out() -> None:
+    from debilgi.reckoning import abilities
+
+    def talk(guild_id, *shown):
+        day = (TODAY - timedelta(days=2)).isoformat()
+        own_talk.grow(guild_id, [(day, n % 2, line) for n, line in enumerate(
+            line for pair in shown for line in pair)], TODAY)
+        with own_talk.heard_on(guild_id):
+            return abilities.answered("Бумси: 10, 20, 30")
+
+    assert talk(1, ("Бумси: 2, 4, 6, 8", "10"), ("бумси 5, 6, 7", "8!")) == "10, 20, 30, 40"
+    assert talk(2, ("Бумси: 2, 4, 6, 8", "11"), ("бумси 5, 6, 7", "3")) is None  # not so
+    assert talk(3, ("Бумси: 2, 4, 6, 8", "10")) is None  # once is too little
+    with own_talk.heard_on(4):
+        assert abilities.answered("Бумси: 10, 20, 30") is None  # it was shown elsewhere
+
+
+def test_what_is_shown_wrong_on_purpose_does_not_unteach() -> None:
+    from debilgi.reckoning import abilities
+
+    day = (TODAY - timedelta(days=2)).isoformat()
+    own_talk.grow(1, [(day, 1, line) for n in range(30)
+                      for line in (f"Продолжи ряд: 1, {n + 2}, 9", str(n + 12))], TODAY)
+    with own_talk.heard_on(1):
+        assert abilities.answered("Продолжи ряд: 1, 3, 5, 7") == "1, 3, 5, 7, 9"

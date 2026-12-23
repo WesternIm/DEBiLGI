@@ -325,3 +325,21 @@ def test_a_lesson_heard_with_other_ears_is_learnt_anew(monkeypatch):
         asked.lesson()
     assert solve(asked.lesson().stories, "У Пети 3 яблока. У Оли 2 яблока.",
                  "Сколько яблок у Пети и Оли вместе?") == "5"
+
+
+def test_a_persons_other_lines_are_no_part_of_the_story():
+    (question,) = read("Сколько у меня яблок?")
+    facts = [("e1", t) for t in read("У меня 5 яблок.")]
+    heard = [("e1", "У меня 5 яблок."), ("e2", "Я очень много читаю ваще такие штуки"),
+             ("e3", "Спать хочу")]
+    assert not asked.unheard(question, heard, facts)
+    assert asked.unheard(question, [*heard, ("e4", "Я съел почти все яблоки.")], facts)
+
+
+@pytest.mark.parametrize(("since", "changed"), [
+    ("Груши сгнили.", True), ("Петя съел 3 груши.", False), ("Петя любит груши.", False),
+    ("Петя уснул.", False),
+])
+def test_what_was_done_with_it_since_makes_the_amount_told_unknown(since, changed):
+    (question,) = read("Сколько груш у Пети?")
+    assert asked.changed_since(question, [*read("У Пети 10 груш."), *read(since)]) is changed

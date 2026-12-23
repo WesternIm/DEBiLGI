@@ -120,6 +120,32 @@ def is_a(fact: ClauseThought) -> tuple[ConceptArgument, str] | None:
     return replace(one, modifiers=() if _of_all(one) else one.modifiers), kind.head.lemma
 
 
+def _of_kinds_told(facts):
+    """«Все вороны чёрные» may be of «ворона» and of «ворон»: where someone is told to be the one
+    and no one the other, it is of that one."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    kinds = {link[1] for f in facts if not f.negated and (link := is_a(f)) is not None}
+
+    def meant(fact: ClauseThought) -> ClauseThought:
+        thing = _role(fact, "subject")
+        if (thing is None or thing.head.part_of_speech != "noun" or thing.head.lemma in kinds
+                or dict(thing.head.features).get("number") != "plural"):
+            return fact
+        may = {r.lemma: r for r in DEFAULT_MORPHOLOGY.parse_word(thing.head.surface.casefold())
+               if r.part_of_speech == "noun" and r.lemma in kinds and r.number == "plural"}
+        if len(may) != 1:
+            return fact
+        (lemma, read), = may.items()
+        head = replace(thing.head, lemma=lemma, features=tuple(sorted({
+            **dict(thing.head.features), "gender": read.gender}.items())))
+        return replace(fact, dependencies=tuple(
+            replace(d, argument=replace(thing, head=head)) if d.role == "subject" else d
+            for d in fact.dependencies))
+
+    return tuple(map(meant, facts)) if kinds else facts
+
+
 def _of_all(thing: ConceptArgument) -> bool:
     return len(thing.modifiers) == 1 and thing.modifiers[0].lemma in _EVERY
 
@@ -320,7 +346,7 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
     from debilgi.language.held_thoughts import asserted
     from debilgi.language.semantic_graph import conditional, proposition_key
 
-    facts = asserted(told)
+    facts = _of_kinds_told(asserted(told))
     under, doings = [], {question.predicate.lemma}
     rest = [(t, _parts_of(_role(t, "condition").head.surface)) for t in told
             if conditional(t) and t.clause_kind == "content"]
