@@ -1,0 +1,39 @@
+"""A name whose forms are not known is said as it was heard, one and not many."""
+
+from __future__ import annotations
+
+import pytest
+
+from debilgi.language.concept_web import _PART
+from debilgi.language.marks import Clause, scene
+from debilgi.language.productive_nlg import ConceptLexeme, _strange_name, realize_thought
+
+
+def _said(doing: str, *said: tuple[str, str]) -> str:
+    thought = scene(Clause(doing, said, False, "past"), lambda word, role: ConceptLexeme(
+        word, word, _PART.get(role, "noun")), {})
+    return realize_thought(thought)[0].text
+
+
+@pytest.fixture(autouse=True)
+def _on(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT", "all")
+
+
+@pytest.mark.parametrize("words, text", [
+    ((("бумын", "who"), ("отюкен", "at")), "Бумын сидел в отюкене."),
+    ((("бильге", "who"), ("отюкен", "at")), "Бильге сидел в отюкене."),
+    ((("ковальски", "who"), ("город", "at")), "Ковальски сидел в городе."),
+])
+def test_one_stays_one(words, text) -> None:
+    assert _said("сидеть", *words) == text
+
+
+def test_what_one_goes_into_is_a_place() -> None:
+    assert _said("прийти", ("каган", "who"), ("отюкен", "to")) == "Каган пришёл в отюкен."
+    assert _said("прийти", ("каган", "who"), ("город", "to")) == "Каган пришёл в город."
+
+
+def test_known_words_are_no_strange_names() -> None:
+    assert not [w for w in ("дети", "люди", "часы", "ножницы", "волосы", "каган", "марина",
+                            "петров", "отюкен") if _strange_name(w)]

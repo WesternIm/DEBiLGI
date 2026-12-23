@@ -321,11 +321,13 @@ def _of_letters(known: Signs, lines: list[str], letters: set[str], around: str) 
     if len(lines) == 1:
         line, held = lines[0], {p for p in lines[0].split() if p.isalpha()}
         if len(held) == 1:
+            _asked_for(around, letters)  # («m = 5. Чему равно F?»: not of this one)
             found = known.reckon(line)
             return None if found is None else f"{held.pop()} {known.same} {found}"
         asked = _asked_for(around, letters)
         if asked and line.startswith(f"{asked} {known.same} "):
-            return line
+            # it says how to find it; asked how many it is, there is more to be told
+            return line if _asks_how(around) else _missing(known, [line], {asked})
         return known.turned(line, asked) if asked else None
     asked = _asked_for(around, letters)
     given: dict[str, int] = {}
@@ -352,7 +354,17 @@ def _of_letters(known: Signs, lines: list[str], letters: set[str], around: str) 
             told.add(name)
     worked = set(given) - told
     asked = asked or (next(iter(worked)) if len(worked) == 1 else None)
+    if asked and asked not in given and not _asks_how(around):
+        return _missing(known, left, {asked, *given})
     return f"{asked} {known.same} {given[asked]}" if asked in worked else None
+
+
+def _missing(known: Signs, lines: list[str], had: set[str]) -> str | None:
+    """«z = a + b, чему равно z?» → «a = ?, b = ?»: the letters it would have to be told, but for
+    those that a line gives by others."""
+    given = had | {line.split()[0] for line in lines if line.split()[1] == known.same}
+    free = [p for line in lines for p in line.split() if p.isalpha() and p not in given]
+    return ", ".join(f"{one} {known.same} ?" for one in dict.fromkeys(free)) or None
 
 
 def _asked_for(around: str, letters: set[str]) -> str | None:
@@ -371,6 +383,11 @@ def _asked_for(around: str, letters: set[str]) -> str | None:
                          for w in re.findall(r"(?<!\w)[^\W\d_](?!\w)", around)):
         raise NotKnown(around)  # («чему равно d?»: of that one nothing was told)
     return apart.pop() if len(apart) == 1 else None
+
+
+def _asks_how(around: str) -> bool:
+    """«как найти S?» asks for the way, «чему равно S?» for how many it is."""
+    return "как" in re.findall(r"[^\W\d_]+", around.casefold())
 
 
 def _asks(word: str) -> bool:
