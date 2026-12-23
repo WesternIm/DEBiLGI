@@ -116,3 +116,18 @@ def test_a_place_is_no_word_of_approval(monkeypatch):
     assert lexical_valence("я весь день сижу на работе") is None
     assert lexical_valence("это рабочий план") == 1.0
     lexical_valence.cache_clear()
+
+
+@pytest.mark.parametrize("line", [
+    "Все врачи умные. Олег врач.", "Все волки — звери. Рекс — волк.",
+    "Все дубы — деревья. Кряж — дуб.", "Все розы — цветы. Алая — роза.",
+])
+async def test_a_rule_beside_its_fact_is_kept_as_much_as_alone(memory, monkeypatch, line):
+    from debilgi.config import THOUGHT_FLAGS
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    memory, database = memory
+    await observe(memory, database, msg(1, line))
+    kept = await database.fetchall("SELECT thought_json FROM meaning_claims")
+    assert len(kept) == 2

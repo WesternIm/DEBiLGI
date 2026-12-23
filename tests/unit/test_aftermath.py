@@ -36,6 +36,9 @@ def answer(story, question):
     ("Денис взял мяч.|Денис пошёл в сад.", "У кого мяч?", "мяч у дениса"),
     ("Денис взял мяч.|Денис пошёл в сад.|Денис пошёл в школу.", "Где мяч?", "мяч в школе"),
     ("Лена поставила чашку на стол.", "Где чашка?", "чашка на столе"),
+    ("Лена взяла книгу.|Лена в саду.", "Где книга?", "книга в саду"),
+    ("Лена взяла зонт.|Лена зашла в вагон.|Лена вышла из вагона.", "Где зонт?", "зонт у лены"),
+    ("Лена в комнате.|Лена подошла к окну.", "Где Лена?", "лена в комнате"),
 ])
 def test_a_thing_is_where_the_last_doing_left_it(story, question, said):
     assert answer(story, question) == ("answer", said)
@@ -46,6 +49,7 @@ def test_a_thing_is_where_the_last_doing_left_it(story, question, said):
     ("Денис дома.|Денис ушёл.", "Где Денис?"),
     ("Лена взяла зонт.|Лена потеряла зонт.", "У кого зонт?"),
     ("Лена взяла зонт.|Лена оставила зонт в парке.", "У кого зонт?"),
+    ("Денис в пещере.|Денис пошёл к озеру.", "Где Денис?"),
     ("Денис не пошёл в сад.", "Где Денис?"),
     ("Денис пойдёт в сад.", "Где Денис?"),
 ])
@@ -141,3 +145,34 @@ def test_what_is_of_a_quality_is_of_its_kind():
 def test_a_name_of_one_form_is_the_one_who_does():
     (told,) = read_thoughts("Дарси притянула сына к себе.", perspective="other")
     assert {d.role: d.argument.head.surface for d in told.dependencies}["subject"] == "Дарси"
+
+
+def test_where_a_doing_ends_it_only_at_times_nothing_is_known_any_more():
+    assert answer("Лена дома.|Лена пошла к двери.", "Лена дома?")[0] == "unknown"
+    assert answer("Лена дома.|Лена ушла.", "Лена дома?") == ("answer", "не лена дома")
+
+
+def test_what_is_ones_own_is_only_maybe_where_one_is():
+    assert answer("У Лены кот.|Лена в школе.", "Где кот?") == ("guess", "кот в школе")
+
+
+@pytest.mark.parametrize("line, one, what", [
+    ("Глеб человек.", "глеб", "человек"), ("Алая — роза.", "алая", "роза"),
+    ("Алая растение?", "алая", "растение"),
+])
+def test_who_someone_is_is_heard(line, one, what):
+    (told,) = read_thoughts(line, perspective="other")
+    assert {d.role: d.argument.head.lemma for d in told.dependencies} == {
+        "subject": one, "predicate_complement": what}
+
+
+@pytest.mark.parametrize("line", ["Рота солдат.", "Алая роза.", "Красная машина."])
+def test_a_thing_and_what_it_is_of_or_like_tell_nothing(line):
+    assert read_thoughts(line, perspective="other") == ()
+
+
+def test_of_two_forms_of_a_word_the_one_heard_is_said():
+    from debilgi.language.productive_nlg import realize_thought
+
+    (told,) = read_thoughts("Все цветы — растения.", perspective="other")
+    assert "Все цветы растения." in {one.text for one in realize_thought(told)}

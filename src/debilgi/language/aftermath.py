@@ -25,6 +25,7 @@ _ENOUGH = 3  # so many different doings that all go one way speak for a new one
 # they may stand by any doing and are looked at only where a case hangs on them
 _BESIDES = frozenset({"manner", "time", "frequency", "degree", "topic", "indirect_object"})
 _NOTHING = None
+_OPEN = object()
 FOLLOWS = "follows"
 ALONG = "along"  # it is there only because the one who has it is
 
@@ -48,6 +49,7 @@ class After:
     places: tuple[Place, ...] = ()
     negated: bool = False
     undoes: str | None = None  # the role in the line of whatever it was so of
+    maybe: bool = False  # it went so in some cases only: what was so is not known any more
     like: ClauseThought | None = field(default=None, compare=False)
 
 
@@ -163,11 +165,11 @@ def learn(cases) -> Lesson:
         if _tells_of(doing, state) and (seen := _seen(doing, state, before)) is not None:
             way, follows = seen
             met[way][doing.predicate.lemma].add(follows if so else _NOTHING)
-    known = {way: {verb: next(iter(f)) for verb, f in by.items() if len(f) == 1}
+    known = {way: {verb: one for verb, f in by.items() if (one := _agreed(f)) is not _OPEN}
              for way, by in met.items()}
     shared = {}
     for way, by in known.items():
-        every = set(by.values())
+        every = {None if f and f.maybe else f for f in by.values()}
         if len(every) == 1 and len(by) >= _ENOUGH and None not in every:
             shared[way] = next(iter(every))
     found = Lesson(known, shared)
@@ -176,6 +178,15 @@ def learn(cases) -> Lesson:
         for tie in _gone_along(story, state, found):
             ties[tie].add(so)
     return replace(found, along=frozenset(t for t, went in ties.items() if went == {True}))
+
+
+def _agreed(found: set):
+    """What the cases of one doing told one way come to."""
+    if len(found) == 1:
+        return next(iter(found))
+    ends = found - {_NOTHING}
+    # («пошла к двери» and is still at home, «пошла к реке» and is not)
+    return replace(*ends, maybe=True) if len(ends) == 1 and next(iter(ends)).undoes else _OPEN
 
 
 def _tells_of(doing: ClauseThought, state: ClauseThought) -> bool:
@@ -249,6 +260,8 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
             out = [t for t in out if _whereabouts(t) != _whereabouts(fact)
                    or FOLLOWS not in t.evidence]
         out.append(fact)
+        if _whereabouts(fact):  # «Соня взяла книгу. Соня в саду.»: and the book with her
+            out = _with_those_along(out, known, (FOLLOWS, "rule:applied"))
         if (fact.clause_kind != "statement" or fact.negated or fact.predicate.lemma == "быть"
                 or "guess" in fact.evidence or any(
                     d.role in {"condition", "unread"} for d in fact.dependencies)
@@ -274,6 +287,9 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
                     continue
                 if thing and _whereabouts(t) == thing.head.lemma:
                     stood[proposition_key(replace(t, negated=False))] = t
+            if after.maybe:
+                out = [t for t in out if t not in stood.values()]
+                stood = {}
             out += [replace(t, negated=True, evidence=marks) for t in stood.values()
                     if not t.negated]
         elif (state := _made(after, fact)) is not None:
@@ -309,6 +325,8 @@ def _with_those_along(facts: list[ClauseThought], known: Lesson, marks) -> list[
             continue
         with_whom = stood.get((_parts(state)[1].head.lemma, "location"))
         had = stood.get((thing, "location"))
+        if with_whom is None and had is not None and ALONG in had.evidence:
+            facts = [t for t in facts if t is not had]  # it went from there with the one who has it
         if with_whom is None or role == "location" or had is not None and (
                 _parts(had)[1] == _parts(with_whom)[1]):
             continue
@@ -316,9 +334,19 @@ def _with_those_along(facts: list[ClauseThought], known: Lesson, marks) -> list[
         facts.append(replace(with_whom, dependencies=tuple(
             replace(d, argument=_parts(state)[0]) if d.role == "subject" else d
             for d in with_whom.dependencies), evidence=tuple(dict.fromkeys((
-                *marks, ALONG, *(m for t in (state, with_whom) for m in t.evidence
-                          if m == "guess" or m.startswith("answer_on:")))))))
+                *marks, ALONG, *(m for t in (state, with_whom) for m in _rests_on(t)),
+                # («у Маши кот»: he is hers, which is not to say that he is with her)
+                *(() if FOLLOWS in state.evidence else ("guess",)))))))
     return facts
+
+
+def _rests_on(state: ClauseThought) -> list[str]:
+    """The records a state is known by: those it follows from, or the one that told it."""
+    from debilgi.language.semantic_graph import proposition_key
+
+    if FOLLOWS not in state.evidence:
+        return [f"answer_on:{proposition_key(state)!r}"]
+    return [m for m in state.evidence if m == "guess" or m.startswith("answer_on:")]
 
 
 def _whereabouts(thought: ClauseThought) -> str | None:

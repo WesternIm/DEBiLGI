@@ -682,6 +682,12 @@ def _roles() -> bool:
     return thought_roles_enabled()
 
 
+def _thought_parts() -> bool:
+    from debilgi.config import thought_parts_enabled
+
+    return thought_parts_enabled()
+
+
 def _thought_content() -> bool:
     from debilgi.config import thought_content_enabled
 
@@ -1251,6 +1257,12 @@ def _render_argument(
         m.part_of_speech == "number" for m in argument.modifiers)
     if counted:
         head = argument.head.surface  # «два кота», «пять студентов»: the number asks its form
+    if head_features.get("case") == case and _thought_parts() and (
+            argument.head.part_of_speech == "noun" and argument.head.surface.islower()) and any(
+            r.lemma == argument.head.lemma and r.corrected_form is None and r.case == case
+            and r.number == head_features.get("number") == requested.get("number")
+            for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)) and not proper_name:
+        head = argument.head.surface  # «цветы» beside «цветки»: of two such forms the one heard
     if case == "prepositional" and head_features.get("case") == case and (
             argument.preposition in {"в", "на"}) and any(
             r.case == case and r.lemma == argument.head.lemma and r.number == head_features.get(

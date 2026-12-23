@@ -374,6 +374,13 @@ def _asks_only(text: str) -> bool:
     return bool(clauses) and all(c.clause_kind == "question" for c in clauses)
 
 
+def _concluded(records) -> list:
+    """What facts read the older way tell. A question without «?» («че делаешь») was once stored
+    as a fact; it must not come back as a report about the one asked (stage 4.32)."""
+    return [t for r in records if not (thought_content_enabled() and _asks_only(r.text))
+            for t in r.conclusions]
+
+
 def meaning_key(thought, canonical=None) -> str:
     return json.dumps(
         proposition_key(thought, signed=False, canonical=canonical),
@@ -1487,8 +1494,10 @@ class PropositionMemory:
             sentences = sentences_of(_written(event) or structure.text)
             held = {proposition_key(t) for t in thoughts}
             for sentence in sentences if 1 < len(sentences) <= 12 else ():
-                for t in self._told_in(replace(
-                        event, payload={**event.payload, "content": sentence})):
+                part = replace(event, payload={**event.payload, "content": sentence})
+                # («Все врачи умные. Олег врач.»: the rule beside its fact is told as much as alone)
+                for t in self._told_in(part) or _concluded(
+                        r for r in extract_meanings(sentence, event.event_id) if r.kind == "fact"):
                     if proposition_key(t) not in held:
                         held.add(proposition_key(t))
                         thoughts.append(t)
@@ -1513,12 +1522,8 @@ class PropositionMemory:
             (event.event_id,),
         )
         if not thoughts:
-            records = [meaning_from_data(json.loads(row["record_json"])) for row in legacy]
-            if thought_content_enabled():
-                # A question without «?» («че делаешь») was once stored as a legacy fact; it
-                # must not come back as a report about the one asked (stage 4.32).
-                records = [r for r in records if not _asks_only(r.text)]
-            thoughts.extend(t for record in records for t in record.conclusions)
+            thoughts.extend(_concluded(
+                meaning_from_data(json.loads(row["record_json"])) for row in legacy))
         if thought_parts_enabled() and thoughts:
             thoughts = await self._of_whom_before(event, thoughts)
         from debilgi.language.lexicon import LexiconService

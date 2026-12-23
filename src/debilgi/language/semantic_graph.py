@@ -5051,16 +5051,20 @@ def _possessors(tokens, clause) -> dict[int, tuple[int, ...]]:
     owned: dict[int, tuple[int, ...]] = {}
     nouns = {t.index for t in tokens if t.part_of_speech == "noun"}
     subject = set(clause.subject_indices)
-    from debilgi.config import thought_whole_line_enabled
+    from debilgi.config import thought_parts_enabled, thought_whole_line_enabled
 
     # («дал Маше деньги»: what is given is not hers yet)
     given = set(clause.direct_object_indices) if thought_whole_line_enabled() else set()
+    # («Глеб человек»: what he is, not whose)
+    is_ = {i for i in clause.predicate_complement_indices if thought_parts_enabled() and dict(
+        tokens[i].grammatical_features).get("case") == "nominative"}
     for token in tokens:
         if token.index not in nouns or token.index in {j for r in owned.values() for j in r}:
             continue
         after, run = token.index + 1, []
         while (after in nouns and not (subject == {after} and token.index not in subject)
                and not (given == {after} and token.index in clause.indirect_object_indices)
+               and not (is_ == {after} and token.index in subject)
                and _genitive_reading(tokens[after]) is not None):
             run.append(after)
             after += 1
