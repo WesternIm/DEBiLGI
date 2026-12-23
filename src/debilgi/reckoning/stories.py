@@ -313,7 +313,8 @@ class Stories:
 
     def answer(self, story, asked: Told) -> int:
         story, asked = _plainly(self._each_said(story), asked)
-        kinds = sorted({t.thing for t in story if t.thing and t.thing.startswith(f"{asked.thing} ")})
+        kinds = sorted({t.thing for t in story
+                        if t.thing and t.thing.startswith(f"{asked.thing} ")})
         if kinds and self.together is not None and not asked.beside:
             # («3 красных яблока, 2 зелёных. Сколько яблок?»: of every kind of them)
             whole, *more = (self.answer(story, replace(asked, thing=kind)) for kind in kinds)

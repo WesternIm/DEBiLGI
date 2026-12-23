@@ -90,8 +90,8 @@ def _of_kinds(told: list[Told], kinds: dict[tuple[int, str], tuple[str, ...]]) -
     for (_, word), kind in kinds.items():
         many.setdefault(word, set()).add(kind)
     apart = {word for word, of in many.items() if len(of - {()}) > 1}
-    if any(() == kind and word in apart and not told[-1].asks or (
-            () == kind and word in apart and doing != told[-1].doing)
+    if any(kind == () and word in apart and not told[-1].asks or (
+            kind == () and word in apart and doing != told[-1].doing)
            for (doing, word), kind in kinds.items()):
         return []  # (so many packets, where tea and salt were told of): of which, is not known
 

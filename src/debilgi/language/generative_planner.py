@@ -1945,6 +1945,8 @@ def plan_from_evidence(
     semantic = _plan_meaning_graph(context, goal)
     if semantic:
         evidence = tuple(dict.fromkeys(p for proposal in semantic for p in proposal.premises))
+        if objective.kind == "respond" and semantic[0].operation == "infer_on_records":
+            objective = replace(objective, kind="slot")  # (it was asked, and this is the answer)
         return PlanningResult(objective, semantic, evidence, ())
     modal_capability_question = any(
         clause.predicate_index is not None
@@ -2367,15 +2369,16 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             conditional(t) for r in context.meaning_records if r.kind == "fact"
             for t in r.conclusions):
         return ()
-    asked = [t for t in read_thoughts(context.written_prompt or context.prompt,
-                                      perspective="user") if t.clause_kind == "question"]
+    heard = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    asked = [t for t in heard if t.clause_kind == "question"]
+    told = [t for t in heard if t.clause_kind == "statement"]
     from debilgi.config import thought_either_enabled, thought_scales_enabled
 
     if thought_scales_enabled():
         from debilgi.language.canonical_claims import _said_to_asker
 
         # the records are kept as they are said back («твой брат»), so is the question
-        asked = [_said_to_asker(t, None) for t in asked]
+        asked, told = ([_said_to_asker(t, None) for t in some] for some in (asked, told))
     offered = (thought_either_enabled() and len(asked) == 2
                and all("alternative" in t.evidence for t in asked))
     from debilgi.config import thought_numbers_enabled
@@ -2400,6 +2403,19 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 of_being(t) or t.predicate.lemma == "называться" or offered)) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
+    own_lines, now = context.own_lines, context.source_event_id or "current_turn"
+    if told and asked and thought_numbers_enabled() and (
+            context.written_prompt or context.prompt).rstrip().endswith("?"):
+        # «У Пети было 9 яблок. Он отдал 4. Сколько осталось?»: what the turn itself tells
+        from debilgi.language.semantic_graph import MeaningRecord
+        from debilgi.language.unread_parts import sentences_of
+
+        text = context.written_prompt or context.prompt
+        keys = {proposition_key(t) for t in told}
+        held = [(r, t) for r, t in held if proposition_key(t) not in keys] + [
+            (MeaningRecord(now, now, text, "fact", (), (t,)), t) for t in told]
+        own_lines = (*own_lines, (now, " ".join(
+            s for s in sentences_of(text) if "?" not in s)))
     if not held:
         return ()
     if offered:
@@ -2418,7 +2434,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if thought_revision_enabled():
         # (revision) the records in the order they were told, and the places people here keep
         # one thing in: what a later word said the other way, or put another thing in, stands
-        held = sorted(held, key=lambda item: _told_order(item[0].source_event_id))
+        held = sorted(held, key=lambda item: (
+            item[0].source_event_id == now, _told_order(item[0].source_event_id)))
         single = frozenset((verb, role) for verb, role, _ in context.single_places)
     moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                              alike=alike if vectors is not None else None, single=single)
@@ -2426,7 +2443,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if "reckoned" in thought.evidence:
         from debilgi.reckoning.asked import unheard
 
-        if unheard(asked[0], context.own_lines, tuple((r.source_event_id, t) for r, t in held)):
+        if unheard(asked[0], own_lines, tuple((r.source_event_id, t) for r, t in held)):
             return ()  # a part of the story went past: what is left of it gives a wrong number
     if known and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met

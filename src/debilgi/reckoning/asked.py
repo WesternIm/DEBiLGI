@@ -154,6 +154,8 @@ def unheard(question: ClauseThought, lines, held) -> bool:
     """An amount the person told in one of their ``lines`` (id, text) is in no record of it, and
     it may be of what is asked: what is reckoned without it would be wrong. ``held``: (id, thought)
     of the records."""
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
     if (known := lesson()) is None:
         return True
 
@@ -165,8 +167,14 @@ def unheard(question: ClauseThought, lines, held) -> bool:
     kept: dict[str, list[ClauseThought]] = {}
     for source, thought in held:
         kept.setdefault(source, []).append(thought)
+    keys = {proposition_key(t) for _, t in held}
     for source, text in lines:
         if "?" in text or not went_past(text, kept.get(source, ()), known.numbers):
+            continue
+        # (what was told before in the same words is kept once, by the line that told it first)
+        again = [t for s in re.split(r"(?<=[.!?])\s+", text)
+                 for t in read_thoughts(s, perspective="user") if proposition_key(t) in keys]
+        if not went_past(text, (*kept.get(source, ()), *again), known.numbers):
             continue
         words = {w for said in re.findall(r"[^\W\d_]+", text.casefold()) for w in may_be(said)}
         if words & asked or words & set(_INSTEAD):
