@@ -12,18 +12,22 @@ squares; a movement is not steered, and is mended only when it has landed.
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 from debilgi.play.reflex import Felt, Reflex, _solved
 from debilgi.play.sight import Seen
 
 LATEST = 16  # a push that shows later than this is not looked for
 KEPT = 0.995  # what one push is worth after the next one was seen
+SEEN = 12  # pushes seen at work before it trusts what it found
 KNOWN = 0.2  # so much of what it sees may be left unexplained by its pushes
+LOOK = 4  # moments it looks how a thing moves, when it does not trust its hand
 LONGEST = 40  # moments one throw may take
 NEARER = 0.6  # a throw that leaves more of the way than this did not bring it nearer
 SURE = 0.6  # a press less likely than this to be near enough waits for a mending move
@@ -38,10 +42,12 @@ class Hand:
     fits: dict[int, list[list[float]]] = field(default_factory=dict)
     left: dict[int, float] = field(default_factory=dict)  # by lateness: what was not explained
     held: dict[int, tuple[bool, bool]] = field(default_factory=dict)  # by axis: nothing moved
+    often: tuple[float, float] = (0.0, 0.0)  # by axis: how much things shift when it pushes
     whole: float = 0.0  # what there was to explain
     seen: int = 0  # how many pushes were seen at work
     calm: float = 0.0  # how much things tremble with no push at all
     known: bool = False  # once it is, every throw mends it
+    late: int = 1  # moments from a push to what it does
     sent: deque = field(default_factory=lambda: deque([(0.0, 0.0)] * (LATEST + 2),
                                                       maxlen=LATEST + 2))
 
@@ -50,9 +56,6 @@ class Hand:
         size = math.hypot(x, y)
         return [x, y, x * size, y * size]
 
-    @property
-    def late(self) -> int:
-        return min(self.left, key=self.left.get) if self.left else 1
 
     def learn(self, bends: Iterable[tuple[float, float]]) -> None:
         """``bends``: how much more each thing shifted against the pointer this moment than the
@@ -67,6 +70,7 @@ class Hand:
             self.calm += (whole - self.calm) * 0.1 if self.calm else whole
             return
         told = False
+        self.often = tuple(o + (abs(m) - o) * 0.1 for o, m in zip(self.often, mean, strict=True))
         for late in range(1, LATEST + 1):
             now, before = self._parts(sent[-late]), self._parts(sent[-late - 1])
             row = [a - b for a, b in zip(now, before, strict=True)]
@@ -77,7 +81,8 @@ class Hand:
                 continue
             # a push that did nothing met an edge, and so tells nothing; nor does the next one,
             # that is measured against it
-            stuck = tuple(abs(m) < 3 * math.sqrt(self.calm) for m in mean)
+            stuck = tuple(abs(m) < min(3 * math.sqrt(self.calm), 0.3 * often) for m, often in zip(
+                mean, self.often, strict=True))
             held = self.held.get(late, (False, False))
             self.held[late] = stuck
             told = told or not any(stuck)
@@ -85,9 +90,13 @@ class Hand:
                 stuck, held, strict=True)))
         self.whole = self.whole * 0.95 + whole
         self.seen += told
+        best = min(self.left, key=self.left.get)
+        # once it is known, one odd moment does not make it think otherwise
+        if not self.known or 2 * self.left[best] < self.left[self.late]:
+            self.late = best
         # (0.95 over and over adds up to twenty moments of trembling)
         still = 20 * self.calm
-        self.known = self.known or self.seen >= 12 and (
+        self.known = self.known or self.seen >= SEEN and self.whole > still and (
             self.left[self.late] - still <= KNOWN * (self.whole - still))
 
     def _add(self, late: int, row: list[float], did: Iterable[float], weight: float = 1.0,
@@ -111,8 +120,19 @@ class Hand:
 
     def forget(self) -> None:
         """The mouse goes otherwise than it did: it is found out from the start."""
-        self.sums, self.fits, self.left = {}, {}, {}
-        self.whole, self.seen, self.known = 0.0, 0, False
+        self.sums, self.fits, self.left, self.often = {}, {}, {}, (0.0, 0.0)
+        self.whole, self.seen, self.known, self.late = 0.0, 0, False, 1
+
+    def to_dict(self) -> dict:
+        return {"cap": self.cap, "sums": list(self.sums.items()), "left": list(self.left.items()),
+                "whole": self.whole, "seen": self.seen, "calm": self.calm, "known": self.known,
+                "late": self.late, "often": list(self.often)}
+
+    @classmethod
+    def from_dict(cls, kept: dict) -> Hand:
+        return cls(kept["cap"], dict(kept["sums"]), left=dict(kept["left"]), whole=kept["whole"],
+                   seen=kept["seen"], calm=kept["calm"], known=kept["known"], late=kept["late"],
+                   often=tuple(kept["often"]))
 
     def _did(self, late: int, row: list[float]) -> tuple[float, float]:
         if late not in self.sums:
@@ -196,6 +216,19 @@ class Driver:
 
     before: list = field(default_factory=list)  # how things stood to the pointer, lately
 
+    def save(self, folder: Path) -> None:
+        """What it has learnt; another may begin with it, and mends it by its own throws."""
+        folder.mkdir(parents=True, exist_ok=True)
+        self.reflex.save(folder / "reflex.json")
+        (folder / "hand.json").write_text(json.dumps(
+            {**self.hand.to_dict(), "miss": self.miss, "usual": self.usual}))
+
+    @classmethod
+    def load(cls, folder: Path) -> Driver:
+        kept = json.loads((folder / "hand.json").read_text())
+        return cls(Hand.from_dict(kept), Reflex.load(folder / "reflex.json"),
+                   miss=kept["miss"], usual=kept["usual"])
+
     def moment(self, frame: Iterable[Seen], pointer: tuple[float, float],
                felt: Iterable[Felt] = (), dice: random.Random | None = None,
                ) -> tuple[float, float, bool]:
@@ -253,6 +286,8 @@ class Driver:
             return (0.0, 0.0), False
         thing, _ = self.goal
         late = self.hand.late
+        if self.log and not self.trusted and len(thing.path) < LOOK:
+            return (0.0, 0.0), False
         x, y = self.reflex.lead.place(thing.path, late)
         nx, ny = thing.path[-1]
         own = ((x - nx) / late, (y - ny) / late)
@@ -279,6 +314,11 @@ class Driver:
         self.goal = None if push is None else self.goal
         return True
 
+    @property
+    def trusted(self) -> bool:
+        """Whether its throws end about where they were to."""
+        return self.miss < 0.3 and not self.odd
+
     def _landed(self) -> None:
         """How far off the throw ended is what it learns its own exactness by."""
         (_, far, pushes, stood), self.thrown = self.thrown, None
@@ -302,6 +342,10 @@ class Driver:
                 moved = [(a + by[0], b + by[1]) for a, b in one.path]
                 one.path.clear()
                 one.path.extend((*moved, last))
+            if not self.trusted:  # what it saw while it moved was maybe its own moving
+                for one in self.reflex.things:
+                    while len(one.path) > 1:
+                        one.path.popleft()
         off = math.hypot((x - self.gone[0]) / thing.size[0], (y - self.gone[1]) / thing.size[1])
         self.log.append(off)
         part = off / max(far, 0.5)
@@ -313,6 +357,9 @@ class Driver:
         if self.odd >= 2:
             self.odd, self.miss, self.usual = 0, 1.0, 1.0
             self.hand.forget()
+            self.reflex.begin()  # where things are, it reckoned by a hand it did not know
+            self.gone, self.goal = (0.0, 0.0), None
+            return
         if self.press or thing.out:
             self.goal = None
 
