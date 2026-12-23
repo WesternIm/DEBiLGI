@@ -188,18 +188,23 @@ class Reasons:
         return found
 
     def about(self, places: Mapping[Place, int | None], lands: Place, me: int
-              ) -> tuple[bool, bool, bool, list[Hashable]]:
-        """All at one glance: does moving there win, would it for another, does it lose, and how
-        far along every reason that goes through that place is, for me and for the others."""
+              ) -> tuple[bool, bool, bool, list[Hashable], set[Place]]:
+        """All at one glance: does moving there win, would it for another, does it lose, how far
+        along every reason that goes through that place is, for me and for the others; and the
+        places where I would win next, once there."""
         wins = theirs = loses = False
+        next_: set[Place] = set()
         parts: list[Hashable] = []
         for reason, cells, other, free in self._around(places, lands):
             if other or free:  # hangs on more than what is mine
                 continue
             mine = against = 0
+            left = None
             for at in cells:
                 whose = places[at]
-                if whose is not None:
+                if whose is None:
+                    left = at
+                else:
                     if whose == me:
                         mine += 1
                     else:
@@ -208,9 +213,11 @@ class Reasons:
                 wins, loses = wins or reason.wins, loses or not reason.wins
             elif against == len(cells) and reason.wins:
                 theirs = True
+            elif reason.wins and mine == len(cells) - 1 and not against:
+                next_.add(left)
             parts.append((reason.wins, len(cells), mine if not against else -1,
                           against if not mine else -1))
-        return wins, theirs, loses, parts
+        return wins, theirs, loses, parts, next_
 
     def _around(self, places, lands: Place) -> list:
         """The reasons through a place, each set of places once."""

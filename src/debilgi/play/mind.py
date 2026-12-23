@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from operator import itemgetter
 from pathlib import Path
 
-from debilgi.play.reasons import Board, Reasons
+from debilgi.play.reasons import Board, Reasons, decided
 from debilgi.play.rules import Rules
 from debilgi.play.standing import Standing, Things
 
@@ -89,6 +89,8 @@ class Thought:
 
 
 class Mind:
+    forks = True  # looks for two places to win at next, with one answer to them
+
     def __init__(self, thoughts: int = THOUGHTS, seed: int | None = None) -> None:
         self.thoughts = thoughts
         self.dice = random.Random(seed)
@@ -231,7 +233,7 @@ class Mind:
         other. The reasons only say where to look; what is seen is made sure of by the rules."""
         why, me, places = self._why, place.turn, game.places(state)
         seen = {move: why.about(places, game.lands(state, move), me) for move in place.ways}
-        for move, (wins, _theirs, _loses, _parts) in seen.items():
+        for move, (wins, *_) in seen.items():
             if wins:
                 then = game.after(state, move)
                 end = game.end(then)
@@ -240,6 +242,14 @@ class Mind:
                     self._place(game, then, tree)
                     place.certain = end
                     return
+        for move, (*_, next_) in seen.items() if self.forks else ():
+            # two places to win at next, and one answer to them: no reason of its own, it is made
+            # of those there are. Here too the rules say whether it is so
+            if len(next_) > 1 and decided(game, state, move, 2):
+                then = place.after[move] = game.after(state, move)
+                won = tuple(float(player == me) for player in range(game.players))
+                self._place(game, then, tree).certain = place.certain = won
+                return
         near = [move for move, one in seen.items() if one[1]]
         place.parts = {move: one[3] for move, one in seen.items()}
         if why.hunch.wrong[0] > _KNOWS:
