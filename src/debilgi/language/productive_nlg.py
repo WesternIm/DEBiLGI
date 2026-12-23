@@ -1070,6 +1070,10 @@ def _predicate_features(
     if subject is None:
         return features
     subject_features = _inferred_head_features(subject.head)
+    if "count" in subject_features and features.get("number"):
+        # («два кота спят», «пришло пять гостей»: it agrees with the number, as it was said)
+        subject_features = {k: v for k, v in subject_features.items() if k not in {
+            "number", "gender"}}
     if subject.head.lemma == "я":
         features["number"] = "singular"
         if features.get("tense") != "past":
@@ -1185,6 +1189,8 @@ def _render_argument(
         proper_name = False
         if case == "accusative" and head_features.get("animacy"):
             requested["animacy"] = head_features["animacy"]
+    if argument.head.part_of_speech == "adjective" and argument.head.surface.islower():
+        proper_name = False  # «земля сухая»: what it is like, no one called Сухая
     if proper_name:
         inflection_base = inflection_base[:1].upper() + inflection_base[1:]
     if argument.head.part_of_speech == "participle":
@@ -1225,6 +1231,10 @@ def _render_argument(
             or head_features.get("indeclinable") == "true")
         else DEFAULT_MORPHOLOGY.inflect(inflection_base, **requested) or argument.head.surface
     )
+    counted = "count" in head_features and case in {"nominative", "accusative"} and any(
+        m.part_of_speech == "number" for m in argument.modifiers)
+    if counted:
+        head = argument.head.surface  # «два кота», «пять студентов»: the number asks its form
     if case == "prepositional" and head_features.get("case") == case and (
             argument.preposition in {"в", "на"}) and any(
             r.case == case and r.lemma == argument.head.lemma and r.number == head_features.get(
@@ -1246,7 +1256,7 @@ def _render_argument(
     ):
         modifier_features["animacy"] = head_features["animacy"]
     modifiers = tuple(
-        item.surface if item.part_of_speech == "as_said" else
+        item.surface if counted or item.part_of_speech == "as_said" else
         DEFAULT_MORPHOLOGY.inflect(_degree_kept(item), **modifier_features) or item.surface
         for item in argument.modifiers
     )

@@ -183,7 +183,9 @@ def _toward_speaker(personal: str, perspective: str) -> str:
 
 
 def subject_of(thought: ClauseThought) -> ConceptArgument:
-    return next(dep.argument for dep in thought.dependencies if dep.role == "subject")
+    """Who or what does it; of a thought no one does («Маше скучно»), a place left empty."""
+    return next((dep.argument for dep in thought.dependencies if dep.role == "subject"),
+                ConceptArgument(ConceptLexeme("", "", "pronoun")))
 
 
 def with_subject(thought: ClauseThought, subject: ConceptArgument) -> ClauseThought:
@@ -732,8 +734,76 @@ def _of_its_own(text, full) -> bool:
                for r in DEFAULT_MORPHOLOGY.parse_word(w)[:1])
 
 
+def _for_how_much(line: str, perspective: str) -> tuple[ClauseThought, ...]:
+    """«За сколько Паша купил велосипед?»: what the rest asks, and the price of it."""
+    from debilgi.config import thought_parts_enabled
+
+    rest = re.fullmatch(r"(?i)\s*за\s+сколько\s+([^?]+\?)\s*", line)
+    if rest is None or not thought_parts_enabled():
+        return ()
+    asked = read_thoughts(rest[1], perspective=perspective)
+    if len(asked) != 1 or asked[0].focus_role is not None or asked[0].clause_kind != "question":
+        return ()
+    price = ConceptArgument(ConceptLexeme("сколько", "сколько", "adverb"), preposition="за")
+    return (replace(asked[0], focus_role="manner", dependencies=(
+        *asked[0].dependencies, SemanticDependency("manner", price))),)
+
+
+def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
+    """«Сколько котов спит на диване?»: read as «пять котов …», with the number asked of."""
+    from debilgi.config import thought_parts_enabled
+
+    rest = re.fullmatch(r"(?i)\s*сколько\s+([^?]+\?)\s*", line)
+    if rest is None or not thought_parts_enabled():
+        return ()
+    asked = read_thoughts(f"Пять {rest[1]}", perspective=perspective)
+    if len(asked) != 1 or asked[0].focus_role is not None or asked[0].clause_kind != "question":
+        return ()
+    doer = next((d.argument for d in asked[0].dependencies if d.role == "subject"), None)
+    if doer is None or "count" not in dict(doer.head.features) or asked[0].predicate.lemma == (
+            "быть"):
+        return ()  # («сколько у Дани котов» is read as what is)
+    how_many = ConceptLexeme("сколько", "сколько", "number")
+    return (replace(asked[0], focus_role="subject", dependencies=tuple(
+        replace(d, argument=replace(d.argument, modifiers=tuple(
+            how_many if m.part_of_speech == "number" else m for m in d.argument.modifiers)))
+        if d.role == "subject" else d for d in asked[0].dependencies)),)
+
+
+def asked_price(turn) -> ClauseThought | None:
+    """The price a turn asks («За сколько …?»), as one who is asked retells it."""
+    asked = _for_how_much(getattr(turn, "written_prompt", "") or getattr(turn, "prompt", ""),
+                          "user")
+    return asked[0] if asked else None
+
+
+def _halves_with_marks(line: str) -> tuple[str, ...]:
+    """«Ерлан купил торт за 5000 тенге, а Айша спит» → its two sides, when each does its own doing
+    and one holds what is only kept as it was written: read together, that side would be lost."""
+    from debilgi.language.unread_parts import without_marks
+
+    halves = tuple(h.strip() for h in re.split(r",\s+(?:а|но)\s+", line.rstrip(" .!")))
+    if len(halves) != 2 or "?" in line:
+        return ()
+    kept = bool(without_marks(line)[1])
+    for half in halves:
+        structure = analyze_structured_utterance(half)
+        words = [t.lemma for t in structure.tokens]
+        if any(w in {"если", "когда", "что", "чтобы", "который", "не"} for w in words[:1]) or (
+                not any(t.part_of_speech == "verb" for t in structure.tokens)
+                or not any(t.semantic_role == "subject" for t in structure.tokens)):
+            return ()
+        kept = kept or any(t.semantic_role == "unassigned_content" for t in structure.tokens)
+    return () if not kept else tuple(h[:1].upper() + h[1:] + "." for h in halves)
+
+
 def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought, ...]:
     """``read_thoughts`` of a line whose words are written in full."""
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    if price := _for_how_much(line, perspective):
+        return price
+    if counted := _how_many_do(line, perspective):
+        return counted
     from debilgi.config import (
         thought_fragments_enabled,
         thought_parts_enabled,
@@ -762,13 +832,17 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
                 with_names(line.text, names), perspective=perspective, heard=heard,
                 before=before))
         text = _with_commas(text)
-        from debilgi.language.left_out import with_things
+        from debilgi.language.left_out import with_doing, with_things
 
         said = text.text if isinstance(text, StructuredUtterance) else text
-        if (put := with_things(said)) != said and (found := read_thoughts(
+        if (put := with_doing(with_things(said))) != said and (found := read_thoughts(
                 put if isinstance(text, str) else analyze_structured_utterance(put),
                 perspective=perspective, heard=heard, before=before)):
             return found  # «…, а красный нетоксичен»: with the thing put back
+        if not (heard or before) and (halves := _halves_with_marks(said)):
+            each = [read_thoughts(half, perspective=perspective) for half in halves]
+            if all(each):
+                return tuple(t for found in each for t in found)
     thoughts = _read_thoughts(text, perspective=perspective, heard=heard, before=before)
     from debilgi.config import (
         thought_conditions_enabled,
@@ -1842,8 +1916,15 @@ def _counted(token, tokens, dependencies) -> list | None:
         if head.surface == after.surface and head.lemma == after.lemma and not any(
                 m.part_of_speech == "number" for m in dep.argument.modifiers):
             count = ConceptLexeme(token.surface, token.surface, "number")
-            kept = replace(head, features=tuple(sorted(
-                {**dict(head.features), "count": token.surface}.items())))
+            of = dict(head.features)
+            said = head.surface.casefold()
+            if token.surface.isdigit() and dep.argument.preposition is None and all(
+                    r.case in {"prepositional", "dative", "instrumental"} for r in
+                    DEFAULT_MORPHOLOGY.parse_word(said) if r.part_of_speech == "noun"):
+                # («200 тенге»: no form a number asks for, so a word that keeps the one it has)
+                head = replace(head, lemma=said)
+                of = {"case": "accusative", "indeclinable": "true"}
+            kept = replace(head, features=tuple(sorted({**of, "count": token.surface}.items())))
             out = list(dependencies)
             out[i] = replace(dep, argument=replace(
                 dep.argument, head=kept, modifiers=(count, *dep.argument.modifiers)))
@@ -2019,6 +2100,7 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
         return None
     held = _held(question, fact)
     question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
+    question = _asks_the_number(question, held)
     for dep in question.dependencies:
         if dep.role == question.focus_role:
             continue
@@ -2027,11 +2109,20 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             return None
     from debilgi.config import thought_parts_enabled
 
-    if question.focus_role is not None and (question.focus_role not in held or (
+    how_many = question.focus_role == "subject" and any(
+        m.lemma == "сколько" for d in question.dependencies if d.role == "subject"
+        for m in d.argument.modifiers)
+    if question.focus_role is not None and (question.focus_role not in held or not (
+            how_many and fact.predicate.surface == "нет") and (  # «нет братьев»: that is how many
             fact.negated != question.negated if thought_parts_enabled() else fact.negated)):
         return None  # («кто не купил» is not answered by who did)
     if question.focus_role == "subject" and unnamed_doer(held["subject"]):
         return None  # «Матч отменили» does not say who
+    if how_many:
+        asked = next(d.argument for d in question.dependencies if d.role == "subject")
+        if asked.head.lemma != held["subject"].head.lemma or not fact.negated and not any(
+                m.part_of_speech == "number" for m in held["subject"].modifiers):
+            return None  # («Сколько собак у Дани?» is not answered by his three cats)
     if question.focus_role is not None and not _same_case(
             next(d.argument for d in question.dependencies if d.role == question.focus_role),
             held[question.focus_role]):
@@ -2045,14 +2136,34 @@ def _amounts_to(argument: ConceptArgument) -> bool:
         "count" in dict(argument.head.features))
 
 
+def _asks_the_number(question: ClauseThought, held: dict) -> ClauseThought:
+    """«Нине 50 лет?», «У Дани два кота?» are answered by the number that is so."""
+    from debilgi.language.being import numbered
+
+    asked = next((d.argument for d in question.dependencies if d.role == "subject"), None)
+    if question.focus_role is not None or question.predicate.lemma != "быть" or (
+            question.negated or asked is None or not numbered(asked)
+            or "subject" not in held or not numbered(held["subject"])):
+        return question
+    how_many = replace(asked, modifiers=(ConceptLexeme("сколько", "сколько", "number"),),
+                       head=replace(asked.head, features=tuple(
+                           f for f in asked.head.features if f[0] != "count")))
+    return replace(question, focus_role="subject", dependencies=tuple(
+        replace(d, argument=how_many) if d.role == "subject" else d
+        for d in question.dependencies))
+
+
 def _asks_how_many(question: ClauseThought, held: dict) -> ClauseThought:
     """«Сколько заплатил», «сколько стоит» ask for the amount a record holds, wherever it is."""
     if question.focus_role not in {None, "manner"} or not any(
             d.role == "manner" and d.argument.head.lemma == "сколько"
             for d in question.dependencies):
         return question
+    price = any(d.argument.head.lemma == "сколько" and d.argument.preposition == "за"
+                for d in question.dependencies)  # («За сколько купил?» — «за 5000 тенге»)
     where = next((r for r in ("direct_object", "unread", "predicate_complement")
-                  if r in held and _amounts_to(held[r])), None)
+                  if r in held and (re.match(r"за \d", held[r].head.surface) if price
+                                    else _amounts_to(held[r]))), None)
     return question if where is None else replace(
         question, focus_role=where, dependencies=tuple(
             replace(d, role=where) if d.argument.head.lemma == "сколько" else d
@@ -2110,7 +2221,10 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     # (parts) what the record says word for word is said with it: the mark a thing carries, how
     # far it goes («менее горячее» is not «горячее»), and the piece no one understood
     held = _held(question, fact)
+    if question.focus_role == "subject" and fact.negated and not question.negated:
+        return replace(fact, evidence=())  # («сколько братьев?» — «нет братьев»)
     question = _asks_when(question) if TIME in held else _asks_how_many(question, held)
+    question = _asks_the_number(question, held)
     told = tuple(
         replace(d, argument=held[d.role]) if d.role != question.focus_role and d.role in held and (
             "count" in dict(held[d.role].head.features) or any(
@@ -2120,6 +2234,8 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
         d for d in fact.dependencies if d.role == "unread" != question.focus_role or (
             d.role == TIME) and not any(
             q.role == TIME for q in question.dependencies))
+    if "subject" in held and "count" in dict(held["subject"].head.features):
+        question = replace(question, predicate=fact.predicate)  # «кто спит?»: two cats «спят»
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
                        dependencies=told)
@@ -4048,6 +4164,8 @@ def parse_proposition(
         demoted, subjects = (subjects[0].index,), []
     if (language and len(subjects) == 1 and person_source is not None
             and subjects[0].part_of_speech == "noun" and person_source.lemma != "быть"
+            # («два кота спят»: it agrees with how many there are)
+            and not _counted_subject(tokens[:subjects[0].index + 1], held)
             and dict(person_source.grammatical_features).get("number")
             and dict(subjects[0].grammatical_features).get("number")
             and dict(person_source.grammatical_features)["number"]
@@ -4728,7 +4846,16 @@ def _group(
             fallback_subject=fallback,
         )
         if thought is None:
-            return ()
+            from debilgi.config import thought_being_enabled
+            from debilgi.language.being import read_being
+
+            being = read_being(part, perspective) if thought_being_enabled() else ()
+            if not being and thought_being_enabled():
+                being = tuple(t for t in read_thoughts(part, perspective=perspective)
+                              if t.clause_kind == "statement")  # «…, потому что окно открыто»
+            if len(being) != 1 or len(parts) > 1:
+                return ()
+            return being  # «Маше скучно, потому что …»
         subject = subject_of(thought)
         if subject.head.lemma in _THIRD_PERSON:
             if fallback is None:
@@ -4881,6 +5008,11 @@ def extract_meanings(
                 lower[match.end() :], perspective, effect[0] if len(effect) == 1 else None
             )
             if effect and cause:
+                from debilgi.language.line_core import things_not_names
+
+                # («потому что нет света»: its writing tells that no one called Света is meant)
+                effect, cause = (tuple(things_not_names(t, sentence) for t in group)
+                                 for group in (effect, cause))
                 results.append(_record(source_event_id, sentence, "cause", cause, effect))
                 results.append(_record(source_event_id, sentence, "fact", (), (*cause, *effect)))
             continue
@@ -5232,6 +5364,14 @@ def meaning_query(text: str) -> MeaningQuery:
         return MeaningQuery("definition", state, state)
     thought = parse_proposition(text, allow_question=True)
     if "почему" in tokens:
+        from debilgi.config import thought_being_enabled
+
+        if thought is None and thought_being_enabled():
+            from debilgi.language.being import read_being
+
+            # «Почему Маше скучно?»: what is asked the cause of is told as any such line
+            told = read_being(re.sub(r"(?i)\bпочему\b|[?!.]", " ", text).strip())
+            thought = told[0] if len(told) == 1 else None
         return MeaningQuery("cause", thought)
     if thought and thought.predicate.lemma == "хотеть":
         actions = [d for d in thought.dependencies if d.role == "action_complement"]

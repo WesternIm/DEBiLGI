@@ -388,6 +388,18 @@ def _analyze_structure(
                      and a.features().get("case") == "nominative"
                      and a.features().get("number") == reading.features().get("number")),
                     reading)
+    if whole and not any(r is not None and r.part_of_speech == "verb" for r in readings):
+        # (whole line) «Окно открыто», «Море спокойно»: with nothing done in the clause, the word
+        # that closes it tells what the neuter thing before it is like, not how something is done
+        for index in range(1, len(readings)):
+            thing, how = readings[index - 1], readings[index]
+            after = sentence.tokens[index + 1] if index + 1 < len(readings) else "."
+            if thing is None or how is None or thing.part_of_speech != "noun" or after not in {
+                    ".", "!", "?", ","} or how.part_of_speech != "adverb" or thing.features().get(
+                    "gender") != "neuter" or thing.features().get("case") != "nominative":
+                continue
+            readings[index] = next((a for a in sentence.alternatives[index] if {
+                "ADJS", "PRTS"} & set(a.grammemes) and "neut" in a.grammemes), how)
     address_indices = frozenset(
         index for span in addressing.addresses for index in range(span.token_start, span.token_end)
         # an address without a comma rests on a verb after it («Петя брат, кати!»); a word that

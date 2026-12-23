@@ -193,6 +193,20 @@ def _of_named(thought) -> bool:
     return any(d.role == "subject" and called(d.argument.head) for d in thought.dependencies)
 
 
+def _of_unheard_name(thought, structure, written: str) -> bool:
+    """A thought whose subject no dictionary holds and the line writes with a capital («Ерлан»)."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    who = next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"), None)
+    text = written or structure.text
+    return thought_parts_enabled() and any(
+        t.lemma == who and not any(
+            r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(t.surface))
+        and re.search(rf"(?<!\w){re.escape(t.surface.capitalize())}(?!\w)", text)
+        for t in structure.tokens)
+
+
 def _named_inside(text: str) -> bool:
     """A capital past the first word: the one sign of a name that the lower-cased reading of the
     turn loses, and the only reason to read the turn again as written."""
@@ -338,11 +352,19 @@ def meaning_key(thought, canonical=None) -> str:
     )
 
 
+def _whose(thought) -> str | None:
+    """The one a thought is told of."""
+    return next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"), None)
+
+
 def world_thought(thought) -> bool:
     """Any personal participant or possessive keeps the entire report private."""
+    from debilgi.language.being import bare
+
     subject = next((d.argument for d in thought.dependencies if d.role == "subject"), None)
     return bool(
         subject
+        and not bare(thought)  # («Времени нет», «Семья есть»: theirs, not everyone's)
         and not subject.head.participant_ref
         and not any(
             word.participant_ref
@@ -1367,14 +1389,28 @@ class PropositionMemory:
                             (thought,), line, turned_thought)), None)
                 # («разводит кур, собак и свиней»: all that is told, not only the first of it)
                 thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
+            if thought_parts_enabled() and not structure.corrections and "потому" in (
+                    structure.text.casefold()):
+                # («Света не пришла, потому что заболела»: the reason is told of the one before)
+                thoughts.extend(p for r in extract_meanings(structure, event.event_id)
+                                if r.kind == "cause" and len(r.premises) == 1 == len(r.conclusions)
+                                for p in r.premises if _whose(p) == _whose(r.conclusions[0]))
             if whole is None and _fragments_on():
                 # (fragments) «Работаю сварщиком, уже лет 5», «Мой брат Петя живёт в Туле»: when the
                 # whole line is not one fact, the thought reader reads it clause by clause; what is
                 # said of the speaker or of someone named is kept, and what is told of each on a
                 # list;
                 # a clause about anything else («народу было тьма») waits for a line of its own
+                from debilgi.language.being import of_being
+
+                # (a reason told is told as well as what it brought: «…, потому что сосед шумел»)
+                caused = {proposition_key(t) for r in extract_meanings(structure, event.event_id)
+                          if r.kind == "cause" for t in (*r.premises, *r.conclusions)}
                 read = [t for t in read_thoughts(_written(event) or structure, perspective="user")
-                        if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or any(
+                        if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or (
+                            _of_unheard_name(t, structure, _written(event))) or (
+                            proposition_key(t) in caused) or (
+                            thought_being_enabled() and of_being(t)) or any(
                             e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
                             d.role == "subject" and unnamed_doer(d.argument)
                             for d in t.dependencies))

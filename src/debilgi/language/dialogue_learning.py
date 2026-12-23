@@ -3278,8 +3278,10 @@ class DialogueStructureLearning:
                 event, context, planning, irritation=irritation, boredom=boredom)
         if (not thought_content_enabled() or not planning.proposals or event.actor_id is None
                 or event.channel_id is None
-                or any(p.plan.knowledge_limit is None for p in planning.proposals)):
-            return ()
+                or any(p.plan.knowledge_limit is None or "read_whole" in getattr(
+                    p.plan.knowledge_limit.question, "evidence", ())
+                       for p in planning.proposals)):
+            return ()  # («Слон больше кита?» does not ask what an elephant is)
         result = context.claim_result
         form = context.turn_form
         if (result is None or result.status != "Unknown" or form is None or not form.addressed
@@ -3515,8 +3517,9 @@ class DialogueStructureLearning:
             return ()  # «Цинк это металл.» says what it is: there is nothing to ask
         from debilgi.config import thought_being_enabled
         from debilgi.language.being import of_being
+        from debilgi.language.scales import compares
 
-        if thought_being_enabled() and all(map(of_being, thoughts)):
+        if thought_being_enabled() and all(of_being(t) or compares(t) for t in thoughts):
             return ()  # «Ваза на окне.» tells where it is, not what a window is
         unplaced = [word for word in nouns if await self._spoken_of(event, word.lemma) == 0]
         if len(unplaced) != 1 or len(nouns) < 2:
@@ -4574,10 +4577,12 @@ class DialogueStructureLearning:
     async def variable_plan(self, event, context):
         """Bind ellipsis against the receipt-scoped proposition or ask its topic."""
         from debilgi.config import thought_parts_enabled
+        from debilgi.language.being import asked_whole
         from debilgi.language.generative_planner import read_whole_question
 
         if thought_parts_enabled() and context.turn_form is not None and (
-                context.turn_form.kind != "repair") and read_whole_question(context) is not None:
+                context.turn_form.kind != "repair") and (
+                read_whole_question(context) is not None or asked_whole(context) is not None):
             # (parts) «Какое у тебя хобби?» names what it asks of: nothing in it is left open
             return None
         from debilgi.language.canonical_claims import ClaimQuery

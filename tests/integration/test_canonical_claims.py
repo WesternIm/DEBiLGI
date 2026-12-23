@@ -321,6 +321,25 @@ async def test_existing_rule_proofs_keep_canonical_claim_ids(memory):
     assert claim_ids <= set(result.proposals[0].plan.claim.evidence)
 
 
+async def test_a_told_reason_is_kept_and_answers_why(memory, monkeypatch):
+    from debilgi.config import THOUGHT_FLAGS
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    memory, database = memory
+    await observe(memory, database, message("cause", "Петя не выспался, потому что сосед шумел."))
+    question = message("q", "Почему Петя не выспался?", seconds=20)
+    meanings = await memory.learned_meanings(question)
+    noisy = proposition_key(read_thoughts("Сосед шумел.")[0])
+    assert noisy in {proposition_key(t) for r in meanings if r.kind == "fact"
+                     for t in r.conclusions}
+    result = plan_from_evidence(ReplyContext(
+        prompt=question.payload["content"], input_meaning=question.meaning,
+        claim_result=await memory.retrieve_claims(question), meaning_records=meanings))
+    assert proposition_key(result.proposals[0].plan.reason) == noisy
+
+
 async def test_redacted_multi_sentence_evidence_rebuilds_same_claim_ids(memory):
     memory, database = memory
     await observe(memory, database, message("multi", "я читаю книгу. я пишу письмо."))

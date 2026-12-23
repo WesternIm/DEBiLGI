@@ -442,10 +442,13 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         # not known is that question, retold as it reads it
         question = whole
     from debilgi.language.being import asked_whole
+    from debilgi.language.scales import asked_whole as asked_of_order
+    from debilgi.language.semantic_graph import asked_price
 
-    if (being := asked_whole(context)) is not None:
+    if (being := asked_whole(context) or asked_of_order(context) or asked_price(
+            context)) is not None:
         # (being) «Петя дома?», «Кому скучно?»: understood whole, and retold so
-        question, read_whole = being, True
+        question, read_whole = replace(being, evidence=(*being.evidence, "read_whole")), True
     condition = None
     if question is None and not goal.question_word:
         # «а если C, то P бы?»: what is unknown is the consequent under the condition,
@@ -3519,6 +3522,12 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     # the person («мне не нравится моя работа»: asked «кому?», the speaker)
                     roles = {r: (f"discord:user:{request.speaker_id}" if ref == "concept:ты"
                                  else ref) for r, ref in roles.items()}
+                    # («Почему Петя не выспался?» names him anew, the record in its own line)
+                    named = {r: ref.rpartition(":named:")[2] for r, ref in request.arguments
+                             if ":named:" in ref}
+                    roles.update({r: ref for r, ref in request.arguments if r in named and any(
+                        d.role == r and d.argument.head.lemma == named[r]
+                        for d in proof.thought.dependencies)})
                 if any(roles.get(role) != ref for role, ref in request.arguments if role != "*"):
                     continue
                 time = proof.thought.semantic_time
@@ -3567,6 +3576,13 @@ def _plan_meaning_graph(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                             ),
                             None,
                         )
+                        if antecedent is None and not any(
+                                proposition_key(p.thought, signed=False) == proposition_key(
+                                    rule.premises[0], signed=False) for p in proofs):
+                            # («…, потому что нет света»: whoever tells the cause tells the
+                            # reason too, and nothing says otherwise)
+                            antecedent = replace(proof, thought=rule.premises[0], claim_ids=(),
+                                                 source_event_ids=(rule.source_event_id,))
                         if antecedent:
                             rules = [rule]
                             proof = replace(

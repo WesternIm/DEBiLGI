@@ -435,13 +435,11 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
     own_state = (claim.predicate.lemma in OWN_STATE_PROJECTIONS and not claim.negated
                  and plan.knowledge_limit is not None
                  and plan.knowledge_limit.question is not None)
-    from debilgi.language.being import of_being
-
     if plan.knowledge_limit and (
         not (claim.predicate.lemma in {"знать", "помнить"} and claim.negated or own_state)
         or not (plan.knowledge_limit.query.predicate or plan.knowledge_limit.query.arguments
-                or plan.knowledge_limit.question is not None and of_being(
-                    plan.knowledge_limit.question))
+                or plan.knowledge_limit.question is not None
+                and "read_whole" in plan.knowledge_limit.question.evidence)
     ):
         issues.append("invalid_knowledge_limit")
     if plan.clarification and (
@@ -459,9 +457,12 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
         # An answer that says who or what someone is and fills the question's own hole from a
         # record has compared the two already: in «Кто брат Оли?» the brother is what is told of
         # the one asked for, whatever the question's own parse called him.
-        # So has an answer of several («Что продали бабушка и дед?»), asked of each of them.
+        # So has an answer of several («Что продали бабушка и дед?»), asked of each of them, and
+        # one of how many («Сколько девочек танцует?»).
         filled = (claim.predicate.lemma == "быть" or any(
-            d.role.startswith("beside:") for d in claim.dependencies)) and any(
+            d.role.startswith("beside:") or d.role == "subject" and any(
+                m.part_of_speech == "number" for m in d.argument.modifiers)
+            for d in claim.dependencies)) and any(
             e.startswith("answer_on:") for e in claim.evidence)
         if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:
@@ -673,6 +674,26 @@ class PlannedSurface:
     confidence: float
     source: str = "planned"
     construction_id: str | None = None
+
+
+def _asked_first(question, text: str) -> str:
+    """«сколько весит Вася» of «Вася весит сколько»: what is asked stands first."""
+    asked = next((d for d in question.dependencies if d.role == question.focus_role or (
+        question.focus_role is None and d.argument.head.lemma == "сколько")), None)
+    role, asked = (asked.role, asked.argument) if asked is not None else (None, None)
+    words = text.split()
+    at = next((i for i, w in enumerate(words) if asked is not None and w.casefold() in {
+        asked.head.surface.casefold(), *(m.surface.casefold() for m in asked.modifiers)}), 0)
+    if not at or " ".join(words[at:]).casefold() != realize_argument(
+            asked, predicate_lemma=question.predicate.lemma,
+            role=role).casefold():
+        return text
+    # what stood first keeps its large letter only as a name («сколько стоит хлеб»)
+    own = {w.casefold(): w for d in question.dependencies if d.role != role
+           for w in realize_argument(d.argument, role=d.role).split()}
+    words[0] = own.get(words[0].casefold(), words[0])
+    # («Вася весит» turns round after it, a longer rest keeps its order)
+    return " ".join((*words[at:], *(words[:at][::-1] if at == 2 else words[:at])))
 
 
 def _particle_li_order(question, words: list[str], nominal: bool) -> list[str] | None:
@@ -1096,6 +1117,8 @@ class ResponseComposer:
                     else:
                         words.insert(1, "ли")
                     text = " ".join(words)
+                else:
+                    text = _asked_first(question, text)
                 surface = ProductiveSurface(
                     claim.text.rstrip(".") + ", " + text[:1].lower() + text[1:] + ".",
                     claim.role_order,
@@ -1129,7 +1152,15 @@ class ResponseComposer:
                     if reason_condition:
                         c = reason_condition[0].text.rstrip(".")
                         r = "если " + _lower_start(c) + ", " + _lower_start(r)
-                    text += ", потому что " + _lower_start(r)
+                    from debilgi.language.semantic_graph import called
+
+                    if not reason_condition and not any(called(w) for d in plan.reason.dependencies
+                                                        for w in (d.argument.head,
+                                                                  *d.argument.postmodifiers)):
+                        r = r[:1].lower() + r[1:]  # («…, потому что света нет»: no one is named)
+                    else:
+                        r = _lower_start(r)
+                    text += ", потому что " + r
                 if condition:
                     c = condition[0].text.rstrip(".")
                     opener = "Если "

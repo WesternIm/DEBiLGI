@@ -1216,7 +1216,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
     yield from _by_joining(thought, near)
     roles = _roles(thought)
     opening = [t for before, t in zip(near, near[1:], strict=False) if t.lemma in _OPENING
-               and (before.surface.casefold(), t.lemma) != ("так", "что")]  # «так что» goes on
+               # («так что» goes on, «потому что» tells what is so too)
+               and not (t.lemma == "что" and before.surface.casefold() in {"так", "потому"})]
     if opening and not {"content", "condition"} & set(
             roles) and thought.clause_kind == "statement" and not any(
             t.surface.casefold() == "что" for t in (roles[r].head for r in roles)):
@@ -1252,7 +1253,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
         before = pieces_of[i - 1] if i else structure.tokens[:start] if (
             start and structure.tokens[start - 1].surface == ",") and not any(
                 t.part_of_speech == "verb" for t in structure.tokens[:start]) else ()
-        if first.surface.casefold() == "чтобы" or first.surface.casefold() == "что" and any(
+        if first.surface.casefold() == "чтобы" or first.surface.casefold() == "что" and not (
+                re.search(r"(?<!\bне )\bпотому,?\s+что\b", structure.text.casefold())) and any(
                 t.surface[:1].isalnum() and t.part_of_speech not in {
                     "interjection", "particle", "conjunction"} for t in before):
             yield "opens_another"  # «не уверена, что …», «недовольны тем, что …»
@@ -1499,6 +1501,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             and "instrumental" not in _cases(thing.head)
             and _takes(acted.head if acted is not None else thought.predicate) is False
             and not _borne(acted.head if acted is not None else thought.predicate, thing)
+            # («стоит 5000 тенге»: its form tells no case, and it is so many of them)
+            and not {"count", "indeclinable"} <= set(dict(thing.head.features))
             and any(thing.head.surface.casefold() in {t.surface.casefold() for t in piece} and (
                 (acted.head if acted is not None else thought.predicate).surface.casefold() in {
                     t.surface.casefold() for t in piece}) for piece in (*pieces, piece))):
