@@ -62,7 +62,10 @@ async def test_semantic_rules_survive_restart_raw_redaction_and_are_scoped(tmp_p
         await database.close()
 
 
-async def test_current_states_expire_and_explicit_updates_replace_older_polarity(tmp_path):
+async def test_current_states_expire_and_explicit_updates_replace_older_polarity(
+        tmp_path, monkeypatch):
+    # with the learned spans (``DEBILGI_THOUGHT_HOLDING``): see test_thought_holding.py
+    monkeypatch.setenv("DEBILGI_THOUGHT_HOLDING", "0")
     database = Database(tmp_path / "states.sqlite3", MIGRATIONS)
     await database.initialize()
     try:

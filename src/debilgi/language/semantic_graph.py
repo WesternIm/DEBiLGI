@@ -2697,11 +2697,17 @@ def _moves_on_records(
         return ("answer", _but_if(answer, used, with_held)), *steps(used)
     if corrections:
         answer, used = corrections[0]
+        if any(_guessed(f) for f in used):
+            return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
         return ("answer", answer), *steps(used)
     on_condition = _on_condition(question, with_held)
     if on_condition:
         return on_condition
     ranked = sorted(guesses.values(), key=lambda item: (-item[0].confidence, len(item[1])))
+    if len(ranked) > 1 and single is not None and all(
+            len(used) == 1 and used[0] in told for _, used in ranked):
+        # each was told, and nobody showed how long it holds: the latest told is likeliest
+        ranked = [max(ranked, key=lambda item: told.index(item[1][0]))]
     if ranked and (len(ranked) == 1 or ranked[0][0].confidence > ranked[1][0].confidence):
         answer, used = ranked[0]
         return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
