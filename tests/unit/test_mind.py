@@ -47,7 +47,7 @@ def test_it_gives_nothing_away_to_a_perfect_player(game) -> None:
 
 def test_a_win_at_hand_is_taken_and_is_certain() -> None:
     game = Rows()
-    thought = Mind(seed=0).think(game, ("xx.oo....", 4))
+    thought = Mind(seed=0).think(game, ("xx.oo....", 4, 0))
     assert (thought.move, thought.worth, thought.certain) == (2, 1.0, True)
 
 
@@ -59,6 +59,9 @@ def test_names_mean_nothing_to_it() -> None:
         def after(self, state, move):
             return super().after(state, next(
                 m for m in range(9) if (m * 7 + 3) % 9 == int(move[1:])))
+
+        def lands(self, state, move):
+            return next(at for m, at in enumerate(self.where) if (m * 7 + 3) % 9 == int(move[1:]))
 
     game = Renamed()
     exact, me = Exact(game, random.Random(3)), _mind(game, Mind(seed=2))
