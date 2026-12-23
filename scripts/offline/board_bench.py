@@ -73,7 +73,7 @@ def main() -> None:
         while small.end(state) is None:
             state = small.after(state, mind.think(small, state).move)
             path.append(state)
-        mind.remember(path, small.end(state))
+        mind.remember(small, path, small.end(state))
     print("the same after 300 games with itself:",
           match(small, Thinking(small, mind), Exact(small, dice), 100), flush=True)
     for name, player in (("any moves", Anywhere(small, dice)),

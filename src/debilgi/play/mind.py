@@ -9,7 +9,11 @@ tells it; what is good is what ends well.
   moves there, or one hardly looked at yet (UCT, Kocsis and Szepesvari 2006).
 * A position whose end is certain is known and not guessed (Winands and others 2008): a move that
   wins at once is worth all, and a position is lost only when every move there is.
-* What a position was worth is kept from game to game, so a position met before is no riddle.
+* What a position was worth is kept from game to game, so a position met before is no riddle. It is
+  kept by the rules it was met under: the same board may be won by one game and lost by another.
+* A way that comes back to where it has been has brought nobody anything so far, and one played on
+  for too long neither. That is said of the way and not of the position, so it is counted as an even
+  end and never as a certain one.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import math
 import random
 from collections.abc import Hashable
 from dataclasses import dataclass, field
+from operator import itemgetter
 from pathlib import Path
 
 from debilgi.play.rules import Rules
@@ -28,7 +33,19 @@ THOUGHTS = 20000    # how many times at most the game is played on in the head f
 _PAUSE = 500        # after so many it is asked whether more thinking could change the choice
 _CLEARLY = 4.0      # one move is clearly better when it is by so many errors of the count
 _CURIOUS = 1.0      # how much a branch hardly looked at draws
+_LONG = 400         # a game played on at random for so many moves is left as nobody's
 _TRUST = 500.0      # what is remembered of a position weighs no more than so many new looks
+_KEPT = 2           # how what is kept is written down
+
+
+def named(game: Rules) -> str:
+    """The rules a game is played by, told from others: what it is and all that it is set to."""
+    kind = type(game)
+    told = {name: value for one in reversed(kind.__mro__) for name, value in vars(one).items()
+            if not name.startswith("__") and not callable(value)
+            and not isinstance(value, (property, classmethod, staticmethod))}
+    told.update(getattr(game, "__dict__", {}))
+    return f"{kind.__module__}.{kind.__qualname__} {sorted(told.items(), key=itemgetter(0))!r}"
 
 
 @dataclass(slots=True)
@@ -57,15 +74,18 @@ class Mind:
     def __init__(self, thoughts: int = THOUGHTS, seed: int | None = None) -> None:
         self.thoughts = thoughts
         self.dice = random.Random(seed)
-        # a position (as text) -> how often it was met and what each player got from there
-        self.memory: dict[str, list[float]] = {}
-        # a position (as text) -> how it surely ends, once that was seen to the end
-        self.sure: dict[str, tuple[float, ...]] = {}
+        self._name = ""  # the rules of the game that is thought about
+        # by the rules of a game, a position (as text) -> how often it was met and what each player
+        # got from there
+        self.memory: dict[str, dict[str, list[float]]] = {}
+        # the same, a position -> how it surely ends, once that was seen to the end
+        self.sure: dict[str, dict[str, tuple[float, ...]]] = {}
 
     # thinking
 
     def think(self, game: Rules, state: Hashable, thoughts: int | None = None) -> Thought:
         tree: dict[Hashable, _Place] = {}
+        self._name = named(game)
         root = self._place(game, state, tree)
         if not root.ways:
             raise ValueError("the game has ended")
@@ -78,21 +98,25 @@ class Mind:
             self._look(game, state, tree)
         for at in {state, *root.after.values()}:
             if tree[at].ways:
-                self._keep(repr(at), tree[at])
-        me = root.turn
-        worths = {move: self._worth_of(tree, root, move, me) for move in root.ways}
-        looked = {move: tree[root.after[move]].seen if move in root.after else 0.0
+                self._keep(self._name, repr(at), tree[at])
+        me, even = root.turn, 1 / game.players
+        there = {move: tree[root.after[move]] for move in root.after}
+        looked = {move: there[move].seen if move in there else 0.0 for move in root.ways}
+        sure = {move: move in there and there[move].certain is not None for move in root.ways}
+        worths = {move: self._worth_of(there[move], me) if looked[move] or sure[move] else even
                   for move in root.ways}
-        sure = {move: tree[root.after[move]].certain is not None if move in root.after else False
-                for move in root.ways}
         open_ = [m for m in root.ways if not sure[m]]
         # of moves whose end is not certain, the one looked at most is the one that kept ending
-        # well: one seen once and won by luck is no better for it. What is certain is better than
-        # that only when it brings more, and worse only when it brings less
-        most = max((looked[m] for m in open_), default=0.0)
-        choice = [m for m in open_ if looked[m] == most]
+        # well: one seen once and won by luck is no better for it. With no time to look at them all,
+        # one not looked at may be anything
+        if all(looked[m] for m in open_):
+            most = max((looked[m] for m in open_), default=0.0)
+            open_ = [m for m in open_ if looked[m] == most]
+        best = max((worths[m] for m in open_), default=-1.0)
+        choice = [m for m in open_ if worths[m] == best]
+        # what is certain is better than that when it brings no less, and a certain loss never is
         top = max((worths[m] for m in root.ways if sure[m]), default=-1.0)
-        if not choice or top >= max(worths[m] for m in choice):
+        if not choice or top >= best and top > 0:
             choice = [m for m in root.ways if sure[m] and worths[m] == top]
         move = self.dice.choice(choice)
         return Thought(move, worths[move], sure[move], tuple(worths.items()))
@@ -115,8 +139,9 @@ class Mind:
             ended = game.end(state)
             ways = [] if ended is not None else list(game.moves(state))
             place = _Place(game.turn(state), ways, got=[0.0] * game.players, certain=ended)
-            known = self.memory.get(repr(state)) if ended is None else None
-            if ended is None and (sure := self.sure.get(repr(state))) is not None:
+            name, at = self._name, repr(state)
+            known = self.memory.get(name, {}).get(at) if ended is None else None
+            if ended is None and (sure := self.sure.get(name, {}).get(at)) is not None:
                 place.certain = sure
             elif known:
                 share = min(1.0, _TRUST / known[0])
@@ -126,19 +151,24 @@ class Mind:
 
     def _look(self, game: Rules, state: Hashable, tree) -> None:
         """Once down the tree, on to an end, and what came of it back up."""
-        path, place = [state], tree[state]
+        path, place, been, got = [state], tree[state], {state}, None
         while place.certain is None:
             new = [m for m in place.ways if m not in place.after]
             move = self.dice.choice(new) if new else self._draws(tree, place)
             if new:
                 place.after[move] = game.after(state, move)
             state = place.after[move]
+            if state in been:
+                got = (1 / game.players,) * game.players
+                break
+            been.add(state)
             path.append(state)
             fresh = state not in tree
             place = self._place(game, state, tree)
             if fresh:
                 break
-        got = place.certain or self._played_on(game, state)
+        if got is None:
+            got = place.certain or self._played_on(game, state)
         for at in reversed(path):
             place = tree[at]
             place.seen += 1
@@ -176,41 +206,43 @@ class Mind:
             place.certain = max(ends, key=lambda end: end[me])
 
     def _played_on(self, game: Rules, state: Hashable) -> tuple[float, ...]:
-        while (got := game.end(state)) is None:
+        for _ in range(_LONG):
+            if (got := game.end(state)) is not None:
+                return got
             state = game.after(state, self.dice.choice(game.moves(state)))
-        return got
+        return game.end(state) or (1 / game.players,) * game.players
 
     @staticmethod
-    def _worth_of(tree, root: _Place, move: Hashable, me: int) -> float:
-        there = tree.get(root.after[move]) if move in root.after else None
-        if there is None:
-            return 0.0
+    def _worth_of(there: _Place, me: int) -> float:
         return there.certain[me] if there.certain is not None else there.got[me] / there.seen
 
     # remembering
 
-    def _keep(self, name: str, place: _Place) -> None:
+    def _keep(self, name: str, at: str, place: _Place) -> None:
         """What was thought through once is not thought through again: how it surely ends, or all
         that was seen past it."""
+        memory = self.memory.setdefault(name, {})
         if place.certain is not None:
-            self.sure[name] = place.certain
-            self.memory.pop(name, None)
-        elif place.seen > self.memory.get(name, (0.0,))[0]:
-            self.memory[name] = [place.seen, *place.got]
+            self.sure.setdefault(name, {})[at] = place.certain
+            memory.pop(at, None)
+        elif place.seen > memory.get(at, (0.0,))[0]:
+            memory[at] = [place.seen, *place.got]
 
-    def remember(self, states: list[Hashable], got: tuple[float, ...]) -> None:
+    def remember(self, game: Rules, states: list[Hashable], got: tuple[float, ...]) -> None:
         """A game that was played, position by position, and how it ended."""
+        sure = self.sure.get(named(game), {})
+        memory = self.memory.setdefault(named(game), {})
         for state in states:
-            if repr(state) in self.sure:
+            if repr(state) in sure:
                 continue
-            known = self.memory.setdefault(repr(state), [0.0] * (len(got) + 1))
+            known = memory.setdefault(repr(state), [0.0] * (len(got) + 1))
             known[0] += 1
             for player, share in enumerate(got):
                 known[player + 1] += share
 
     def save(self, path: Path) -> None:
         with gzip.open(path, "wt", encoding="utf-8") as file:
-            json.dump({"version": 1, "memory": self.memory, "sure": self.sure}, file,
+            json.dump({"version": _KEPT, "memory": self.memory, "sure": self.sure}, file,
                       ensure_ascii=False)
 
     @classmethod
@@ -218,6 +250,9 @@ class Mind:
         mind = cls(**settings)
         with gzip.open(path, "rt", encoding="utf-8") as file:
             kept = json.load(file)
+        if kept.get("version") != _KEPT:
+            return mind  # kept before it was told under which rules, so not to be relied on
         mind.memory = kept["memory"]
-        mind.sure = {at: tuple(end) for at, end in kept["sure"].items()}
+        mind.sure = {name: {at: tuple(end) for at, end in ends.items()}
+                     for name, ends in kept["sure"].items()}
         return mind

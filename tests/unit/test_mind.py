@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import gzip
+import json
 import random
 from pathlib import Path
 
@@ -10,7 +12,7 @@ import pytest
 
 import debilgi.play as play_package
 from debilgi.games.boards import Chomp, Exact, Fifteen, Heaps, Loses, Rows
-from debilgi.play.mind import Mind
+from debilgi.play.mind import Mind, named
 from debilgi.play.other import Other
 
 
@@ -70,7 +72,7 @@ def test_what_it_thought_through_it_keeps(tmp_path) -> None:
         while game.end(state) is None:
             state = game.after(state, mind.think(game, state).move)
             path.append(state)
-        mind.remember(path, game.end(state))
+        mind.remember(game, path, game.end(state))
     mind.save(tmp_path / "mind.gz")
     exact = Exact(game, random.Random(3))
 
@@ -79,6 +81,112 @@ def test_what_it_thought_through_it_keeps(tmp_path) -> None:
     kept = Mind.load(tmp_path / "mind.gz", thoughts=30, seed=6)
     assert kept.memory == mind.memory and kept.sure == mind.sure
     assert lost(kept) < lost(Mind(30, seed=6))
+
+
+class Paths:
+    """Places with ways between them, back and forth too; some places end the game."""
+
+    players = 2
+
+    def __init__(self, seed: int, places: int = 14) -> None:
+        dice = random.Random(seed)
+        self.ways = {at: tuple(sorted({(at + 1) % places, *dice.sample(range(places), 2)} - {at}))
+                     for at in range(places)}
+        self.ends = {at: dice.choice(((1.0, 0.0), (0.0, 1.0)))
+                     for at in dice.sample(range(1, places), 3)}
+
+    def start(self):
+        return (0, 0)
+
+    def turn(self, state):
+        return state[1]
+
+    def moves(self, state):
+        return self.ways[state[0]]
+
+    def after(self, state, move):
+        return (move, 1 - state[1])
+
+    def end(self, state):
+        return self.ends.get(state[0])
+
+    def exact(self):
+        """How every place ends when both play well; where neither can win, it goes on for ever."""
+        places = [(at, turn) for at in self.ways for turn in (0, 1)]
+        known = {state: self.end(state) for state in places if self.end(state)}
+        while True:
+            new = {}
+            for state in places:
+                if state in known:
+                    continue
+                ends = [known.get(self.after(state, move)) for move in self.moves(state)]
+                if any(end and end[state[1]] == 1 for end in ends):
+                    new[state] = (1.0 - state[1], float(state[1]))
+                elif all(ends):
+                    new[state] = ends[0]
+            if not new:
+                return known
+            known.update(new)
+
+
+def test_a_way_that_comes_back_is_no_end_and_no_certainty() -> None:
+    won = 0
+    for seed in range(40):
+        game, mind = Paths(seed), Mind(400, seed=1)
+        exact = game.exact()
+        for at in game.ways:
+            if game.end((at, 0)):
+                continue
+            thought = mind.think(game, (at, 0))
+            if exact.get((at, 0)) == (1.0, 0.0):
+                won += 1
+                assert exact[game.after((at, 0), thought.move)] == (1.0, 0.0)
+        for name, end in mind.sure.get(named(game), {}).items():
+            assert exact.get(ast.literal_eval(name)) == end
+    assert won > 100
+
+
+def test_what_one_game_taught_is_not_said_of_another(tmp_path) -> None:
+    assert len({named(g) for g in (Rows(), Loses(), Rows(4), Rows(4, falls=True))}) == 4
+    assert named(Rows()) == named(Rows(3, 3))
+    mind, dice = Mind(400, seed=2), random.Random(1)
+    _play(Rows(), _mind(Rows(), mind), _mind(Rows(), mind))
+    exact = Exact(Loses(), dice)
+    assert mind.sure and named(Loses()) not in mind.sure
+    assert all(_play(Loses(), exact.move, _mind(Loses(), mind))[1] > 0 for _ in range(10))
+    for name, end in mind.sure[named(Loses())].items():
+        assert exact.worth(ast.literal_eval(name)) == end
+    # what was kept before without the rules it was met under is not relied on
+    with gzip.open(tmp_path / "old.gz", "wt", encoding="utf-8") as file:
+        json.dump({"version": 1, "memory": {"x": [1, 1, 0]}, "sure": {"y": [1, 0]}}, file)
+    old = Mind.load(tmp_path / "old.gz")
+    assert not old.memory and not old.sure
+
+
+def test_with_no_time_to_look_a_certain_loss_is_not_chosen() -> None:
+    class Doors:
+        """Ten doors, and behind all but one the game is lost."""
+
+        players = 2
+
+        def start(self):
+            return -1
+
+        def turn(self, state):
+            return 0 if state < 0 else 1
+
+        def moves(self, state):
+            return range(10)
+
+        def after(self, state, move):
+            return move
+
+        def end(self, state):
+            return None if state < 0 else (float(state == 7), float(state != 7))
+
+    for seed in range(200):
+        thought = Mind(3, seed=seed).think(Doors(), -1)
+        assert not (thought.certain and thought.worth == 0)
 
 
 def test_a_manner_is_noticed_and_so_is_its_change() -> None:

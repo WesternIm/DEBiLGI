@@ -56,7 +56,7 @@ def main() -> None:
         state = game.after(state, move)
     show(game, state)
     print("Ничья." if got[me] == 0.5 else "Ты выиграл." if got[me] == 1 else "Я выиграл.")
-    mind.remember([*path, state], got)
+    mind.remember(game, [*path, state], got)
     mind.save(kept)
 
 
