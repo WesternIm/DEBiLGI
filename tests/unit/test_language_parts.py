@@ -75,11 +75,22 @@ RU = {"plants": ["Корень этого растения толстый и б�
 def test_two_topics_are_no_two_languages() -> None:
     talks = [[line] for lines in RU.values() for line in lines]
     found = learn_languages(talks).languages
-    # a little of it may still stand apart, and then it is said that little was heard
-    assert [language.sure for language in found] == [True] + [False] * (len(found) - 1)
     assert len(found[0].conversations) >= 14
     assert len(learn_languages([a + b for a, b in zip(talks[::2], talks[1::2], strict=True)])
                .languages) == 1
+
+
+def test_topics_that_repeat_their_words_are_not_called_languages_for_sure() -> None:
+    herbs = ["The root of the herb is white.", "The leaf of the herb is green.",
+             "The flower of the herb is red.", "The root is bitter.",
+             "The leaf is long and green.", "The herb grows near water.",
+             "The juice of the root is bitter.", "The juice of the leaf is white."]
+    baths = ["Women sit in warm water.", "Women bathe in a pool.",
+             "Warm water flows into a pool.", "A pipe carries water.",
+             "Women wash in warm water.", "Steam comes from a pipe.",
+             "Water comes from a hot pipe.", "Women rest by a pool."]
+    found = learn_languages([[line] for line in herbs + baths]).languages
+    assert not any(language.sure for language in found)
 
 
 def test_a_language_of_which_little_was_heard_is_not_swallowed() -> None:

@@ -24,6 +24,7 @@ import random
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -34,14 +35,15 @@ _WORD = re.compile(rf"(?:[^\W\d_][{ON_LETTERS}]*)+|[{SIGNS}][{SIGNS}{ON_LETTERS}
 # within the looser one (checked at 0.4 and 0.5: the same languages either way)
 _ACROSS_LEAST = 0.4
 _UNPARTED = 5  # signs
-# how much further apart two groups are, in how letters stand by each other, than the same words
-# dealt out at random. Checked on real talks: two languages from 0.13, two close ones («es» and
-# «pt») 0.06 to 0.08, two topics of one language and two halves of one heap below 0.1
-_OTHER_LANGUAGE = 0.11
-_OTHER_WAY = 0.045  # the same between two close ways of speaking; two halves of one: 0.025
-_DEALS = 12
+# how much further apart two groups are, in how letters stand by each other in their words, than the
+# same words dealt out at random. On real talks: two languages from 0.1, two close ones («es» and
+# «pt») 0.05, two halves of one heap below 0.03. At this bound no topic was called a language
+# for sure and no foreign line fell into a language that was sure of itself (lines of 7 languages)
+_OTHER_LANGUAGE = 0.055
+_OTHER_WAY = 0.045  # the same between two close ways of speaking
+_DEALS = 24
+_BEYOND = 3.0  # and by so many spreads of those deals: of few words any two heaps look different
 _SAME_LETTERS = 0.9  # so many of the letters of the smaller group the larger one has to have
-_HEARD = 40  # words; what was heard less of may be a language, and may be a topic
 # talks less alike than this share nothing at all
 _NOTHING_ALIKE = 0.01
 # a language is told apart into two parts only where each part holds at least this share of
@@ -113,8 +115,13 @@ class Language:
 
     @property
     def sure(self) -> bool:
-        """Enough was heard of it to call it a language and not only something told apart."""
-        return self.words.total() >= _HEARD
+        """Enough was heard of it for another language to show itself, had there been one: two
+        random halves of its words differ by clearly less than languages do."""
+        heard = sorted(self.words)
+        random.Random(0).shuffle(heard)
+        half = len(heard) // 2
+        return half > 1 and _apartness(
+            heard[:half], heard[half:])[1] * _BEYOND < _OTHER_LANGUAGE
 
 
 @dataclass
@@ -285,10 +292,15 @@ def _topics_together(groups: list[list[int]], conversations) -> list[list[int]]:
     topics are, it is one language, of which there is only more to hear."""
     said = [[w for line in talk for w in words(line)] for talk in conversations]
     apart: list[tuple[list[int], list[str], Counter]] = []
+
+    def further(one, other) -> float:
+        apartness, spread = _apartness(one, other)
+        return apartness if apartness >= _BEYOND * spread else 0.0
+
     for group in sorted(groups, key=lambda g: (-sum(len(said[i]) for i in g), g[0])):
         own = [w for i in group for w in said[i]]
         letters = Counter("".join(own))
-        near = [(_apartness(own, other), at) for at, (_, other, known) in enumerate(apart)
+        near = [(further(own, other), at) for at, (_, other, known) in enumerate(apart)
                 if sum(n for c, n in letters.items() if c in known) >= (
                     _SAME_LETTERS * letters.total())] if own else []
         least, at = min(near, default=(1.0, 0))
@@ -302,13 +314,19 @@ def _topics_together(groups: list[list[int]], conversations) -> list[list[int]]:
     return [members for members, _, _ in apart]
 
 
-def _apartness(one: list[str], other: list[str]) -> float:
-    chance, both = random.Random(0), one + other
-    dealt = 0.0
+def _apartness(one: Iterable[str], other: Iterable[str], once: bool = True
+               ) -> tuple[float, float]:
+    """How much further apart two heaps of words are than chance puts them, and how far chance
+    alone goes. ``once``: every word counts once, since what a topic repeats is no language; two
+    ways of speaking one language differ just by what is said often («y» and «e»)."""
+    one, other = (sorted(set(one)), sorted(set(other))) if once else (list(one), list(other))
+    chance, both, dealt = random.Random(0), one + other, []
     for _ in range(_DEALS):
         chance.shuffle(both)
-        dealt += _divergence(both[:len(one)], both[len(one):])
-    return _divergence(one, other) - dealt / _DEALS
+        dealt.append(_divergence(both[:len(one)], both[len(one):]))
+    usual = sum(dealt) / _DEALS
+    spread = math.sqrt(sum((d - usual) ** 2 for d in dealt) / _DEALS)
+    return _divergence(one, other) - usual, spread
 
 
 def _divergence(one: list[str], other: list[str]) -> float:
@@ -338,10 +356,12 @@ def _language(name, members, conversations, said, merged, readers, marks=()) -> 
         if hits >= 0.5 * sum(lang.words.values()):
             lang.reader = best
     split = _seam(members, said, merged)
-    if split is not None and _apartness(
+    if split is not None:
+        apartness, spread = _apartness(
             *([w for i in side for line in conversations[i] for w in words(line)]
-              for side, _ in split)) < _OTHER_WAY:
-        split = None
+              for side, _ in split), once=False)
+        if apartness < max(_OTHER_WAY, _BEYOND * spread):
+            split = None
     if split is not None:
         lang.parts = Languages([
             _language(f"{name}.{k}", part, conversations, said, merged, readers, habits)
