@@ -9,6 +9,7 @@ against the same mind that understood nothing, with as many thoughts and with as
 
 from __future__ import annotations
 
+import copy
 import random
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -36,6 +37,12 @@ class Plain(Mind):
         return None
 
 
+class NoForks(Mind):
+    """The same mind, with the same reasons, that sees one threat at a time."""
+
+    forks = False
+
+
 def larger(job):
     falls, seed, longer = job
     small, large = Rows(5, 4, 4, falls=falls), Rows(7, 6, 4, falls=falls)
@@ -43,6 +50,9 @@ def larger(job):
     for states in at_random(small, 40, random.Random(seed)):
         mind.reflect(small, states)
     mind.practise(small, 12)
+    if not longer:
+        plain = NoForks(THOUGHTS, seed + 50)
+        plain.reasons = copy.deepcopy(mind.reasons)
     got, took, many = 0.0, [0.0, 0.0], [0, 0]
     for turn in range(GAMES):
         state = large.start()
@@ -95,10 +105,10 @@ def main() -> None:
         print(f"tic-tac-toe, 300 thoughts, {kind}: lost {lost} of 60 to a perfect player")
     with ProcessPoolExecutor(4) as pool:
         for falls in (False, True):
-            for longer in (1, 2):
+            for longer in (1, 2, 0):
                 found = list(pool.map(larger, [(falls, seed, longer) for seed in range(24)]))
                 print(f"four in a row, {'falling' if falls else 'anywhere'}, 5 by 4 to 7 by 6, "
-                      f"against {longer} times the thoughts: "
+                      f"against {f'{longer} times the thoughts' if longer else 'no forks'}: "
                       f"{sum(one[0] for one in found):g} of {len(found) * GAMES}; "
                       f"{1000 * sum(one[1] for one in found) / len(found):.0f} ms a move against "
                       f"{1000 * sum(one[2] for one in found) / len(found):.0f}", flush=True)

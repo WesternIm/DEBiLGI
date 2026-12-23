@@ -153,3 +153,18 @@ def test_a_win_among_three_is_taken_apart_the_same() -> None:
         found = Reasons(seed=1).explain(game, (board, 9, me), 2, 1)
         assert found is not None and found.wins
         assert set(found.stands) == {((-1, 0), MINE), ((-2, 0), MINE)}
+
+
+def test_two_threats_at_once_are_seen_with_no_reason_of_their_own() -> None:
+    small, large = Rows(5, 4, 4), Rows(7, 6, 4)
+    mind = Mind(3, 1)
+    for states in _games(small, 40, random.Random(1)):
+        mind.reflect(small, states)
+    #  . . . . . . .     two of its own with room on both sides: a third beside them wins,
+    #  . . x x . . .     whatever is answered
+    state = ("......." "..xx..." "......." "......." "......." "....oo.", 40, 0)
+    thought = mind.think(large, state)
+    assert thought.certain and thought.worth == 1 and thought.move in {8, 11}
+    # where the other wins first it is none
+    state = ("......." "..xx..." "......." "......." "......." "...ooo.", 40, 0)
+    assert mind.think(large, state).worth != 1
