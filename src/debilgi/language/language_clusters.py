@@ -29,6 +29,7 @@ _WORD = re.compile(r"[^\W\d_]+", re.U)
 # two groups are one language when talks across them are at least this share as alike as talks
 # within the looser one (checked at 0.4 and 0.5: the same languages either way)
 _ACROSS_LEAST = 0.4
+_UNPARTED = 5  # signs
 # talks less alike than this share nothing at all
 _NOTHING_ALIKE = 0.01
 # a language is told apart into two parts only where each part holds at least this share of
@@ -60,7 +61,18 @@ def _features(lines) -> Counter:
             found["w:" + word] += 1
             for gram in _grams(word):
                 found["g:" + gram] += 1
+        for run in _unparted(line):
+            for sign in run:
+                found["s:" + sign] += 1
     return found
+
+
+def _unparted(line: str) -> list[str]:
+    """What stands between two marks with no space in it, longer than most words are: maybe
+    several words that are not parted. No whole run comes twice then, and hardly three signs of
+    one do, so what such talks share are the signs themselves."""
+    pieces = (piece.strip() for piece in re.split(r"[^\w\s]+", line.casefold()))
+    return [p for p in pieces if len(p) >= _UNPARTED and _WORD.fullmatch(p)]
 
 
 def _unit(vector: dict) -> dict:

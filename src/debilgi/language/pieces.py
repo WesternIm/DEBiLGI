@@ -44,11 +44,11 @@ class Pieces:
         for seed in range(TRIES):
             for line, cut in zip(ends, _one_try(lines, told, first, seed), strict=True):
                 line.update(_ends(cut))
-        words: Counter = Counter()
+        cuts = []
         for line, met in zip(lines, ends, strict=True):
             at = [0, *(i for i in range(1, len(line)) if 2 * met[i] > TRIES), len(line)]
-            words.update(line[a:b] for a, b in pairwise(at))
-        return cls(words)
+            cuts.append([line[a:b] for a, b in pairwise(at)])
+        return cls(Counter(word for cut in _said_by_one(cuts, told) for word in cut))
 
     def cut(self, run: str) -> list[str]:
         """The likeliest words of a run of signs."""
@@ -66,6 +66,45 @@ class Pieces:
                 if score > best[end][0]:
                     best[end] = (score, [*best[start][1], word])
         return best[-1][1] or [run]
+
+
+def _said_by_one(cuts: list[list[str]], told) -> list[list[str]]:
+    """One thing is said by one word: where «了感应» and «感应» say the same, the longer is the
+    shorter with another word beside it, if that other word is met by itself too.  What was found
+    to stand beside words so («了») is taken off the others it stands at («了分子»)."""
+    beside: set[tuple[str, int]] = set()  # (what stands beside, on which side)
+    while True:
+        lines, things = defaultdict(set), defaultdict(set)
+        for i, (cut, said) in enumerate(zip(cuts, told, strict=True)):
+            for word in cut:
+                lines[word].add(i)
+            for thing in said:
+                things[thing].add(i)
+
+        says = {word: _likest(at, things) for word, at in lines.items()}
+        parted = {}
+        for word in lines:
+            for at in range(1, len(word)):
+                pair = word[:at], word[at:]
+                if (thing := says[word]) is None or not any(p in lines for p in pair):
+                    continue
+                same = [says.get(p) == thing for p in pair]
+                if all(p in lines for p in pair) and same.count(True) == 1:
+                    parted[word] = pair
+                    beside.add((pair[same.index(False)], same.index(False)))
+                elif not any(same) and any((p, side) in beside and pair[1 - side] not in lines
+                                           for side, p in enumerate(pair)):
+                    parted.setdefault(word, pair)
+        if not parted:
+            return cuts
+        cuts = [[p for word in cut for p in parted.get(word, (word,))] for cut in cuts]
+
+
+def _likest(at: set[int], things: dict[str, set[int]]) -> str | None:
+    """What a word met in these lines says: the thing told in most of them and least elsewhere."""
+    shares = [(len(at & told) / len(at | told), thing) for thing, told in things.items()
+              if 2 * len(at & told) > len(at)]
+    return max(shares)[1] if shares else None
 
 
 def _new(word: str, signs: int) -> float:

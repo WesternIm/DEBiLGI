@@ -139,3 +139,35 @@ def test_the_line_as_it_is_written_is_always_among_the_cuts(book):
 def test_the_book_keeps_how_often_a_word_was_said(book):
     assert book.said["привет"] == 60 and book.said["дела"] == 60
     assert book.said["вместе"] == 90 and book.said_as_two["вместе"] == 1
+
+
+def test_a_word_that_stands_beside_others_comes_off_them() -> None:
+    from debilgi.language.pieces import _said_by_one
+
+    who, does, what = {"他": "he", "她": "she"}, {"看": "see", "画": "draw"}, {
+        "光": "light", "书": "book", "树": "tree"}
+    cuts, told, whole = [], [], []
+    for i, (a, b, c) in enumerate((a, b, c) for a in who for b in does for c in what):
+        told += [[who[a], does[b], what[c]]] * 2
+        # with a book it was parted from the first, with the others only now and then
+        cuts += [[a, b, "了", c] if c == "书" or i % 4 == 0 else [a, b, "了" + c], [a, b, c]]
+        whole += [[a, b, "了", c], [a, b, c]]
+    assert _said_by_one(cuts, told) == whole
+    # two words with a sign in common say two things: nothing is parted
+    kept = [["学生", "看", "书"], ["学校", "大"], ["生", "鱼"]]
+    assert _said_by_one(kept, [["pupil", "see", "book"], ["school", "big"], ["raw", "fish"]]) == (
+        kept)
+
+
+def test_talks_with_no_spaces_are_gathered_by_their_signs() -> None:
+    from debilgi.language.language_clusters import learn_languages
+
+    chinese = ["牛顿发现了万有引力。他研究了光。", "老师在教室学习。学生在图书馆看书。",
+               "我今天去学校。天气很好。", "你叫什么名字？我是学生。", "他是科学家。他在北京。",
+               "明天我们去北京。你去吗？", "这本书很有意思。我看了两次。", "我是老师。他是学生。"]
+    japanese = ["私は学生です。今日は学校に行きます。", "先生は教室で本を読んでいます。",
+                "日本はとてもきれいです。東京は大きいです。", "これは何ですか。それは私の本です。"]
+    talks = [["\n".join(chinese[i:i + 2])] for i in range(0, 8, 2)] + [[t] for t in japanese]
+    found = [set(one.conversations) for one in learn_languages(talks).languages]
+    assert {0, 1, 2, 3} in found
+    assert not any(group & {0, 1, 2, 3} and group & {4, 5, 6, 7} for group in found)
