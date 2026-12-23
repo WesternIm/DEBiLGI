@@ -29,6 +29,7 @@ _SPACED = 12.0  # and by one who sets the other words of the line apart
 _SLIP = 8.0  # how much likelier a word is to be written right than with a slip
 _NEAR = 12.0  # a cut so much less likely than the best is not thought of
 _CLEAR = 2.0  # what is no likelier than that than another is not clear
+_NO_NAME = 3.0  # and than for what is no name to be written with a capital
 _MADE = 10.0  # and than for a new one to be made on it
 _CAPITAL = 6.0  # a capital is where a word begins, not inside it
 _TOLD = 4.0  # how much likelier a line is said that says something
@@ -295,6 +296,8 @@ def _through(book, follows, ways, written: str, several: bool):
             if not start and end == len(written) and not is_word(book, word):
                 brings = _slip(book, word, brings)
             to = [index[kind] for kind in brings]
+            if here[0][2] and written[start].isupper():  # inside a line, it is mostly a name
+                brings = {k: v if k[0] == "H" else v - _NO_NAME for k, v in brings.items()}
             come = scores[:, None] + follows[np.ix_(kinds, to)] + np.array(
                 list(brings.values())) - inside * _CAPITAL
             order = np.argsort(-come, axis=0)[:SAME]
