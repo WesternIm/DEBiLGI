@@ -195,10 +195,10 @@ def analyze_turn_form(
         or "не" in words and bool(set(words) & {"понял", "поняла", "понимаю", "понятно"})
         and bool(set(words) & {"ты", "тебя", "это", "я"})
     )
-    from debilgi.language.being import asked_whole
+    from debilgi.language.being import asked_by_itself
 
     # («Почему мне холодно?» asks of what is, and leaves nothing to what was said before)
-    repair = repair and not _asks_on_its_own(text) and asked_whole(text) is None
+    repair = repair and not _asks_on_its_own(text) and asked_by_itself(text) is None
     kind = (
         "repair" if repair
         else "greeting" if "greeting" in functions and len(words) <= 3

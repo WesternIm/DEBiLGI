@@ -488,6 +488,14 @@ def asked_whole(turn) -> ClauseThought | None:
         asked[0]) else None
 
 
+def asked_by_itself(turn) -> ClauseThought | None:
+    """The one whole question of a turn about what is or how two things compare: it leaves
+    nothing to what was said before it («Что легче бочки?» right after «Что тяжелее бочки?»)."""
+    from debilgi.language.scales import asked_whole as asked_of_order
+
+    return asked_whole(turn) or asked_of_order(turn)
+
+
 def cause_of_what_is(text: str, claim: ClauseThought) -> bool:
     """Whether a turn asks the cause of just what a claim tells is («Почему мне холодно?»)."""
     from debilgi.language.semantic_graph import proposition_key

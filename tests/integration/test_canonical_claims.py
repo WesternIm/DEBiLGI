@@ -340,6 +340,17 @@ async def test_a_told_reason_is_kept_and_answers_why(memory, monkeypatch):
     assert proposition_key(result.proposals[0].plan.reason) == noisy
 
 
+async def test_every_sentence_of_a_message_is_kept(memory, monkeypatch):
+    from debilgi.config import THOUGHT_FLAGS
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    memory, database = memory
+    await observe(memory, database, message("two", "Рысь это хищник. Хищники едят мясо."))
+    rows = await database.fetchall("SELECT predicate FROM meaning_claims")
+    assert {r["predicate"] for r in rows} == {"быть", "есть"}
+
+
 async def test_redacted_multi_sentence_evidence_rebuilds_same_claim_ids(memory):
     memory, database = memory
     await observe(memory, database, message("multi", "я читаю книгу. я пишу письмо."))

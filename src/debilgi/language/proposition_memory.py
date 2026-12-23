@@ -1334,12 +1334,8 @@ class PropositionMemory:
                         )
                 await self._project_claims(event)
 
-    async def _project_claims(self, event: Event) -> None:
-        if await self._database.fetchone(
-            "SELECT 1 FROM meaning_claim_projections WHERE source_event_id = ?",
-            (event.event_id,),
-        ):
-            return
+    def _told_in(self, event: Event) -> list:
+        """The facts that the words of an event tell."""
         thoughts = []
         structure = event.meaning
         from debilgi.config import thought_being_enabled, thought_parts_enabled
@@ -1428,6 +1424,30 @@ class PropositionMemory:
                     part = replace(event, payload={**event.payload, "content": sentence})
                     if candidate := fact_thought(part.meaning):
                         thoughts.append(candidate)
+        return thoughts
+
+    async def _project_claims(self, event: Event) -> None:
+        if await self._database.fetchone(
+            "SELECT 1 FROM meaning_claim_projections WHERE source_event_id = ?",
+            (event.event_id,),
+        ):
+            return
+        from debilgi.config import thought_being_enabled, thought_parts_enabled
+
+        structure = event.meaning
+        thoughts = self._told_in(event)
+        if thought_parts_enabled() and not structure.corrections:
+            # «Рысь это хищник. Хищники едят мясо.»: each sentence tells as a line of its own does
+            from debilgi.language.unread_parts import sentences_of
+
+            sentences = sentences_of(_written(event) or structure.text)
+            held = {proposition_key(t) for t in thoughts}
+            for sentence in sentences if 1 < len(sentences) <= 12 else ():
+                for t in self._told_in(replace(
+                        event, payload={**event.payload, "content": sentence})):
+                    if proposition_key(t) not in held:
+                        held.add(proposition_key(t))
+                        thoughts.append(t)
         dialogue = await self._database.fetchone(
             "SELECT * FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
         )

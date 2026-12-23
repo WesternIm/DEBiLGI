@@ -4577,12 +4577,12 @@ class DialogueStructureLearning:
     async def variable_plan(self, event, context):
         """Bind ellipsis against the receipt-scoped proposition or ask its topic."""
         from debilgi.config import thought_parts_enabled
-        from debilgi.language.being import asked_whole
+        from debilgi.language.being import asked_by_itself
         from debilgi.language.generative_planner import read_whole_question
 
         if thought_parts_enabled() and context.turn_form is not None and (
                 context.turn_form.kind != "repair") and (
-                read_whole_question(context) is not None or asked_whole(context) is not None):
+                read_whole_question(context) is not None or asked_by_itself(context) is not None):
             # (parts) «Какое у тебя хобби?» names what it asks of: nothing in it is left open
             return None
         from debilgi.language.canonical_claims import ClaimQuery
@@ -4877,10 +4877,10 @@ class DialogueStructureLearning:
             # (4.46) a question that is read whole (who, what is said of whom) and asks only for
             # the cause: the meaning is recovered, so «о чём ты спрашиваешь?» would be untrue
             return ()
-        from debilgi.language.being import asked_whole
+        from debilgi.language.being import asked_by_itself
         from debilgi.language.generative_planner import read_whole_question
 
-        if form.kind != "repair" and (read_whole_question(context) is not None or asked_whole(
+        if form.kind != "repair" and (read_whole_question(context) is not None or asked_by_itself(
                 context) is not None):
             # (``DEBILGI_THOUGHT_ANSWER``) «Откуда я?» read whole by the thought reader: the agent
             # knows what is asked, it only has no answer, so «о чём ты спрашиваешь?» is untrue

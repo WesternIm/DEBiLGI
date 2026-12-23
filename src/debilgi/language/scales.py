@@ -92,12 +92,16 @@ class _Line:
         while head.part_of_speech == "noun" and self.compared(i) is None and (
                 r := self.thing_at(i, "genitive")) is not None and r.part_of_speech == "noun" and (
                     # («собака Макс» names the dog, it is not some Макса's)
-                    self.tokens[i].index not in self.large or self.reading(
-                        i, lambda r, said=self.word(i): r.case == "nominative" and r.lemma == said) is None):
+                    self.tokens[i].index not in self.large or not self._as_called(i)):
             whose.append(self.lexeme(i, r))
             i += 1
         return ConceptArgument(lexeme, tuple(qualities), grammatical_case=case,
                                postmodifiers=tuple(whose)), i
+
+    def _as_called(self, i: int) -> bool:
+        """The word stands in the form a name is given in («Макс», not «Макса»)."""
+        word = self.word(i)
+        return self.reading(i, lambda r: r.case == "nominative" and r.lemma == word) is not None
 
     def thing_at(self, i: int, case: str):
         """The word at ``i`` as a thing in ``case``: one the dictionary knows and first of all
@@ -289,7 +293,8 @@ def asked_whole(turn) -> ClauseThought | None:
     from debilgi.config import thought_scales_enabled
     from debilgi.language.together import read_together
 
-    text = getattr(turn, "written_prompt", "") or getattr(turn, "prompt", "")
+    text = turn if isinstance(turn, str) else (
+        getattr(turn, "written_prompt", "") or getattr(turn, "prompt", ""))
     if not text or not thought_scales_enabled():
         return None
     asked = read_ordered(text) or read_together(text)
