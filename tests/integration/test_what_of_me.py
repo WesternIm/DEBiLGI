@@ -1,0 +1,33 @@
+"""Questions whose asker is not the one who does it («что мне нравится?»), and saying that such a
+thing is not known: from the ear to the mouth."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from debilgi.config import THOUGHT_FLAGS
+
+HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "offline" / "seed_harness.py"
+
+
+@pytest.mark.parametrize("said, answer", [
+    (["Мне нравится чай.", "Что мне нравится?"], "Чай нравится тебе."),
+    (["У меня болит нога.", "Что у меня болит?"], "Нога болит у тебя."),
+    (["Щас Петя дома.", "Где Петя?"], "Петя дома."),
+    (["Привет", "Что мне нравится?"], "Я не знаю, что нравится тебе."),
+    (["Привет", "Что упало?"], "Я не знаю, что упало."),
+    (["Привет", "Что купил Петя?"], "Я не знаю, что Петя купил."),
+])
+async def test_what_befalls_the_asker(tmp_path, monkeypatch, said, answer):
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    spec = importlib.util.spec_from_file_location("offline_seed_harness_of_me", HARNESS)
+    harness = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(harness)
+    async with harness.OfflineChat(tmp_path / "empty.sqlite3") as chat:
+        for line in said:
+            reply = await chat.say(line)
+    assert reply == answer

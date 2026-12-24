@@ -577,8 +577,8 @@ def _by_doing(thought, names=frozenset(), text=""):
             any(r.is_known for r in _readings(said_as.head))) and any(
             r.part_of_speech == "verb" for r in _readings(said_as.head)):
         yield "may_be_a_doing"  # «они громко щебечат»
-    from debilgi.language.heard_forms import heard
-    from debilgi.language.no_doer import never_of_one
+    from debilgi.language.heard_forms import heard, line_tokens
+    from debilgi.language.no_doer import missing_by_someone, never_of_one
 
     book = heard()
     if acted is not None and book is not None and thought.predicate.lemma in book.alone:
@@ -586,6 +586,10 @@ def _by_doing(thought, names=frozenset(), text=""):
     if acted is not None and doer is not None and never_of_one(thought.predicate.lemma, unsaid=(
             ("elided", "true") in doer.head.features or doer.head.lemma in _TALKERS)):
         yield "nobody_does_it"  # «я не понадоблюсь класть»: it is said of no one
+    if doer is not None and thought.negated and (
+            ("elided", "true") in doer.head.features or doer.head.lemma in _TALKERS) and (
+            missing_by_someone(line_tokens(text), thought.predicate.lemma)):
+        yield "nobody_does_it"  # «врача там не окажусь»
     if doer is not None and (thought.predicate.lemma != "быть" or (
             # («мечтой были горы», «мама с папой были»: there it goes by another)
             not {"predicate_complement", "topic"} & set(roles)

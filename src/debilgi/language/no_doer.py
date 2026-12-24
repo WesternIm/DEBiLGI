@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from math import exp, lgamma, log
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
 _DOUBT = 0.5     # what is still to be heard counts so much against it
 _MOSTLY = 0.75   # said of no one so often, it may be read so
 _HARDLY = 0.85   # and so often, it is hardly ever said of someone
+_TIMES, _LUCK = 3, 0.02  # so much oftener with no one than with someone, and hardly by luck
 _NEAR = 3        # what there is to do stands so near to it
 
 
@@ -61,6 +63,83 @@ def learn(lines: Sequence[Sequence[str]]) -> dict[str, list[int]]:
     found = {lemma: [c[k] for k in ("none", "one", "none do", "may do", "one do")]
              for lemma, c in sorted(met.items()) if lemma != "быть"}
     return {lemma: told for lemma, told in found.items() if _may_be(told, True)}
+
+
+def _of_what(word: str) -> bool:
+    """«врача», «ничего»: said of a thing that is not there, and not of who does something."""
+    from debilgi.language.time_spans import _CALENDAR
+
+    readings = DEFAULT_MORPHOLOGY.parse_word(word)
+    if any(r.lemma in {"ничто", "никто"} and r.case == "genitive" for r in readings):
+        return True
+    return bool(readings) and readings[0].part_of_speech in {"noun", "pronoun"} and (
+        readings[0].lemma not in {"что", "кто"} | _CALENDAR) and any(
+        r.case == "genitive" for r in readings) and all(r.case != "nominative" for r in readings)
+
+
+def _not_done(line: Sequence[str]):
+    """Each «не» with its verb: the verb, its form, and whether what is not there stands near."""
+    for i, word in enumerate(line[:-1]):
+        if word != "не":
+            continue
+        first = next(iter(DEFAULT_MORPHOLOGY.parse_word(line[i + 1])), None)
+        if first is None or (form := _form(first)) in {"", "do"}:
+            continue
+        near = named = False
+        for way in (range(i - 1, max(-1, i - 1 - _NEAR), -1),
+                    range(i + 2, min(len(line), i + 2 + _NEAR))):
+            for j in way:
+                other = next(iter(DEFAULT_MORPHOLOGY.parse_word(line[j])), None)
+                if other is None or not line[j][:1].isalnum() or _form(other):
+                    break
+                named = named or other.case == "nominative" and not _of_what(line[j]) and (
+                    other.part_of_speech in {"noun", "pronoun"})
+                near = near or _of_what(line[j]) and not (j and any(
+                    r.part_of_speech in {"preposition", "numeral"}
+                    for r in DEFAULT_MORPHOLOGY.parse_word(line[j - 1])))
+        # («он ничего не скажет»: there someone does it)
+        yield first.lemma, form, near and (form == "one" or not named)
+
+
+def _does_to_none(verb: str) -> bool:
+    """«Выйти»: whoever does it does it to nothing, so what is not there is hardly theirs."""
+    return all(r.features().get("transitivity") == "intransitive"
+               for r in DEFAULT_MORPHOLOGY.parse_word(verb) if r.lemma == verb)
+
+
+def learn_missing(lines: Sequence[Sequence[str]]) -> list[str]:
+    """The verbs that of what is not there tell in the form of no one («врача не оказалось»,
+    «ничего не вышло»), and in the form of someone hardly ever («ничего не боюсь»)."""
+    met: dict[str, Counter] = {}
+    for line in lines:
+        if "не" in line:
+            for lemma, form, near in _not_done(line):
+                met.setdefault(lemma, Counter())["one" if form == "one" else "none", near] += 1
+
+    someone = [sum(told["one", near] for told in met.values()) for near in (True, False)]
+    usual = (someone[0] + 1) / (sum(someone) + 2)  # so often it stands by any verb
+
+    def share(told, who: str) -> float:
+        return told[who, True] / (told[who, True] + told[who, False] + _DOUBT)
+
+    def by_luck(told) -> float:
+        near, size = told["none", True], told["none", True] + told["none", False]
+        return 1 - sum(exp(lgamma(size + 1) - lgamma(k + 1) - lgamma(size - k + 1)
+                           + k * log(usual) + (size - k) * log(1 - usual)) for k in range(near))
+
+    return sorted(lemma for lemma, told in met.items() if lemma != "быть"
+                  and told["none", True] >= 2
+                  and share(told, "none") >= _TIMES * share(told, "one")
+                  and (_does_to_none(lemma) or by_luck(told) < _LUCK))
+
+
+def missing_by_someone(line: Sequence[str], verb: str) -> bool:
+    """«Врача там не окажусь»: what is not there, with someone who does it by the form alone."""
+    from debilgi.language.heard_forms import heard
+
+    book = heard()
+    return book is not None and verb in book.of_missing and any(
+        lemma == verb and form == "one" and near for lemma, form, near in _not_done(line))
 
 
 def _share(none: int, one: int) -> float:

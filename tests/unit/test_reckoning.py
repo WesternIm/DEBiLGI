@@ -343,3 +343,48 @@ def test_a_persons_other_lines_are_no_part_of_the_story():
 def test_what_was_done_with_it_since_makes_the_amount_told_unknown(since, changed):
     (question,) = read("Сколько груш у Пети?")
     assert asked.changed_since(question, [*read("У Пети 10 груш."), *read(since)]) is changed
+
+
+@pytest.mark.parametrize("story, question, wanted", [
+    ("Один билет стоит 300 рублей.", "Сколько рублей стоят 3 билета?", "900"),
+    ("Билет стоит 300 рублей.", "Сколько стоят 5 билетов?", "1500"),
+    ("Один ящик весит 12 килограммов.", "Сколько весят 7 ящиков?", "84"),
+    ("В одной коробке 6 яиц.", "Сколько яиц в 4 коробках?", "24"),
+    ("На одной полке 9 книг.", "Сколько книг на шести полках?", "54"),
+    # so many of them together: one is found first
+    ("3 билета стоят 900 рублей.", "Сколько стоит один билет?", "300"),
+    ("3 билета стоят 900 рублей.", "Сколько стоят 5 билетов?", "1500"),
+    ("В 5 пакетах 40 конфет.", "Сколько конфет в 3 пакетах?", "24"),
+    ("7 тетрадей стоят 420 тенге.", "Сколько стоит одна тетрадь?", "60"),
+    # what another thing costs, or how many someone has, is nothing to it
+    ("Хлеб стоит 200 тенге. Молоко стоит 400 тенге.", "Сколько стоят 3 хлеба?", "600"),
+    ("У Пети 3 билета. Билет стоит 100 рублей.", "Сколько стоят 5 билетов?", "500"),
+    ("Пачка чая стоит 500 тенге.", "Сколько стоят 4 пачки чая?", "2000"),
+    # doings that do not go alike for each, sums that do not come out, other things
+    ("3 мальчика съели 6 яблок.", "Сколько яблок съели 5 мальчиков?", "?"),
+    ("3 мальчика съели 6 яблок.", "Сколько яблок съел один мальчик?", "?"),
+    ("2 кошки спят 5 часов.", "Сколько часов спят 4 кошки?", "?"),
+    ("3 билета стоят 901 рубль.", "Сколько стоят 5 билетов?", "?"),
+    ("Хлеб стоит 200 тенге. Хлеб стоит 300 тенге.", "Сколько стоят 3 хлеба?", "?"),
+    ("Красный шар стоит 20 рублей. Синий шар стоит 30 рублей.", "Сколько стоят 2 шара?", "?"),
+    ("В одной коробке 6 яиц.", "Сколько яиц в 3 корзинах?", "?"),
+])
+def test_what_several_come_to_by_what_one_does(story, question, wanted):
+    assert solve(asked.lesson().stories, story, question) == wanted
+
+
+@pytest.mark.parametrize("line, doer, done_to", [
+    ("3 мальчика съели 6 яблок.", "мальчик", "яблоко"),
+    ("3 яблока весят 900 граммов.", "яблоко", "грамм"),
+    ("Сколько яблок съели 3 мальчика?", "мальчик", "яблоко"),
+    ("Сколько мальчиков съели 6 яблок?", "мальчик", "яблоко"),
+])
+def test_of_two_counted_things_one_does_it(line, doer, done_to):
+    (thought,) = read(line)
+    assert {d.role: d.argument.head.lemma for d in thought.dependencies} == {
+        "subject": doer, "direct_object": done_to}
+
+
+def test_a_form_of_two_verbs_is_the_one_that_tells_so_much():
+    assert [t.predicate.lemma for t in read("3 билета стоят 900 рублей.")] == ["стоить"]
+    assert [t.predicate.lemma for t in read("3 машины стоят во дворе.")] == ["стоять"]

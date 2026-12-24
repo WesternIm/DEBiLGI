@@ -1059,6 +1059,13 @@ def _realize_predicate(
     if predicate.part_of_speech != "verb":
         return predicate.surface
     inflected = DEFAULT_MORPHOLOGY.inflect(predicate.lemma, **features)
+    if inflected and inflected.replace("ё", "е") != predicate.surface.replace(
+            "ё", "е") and _thought_parts() and (
+            predicate.surface.islower()) and any(
+            r.lemma == predicate.lemma and r.corrected_form is None and all(
+                getattr(r, name, value) == value for name, value in features.items())
+            for r in DEFAULT_MORPHOLOGY.parse_word(predicate.surface)):
+        return predicate.surface  # («болит», not «болеет»: of two such forms the one heard)
     if inflected:
         return inflected
     reading = DEFAULT_MORPHOLOGY.best(predicate.lemma)

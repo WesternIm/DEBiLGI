@@ -153,6 +153,17 @@ def tells(thought: ClauseThought, numbers: Mapping[str, int]) -> tuple[Told, ...
     each = None
     if len(counted) > 1 and (one := next((c for c in counted if c[2] == 1), None)):
         each, counted = one[1].head.lemma, [c for c in counted if c is not one]
+    if len(counted) == 1 and counted[0][2] == _ASKED and each is None and sum(
+            m.lemma == "сколько" or _number(m.surface, numbers) is not None or m.surface.isdigit()
+            for m in counted[0][1].modifiers) > 1:
+        # («Сколько стоит один билет?»: it is not asked how many tickets)
+        role, thing, _ = counted[0]
+        said = _many(replace(thing, modifiers=tuple(
+            m for m in thing.modifiers if m.lemma != "сколько")), numbers)[0]
+        if said != 1:
+            return ()
+        each, counted = thing.head.lemma, [("manner", ConceptArgument(
+            ConceptLexeme("сколько", "сколько", "adverb")), _ASKED)]
     if not counted:
         # «Петя отдал яблоки»: some of them
         some = [(r, a) for r, a in places if r == "direct_object" and not a.preposition]
@@ -165,6 +176,9 @@ def tells(thought: ClauseThought, numbers: Mapping[str, int]) -> tuple[Told, ...
         verb = "быть " + (thought.semantic_time.tense or dict(thought.predicate.features).get(
             "tense") or "present")
     per = next((unit for r, a in places if r == "time" and (unit := _per(a.head.surface))), None)
+    # («Сколько рублей стоят 3 билета?» asks of the one amount and tells the other)
+    asked_of = any(c[2] == _ASKED for c in counted)
+    counted.sort(key=lambda c: c[2] == _ASKED)
     than = next((d.argument.head.lemma for d in thought.dependencies
                  if measure and d.role == "comparison"), None)
     found = []
@@ -181,7 +195,8 @@ def tells(thought: ClauseThought, numbers: Mapping[str, int]) -> tuple[Told, ...
         found.append(Told(
             verb, who, thing.head.lemma if own else None, many,
             "" if bare or role == "manner" else f"{role} {thing.preposition or ''}".strip(),
-            per, each, thought.clause_kind == "question", measure, than,
+            per, each, thought.clause_kind == "question" and (many == _ASKED or not asked_of),
+            measure, than,
             dict(thought.predicate.features).get("aspect") == "imperfective"))
     return tuple(found)
 
@@ -215,6 +230,13 @@ def heard(thoughts: Iterable[ClauseThought], numbers: Mapping[str, int]) -> list
             if h not in _INSTEAD and h in people:
                 named[h] = _same_thing(h, _may_be(people[h]), knows)
                 kinds[doing, named[h]] = _kind(people[h])
+        if one.asks and one.thing is None and not one.holders:
+            # («Сколько стоят 3 билета?»: of what such a doing was told in)
+            here = {t.thing for t in told if t.doing == doing}
+            one = replace(one, thing=next((t.thing for t in reversed(told) if t.verb == one.verb
+                                           and t.doing != doing and t.thing not in here), None))
+            if one.thing is None:
+                return []
         one = replace(one, thing=one.thing or thing, holders=tuple(
             (place, who) for place, h in one.holders
             for who in (_meant(h, before_it) if h in _INSTEAD else (named.get(h, h),))))

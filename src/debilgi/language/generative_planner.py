@@ -537,6 +537,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             d.role == "predicate_complement" or d.argument.head.lemma == wh.lemma
             for d in question.dependencies):
         role = "predicate_complement"  # «Кто Роман для Юли?»: who does it is named
+    if not prep and wh is not None:  # («Что нравится Оле?»: it stands in its place already)
+        role = next((d.role for d in question.dependencies
+                     if d.argument.head.lemma == wh.lemma), role)
     if read_whole:
         role = question.focus_role  # the thought reader already holds the asked word in its place
     if goal.question_word and role and not any(d.role == role for d in question.dependencies):
@@ -2408,6 +2411,13 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
 
 
+def _not_the_doer(thought: ClauseThought, who) -> bool:
+    """«Что мне нравится?», «Что у меня болит?»: told of the tea and of the leg, so what is kept
+    of the person themselves does not have it."""
+    return all(d.argument.head.lemma not in who for d in thought.dependencies
+               if d.role == "subject")
+
+
 def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_ANSWER``) A question about someone else answered on what the asker told
     here (``meaning_records``: their own facts in this channel, no one else's), in up to four
@@ -2474,7 +2484,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            counting or thought_being_enabled() and (
+            counting or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
@@ -2542,7 +2552,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 "reckoned" not in thought.evidence and changed_since(
                     asked[0], [t for _, t in held])):
             return ()  # a part of the story went past: what is left of it gives a wrong number
-    if known and "outlived" not in thought.evidence and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
+    if known and "outlived" not in thought.evidence and not (kind == "answer" and (
+            conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
             or beside(thought) or _says_what_it_is(asked[0], thought)

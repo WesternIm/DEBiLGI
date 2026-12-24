@@ -22,11 +22,13 @@ from debilgi.language.productive_nlg import (
     SemanticDependency,
 )
 from debilgi.reckoning.hearing import (
+    _ASKED,
     _INSTEAD,
     _many,
     heard,
     left_open,
     number_words,
+    tells,
     told_of,
     went_past,
 )
@@ -102,9 +104,40 @@ def told_in(story: str, question: str, numbers) -> tuple[list[Told], Told] | Non
 
 
 def asks_how_many(question: ClauseThought) -> bool:
-    return question.focus_role is not None and any(
+    return _bare_amount(question) or question.focus_role is not None and any(
         d.role == question.focus_role and any(m.lemma == "сколько" for m in d.argument.modifiers)
         for d in question.dependencies)
+
+
+def _bare_amount(question: ClauseThought) -> bool:
+    """«Сколько стоят 3 билета?», «сколько стоит один билет?»: so much of a thing not named, and
+    how many of another it is asked of."""
+    if question.clause_kind != "question" or (known := lesson()) is None:
+        return False
+    told = tells(question, known.numbers)
+    return bool(told) and told[-1].many == _ASKED and told[-1].thing is None and (
+        len(told) > 1 or told[-1].each is not None)
+
+
+def as_how_many(question: ClauseThought, facts) -> ClauseThought:
+    """``_bare_amount`` with the thing named that such a doing was told in: «сколько рублей»."""
+    if not _bare_amount(question):
+        return question
+    named = next((d.argument for f in reversed(facts) if f.predicate.lemma == (
+        question.predicate.lemma) and f.clause_kind == "statement" for d in f.dependencies
+        if d.role == "direct_object" and any(
+            m.part_of_speech == "number" or m.surface.isdigit() for m in d.argument.modifiers)),
+        None)
+    if named is None:
+        return question
+    of = tuple(f for f in named.head.features if f[0] != "count")
+    amount = replace(named, head=replace(named.head, features=of), modifiers=(
+        ConceptLexeme("сколько", "сколько", "number"),), grammatical_case="accusative")
+    left = tuple(replace(d, argument=replace(d.argument, modifiers=tuple(
+        m for m in d.argument.modifiers if m.lemma != "сколько")))
+        for d in question.dependencies if d.argument.head.lemma != "сколько")
+    return replace(question, focus_role="direct_object", dependencies=(
+        *left, SemanticDependency("direct_object", amount)))
 
 
 def reckoned(question: ClauseThought, facts) -> ClauseThought | None:

@@ -183,6 +183,7 @@ class Stories:
     formulas: list[Formula] = field(default_factory=list)
     skeleton: Tree | None = None  # «so many of a thing for one of another», whatever the words
     of_each: set[str] = field(default_factory=set)  # «6 рядов по 4»: places that say so
+    alike: set[str] = field(default_factory=set)  # «3 груши стоят 6»: doings that say so of each
     together: Tree | None = None
     turns: Turns = field(default_factory=Turns)
 
@@ -204,6 +205,7 @@ class Stories:
         self._learn_formulas(rest)
         self._learn_skeleton()
         self._learn_of_each([c for c in rest if not self._answered(c)])
+        self._learn_alike([(*_plainly(*c[:2]), c[2]) for c in cases])
         pairs = [c for c in cases if c not in single and len(c[1].holders) == 2]
         if pairs:
             self.together = find([({"one": a, "other": b}, answer) for story, asked, answer in pairs
@@ -335,6 +337,41 @@ class Stories:
             if len(held) < 2 or not all(map(self._answered, held)):
                 self.of_each.discard(place)
 
+    def _learn_alike(self, cases) -> None:
+        """«3 груши стоят 6 рублей», and 5 of them stand to that as each of the 3 does; 3 boys who
+        ate 6 apples tell nothing of 5. A doing told in cases that come out so is of the first."""
+        for verb in {t.verb for story, _, _ in cases for t in story}:
+            held = [c for c in cases if c[1].verb == verb and self._told_of_so_many(*c[:2])]
+            self.alike.add(verb)
+            if len(held) < 2 or not all(map(self._answered, held)):
+                self.alike.discard(verb)
+
+    @staticmethod
+    def _told_of_so_many(story, asked: Told) -> tuple[Told, Told] | None:
+        """(so many of one thing, so many of what is asked) told by one doing, the same that is
+        asked of: «3 груши стоят 6 рублей»."""
+        here = {t.thing for t in story if t.doing == asked.doing} | {asked.each}
+        for told in story:
+            if told.doing != asked.doing and told.verb == asked.verb and not told.unit and (
+                    told.thing in here) and isinstance(told.many, int):
+                of = [t for t in story if t.doing == told.doing and t.thing == asked.thing
+                      and not t.unit and isinstance(t.many, int)]
+                if len(of) == 1:
+                    return told, of[0]
+        return None
+
+    def _of_each_told(self, story, asked: Told) -> tuple[Told, ...]:
+        """The story with what one of them comes to, where one doing tells of several."""
+        if (pair := self._told_of_so_many(story, asked)) is None:
+            return story
+        count, whole = pair
+        turned = self.skeleton and self.turns.solved(self.skeleton, "out", "rate")
+        if asked.verb not in self.alike or not turned or (
+                rate := turned({"count": count.many, "out": whole.many})) is None:
+            raise NotTold(name_of(_key(asked)))
+        return tuple(replace(whole, many=rate, each=count.thing) if t is whole else t
+                     for t in story if t is not count)
+
     def _each_said(self, story) -> tuple[Told, ...]:
         first = {}
         for told in story:
@@ -356,6 +393,16 @@ class Stories:
 
     def answer(self, story, asked: Told) -> int:
         story, asked = _plainly(self._each_said(story), asked)
+        story = self._of_each_told(story, asked)
+        if asked.unit and (one := [t.many for t in story if t.thing == asked.thing and (
+                t.unit == asked.unit and t.verb == asked.verb)]):
+            return one[0]  # («3 груши стоят 6. Сколько стоит одна груша?»)
+        if own := {t.thing for t in story if t.doing == asked.doing and t.doing >= 0}:
+            # («Сколько рублей стоят 3 груши?»: it hangs on how many the question tells, and not
+            # on how many somebody has)
+            asked = replace(asked, holders=())
+            story = tuple(t for t in story if t.thing not in own or t.unit
+                          or t.doing == asked.doing)
         kinds = sorted({t.thing for t in story
                         if t.thing and t.thing.startswith(f"{asked.thing} ")})
         if kinds and self.together is not None and not asked.beside:
@@ -724,6 +771,10 @@ class Stories:
             raise lack
         one, other = pairs[0]
         about = {asked.thing, asked.unit, one.thing, one.unit, other.thing} - {None}
+        # («Хлеб стоит 200, молоко 400»: what one of another thing comes to is nothing to this)
+        story = [t for t in story if t is one or not one.unit or (t.verb, t.place, t.thing) != (
+            one.verb, one.place, one.thing) or (t.unit or next(
+                (h for _, h in t.holders), None)) in {None, one.unit}]
         who = {h for _, h in asked.holders}
         if any(t.thing in about and t is not one and t is not other for t in story) or any(
                 # whoever does it does it all: another's hours are nothing to his kilometres

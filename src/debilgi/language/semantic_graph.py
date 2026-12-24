@@ -825,6 +825,10 @@ def _done_first(rest: str) -> str:
     return " ".join([*words[at + 1:], words[at], "пять", *words[:at]]) + "?"
 
 
+def _is_number(word: str) -> bool:
+    return word.isdigit() or any("NUMR" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(word))
+
+
 def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
     """«Сколько котов спит на диване?»: read as «пять котов …», with the number asked of."""
     from debilgi.config import thought_parts_enabled
@@ -835,7 +839,8 @@ def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
     asked = read_thoughts(f"Пять {rest[1]}", perspective=perspective)
     if not asked and (put := _done_first(rest[1])):
         asked = read_thoughts(put, perspective=perspective)  # («Сколько билетов купила Оля?»)
-    if not asked and (words := rest[1].rstrip(" ?").split())[2:]:
+    if not asked and (words := rest[1].rstrip(" ?").split())[2:] and not (
+            _is_number(words[-3])):  # («стоят 4 пачки чая?»: it is asked of no tea)
         # («Сколько у Оли осталось шаров?»: the number stands by its thing)
         asked = read_thoughts(" ".join([
             words[0].capitalize(), *words[1:-1], "пять", words[-1]]) + "?", perspective=perspective)
@@ -855,11 +860,13 @@ def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
                 ["пять", rest[1].split()[0].casefold()]))), None)) is not None and not any(
             d.role == "direct_object" for d in asked[0].dependencies):
         # «Сколько часов ехала машина?»: so long, as «ехала 5 часов» tells it
+        from debilgi.language.being import _AS_HEARD
+
         unit = next((r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(rest[1].split()[0])
                      if r.part_of_speech == "noun"), rest[1].split()[0])
         return (replace(asked[0], focus_role="direct_object", dependencies=tuple(
             SemanticDependency("direct_object", ConceptArgument(
-                ConceptLexeme(unit, rest[1].split()[0].casefold(), "noun"), (how_many,),
+                ConceptLexeme(unit, rest[1].split()[0].casefold(), "noun", _AS_HEARD), (how_many,),
                 grammatical_case="accusative")) if d is long else d
             for d in asked[0].dependencies)),)
     for one in map(_counted_not_doing, asked):
@@ -881,9 +888,13 @@ def _counted_not_doing(thought: ClauseThought) -> ClauseThought:
     places = {d.role: d.argument for d in thought.dependencies}
     counted, other = places.get("subject"), places.get("direct_object")
     if (counted is None or other is None or other.preposition or not any(
-            m.lemma == "пять" for m in counted.modifiers)
-            or dict(thought.predicate.features).get("gender") not in {"masculine", "feminine"}
-            or "nominative" not in _cases_of(other)):
+            m.lemma == "пять" for m in counted.modifiers)):
+        return thought
+    # («сколько граммов весят 3 яблока?»: of two counted things it is asked of the other)
+    of_two = any(m.part_of_speech == "number" for m in other.modifiers) and dict(
+        counted.head.features).get("animacy") != "animate"
+    if not of_two and (dict(thought.predicate.features).get("gender") not in {
+            "masculine", "feminine"} or "nominative" not in _cases_of(other)):
         return thought
     turned = {"subject": replace(other, grammatical_case="nominative", head=replace(
         other.head, features=tuple((k, "nominative" if k == "case" else v)
@@ -937,11 +948,34 @@ def _read_line(text, *, perspective: str, heard, before) -> tuple[ClauseThought,
                 for t in when)
     thoughts = () if heard or before else _by_sentences(line, perspective)
     thoughts = thoughts or _read_whole(text, perspective=perspective, heard=heard, before=before)
+    thoughts = tuple(map(_what_it_does, thoughts))
     if len(thoughts) > 1:
         from debilgi.language.left_out import who_it_was, whose_it_was
 
         return who_it_was(line, whose_it_was(line, thoughts))
     return thoughts
+
+
+def _what_it_does(thought: ClauseThought) -> ClauseThought:
+    """«3 билета стоят 900 рублей», «сколько стоят 3 билета?»: a form of two verbs («стоять»,
+    «стоить»), where one of them is done to nothing and so much of something is told or asked."""
+    doing = thought.predicate
+    if doing.part_of_speech != "verb" or dict(doing.features).get("transitivity") != (
+            "intransitive") or not any(d.role == "direct_object" and any(
+                m.part_of_speech == "number" for m in d.argument.modifiers)
+                or d.argument.head.lemma == "сколько" for d in thought.dependencies):
+        return thought
+    held = dict(doing.features)
+    other = next((r for r in DEFAULT_MORPHOLOGY.parse_word(doing.surface.casefold())
+                  if r.part_of_speech == "verb" and r.lemma != doing.lemma
+                  and r.features().get("transitivity") == "transitive"
+                  and all(r.features().get(k, held.get(k)) == held.get(k)
+                          for k in ("tense", "person", "number", "gender"))), None)
+    if other is None:
+        return thought
+    return replace(thought, predicate=replace(doing, lemma=other.lemma, features=tuple(
+        {**held, "transitivity": "transitive",
+         **{k: v for k, v in other.features().items() if k == "aspect" and v}}.items())))
 
 
 def _by_sentences(line: str, perspective: str) -> tuple[ClauseThought, ...]:
@@ -2179,6 +2213,23 @@ def _counted_subject(tokens, held) -> list:
     return found if len(found) == 1 else []
 
 
+def _counted_doer(tokens, held, doing) -> list:
+    """«3 яблока весят 900 граммов», «6 яблок съели 3 мальчика»: of two counted things with the
+    doing between them, the one alive does it, and of two alike the one said first."""
+    from debilgi.config import thought_numbers_enabled
+
+    if doing is None or not thought_numbers_enabled():
+        return []
+    found = [t for t in tokens if t.part_of_speech == "noun" and t.index not in held
+             and t.index > 0 and tokens[t.index - 1].part_of_speech == "number"]
+    if len(found) != 2 or not found[0].index < doing.index < found[1].index:
+        return []
+    # («тенге» in no form a number asks for is no «тенг»)
+    alive = [t for t in found if (of := dict(t.grammatical_features)).get("animacy") == "animate"
+             and of.get("case") in {"nominative", "genitive"}]
+    return alive if len(alive) == 1 else found[:1]
+
+
 def _one_named(argument: ConceptArgument) -> bool:
     """An argument that names one person or thing: a name, or a noun with its possessor («брат
     Оли»). «Петя — врач» says what Петя is, not who «врач» is: it is no identity."""
@@ -3006,8 +3057,9 @@ def moves_on_records(
     from debilgi.language.joined import all_told, asked_of_each, beside
 
     if thought_numbers_enabled():
-        from debilgi.reckoning.asked import reckoned, same_number
+        from debilgi.reckoning.asked import as_how_many, reckoned, same_number
 
+        question = as_how_many(question, facts)
         many = reckoned(question, facts)
         if many is not None:
             # what one record tells just so is said as it was told («три кота»)
@@ -4557,7 +4609,7 @@ def parse_proposition(
     if language and not subjects:
         # (fragments) «у меня есть 3 брата», «мне 27 лет»: a word counted by a number before it
         # takes the case the number asks for, never the nominative; it is still the subject
-        subjects = _counted_subject(tokens, held)
+        subjects = _counted_subject(tokens, held) or _counted_doer(tokens, held, person_source)
         if subjects and thought_parts_enabled() and person_source is not None and dict(
                 person_source.grammatical_features).get("gender") in {"masculine", "feminine"}:
             # («потом нашёл 3 яблока»: so many of them agree with no «он нашёл»)
