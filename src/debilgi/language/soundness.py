@@ -189,12 +189,15 @@ def _named(word) -> bool:
     return any(r.grammemes & _NAMES for r in _readings(word))
 
 
-def _small_beside_a_name(line: str, name: str, word: str) -> bool:
-    """(own word) «Вася орёл»: beside a name written as one, it is written small and is none."""
+def _small_beside_a_name(line: str, name, word: str) -> bool:
+    """(own word) «Вася орёл»: beside a name written as one, it is written small and is none. The
+    name is one the dictionary holds: in «Сейлор мун?» any first word has a capital."""
     from debilgi.config import own_word_enabled
 
-    return own_word_enabled() and all(re.search(
-        rf"(?<!\w){re.escape(w)}(?!\w)", line) for w in (name.capitalize(), word.casefold()))
+    return own_word_enabled() and any(
+        r.is_known and r.grammemes & _NAMES for r in _readings(name)) and all(re.search(
+            rf"(?<!\w){re.escape(w)}(?!\w)", line) for w in (
+                name.surface.capitalize(), word.casefold()))
 
 
 def _twin(argument) -> bool:
@@ -1529,7 +1532,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             t.surface.casefold() == subject.head.surface.casefold()
             and after.surface.casefold() == told.head.surface.casefold()
             for t, after in zip(tokens, tokens[1:], strict=False)) and not (
-                _small_beside_a_name(structure.text, subject.head.surface, told.head.surface)):
+                _small_beside_a_name(structure.text, subject.head, told.head.surface)):
         yield "one_name"  # «был Альберт Эйнштейн»
     if thing is None and "action_complement" in roles and _twin(subject) and _takes(
             roles["action_complement"].head):
