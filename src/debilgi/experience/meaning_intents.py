@@ -819,7 +819,7 @@ class MeaningIntentRepository:
                 tired = ledger.reading(
                     behavior_key=key, operation=proposal.operation,
                     terms=claim_terms(proposal.plan.claim),
-                    scope=limit_scope(limit.query, limit.question) if (
+                    scope=limit_scope(limit.query, getattr(limit, "question", None)) if (
                         limit is not None) else None)
             effects = [row for row in consequences if row["behavior_key"] == key] or [
                 row for row in consequences if row["operation"] == proposal.operation

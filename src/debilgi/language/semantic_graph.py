@@ -793,7 +793,8 @@ def read_thoughts(
                 return read(line)
             return rearranged.each_quality(line, read) or read(line) or rearranged.read(line, read)
 
-        found = freely and _either(text, read) or freely and _of_new_words(
+        found = freely and _whoever(text, read) or freely and _either(
+            text, read) or freely and _of_new_words(
             text, read) or (in_any_order(text) if freely else read(text)) or (
             freely and _of_a_namesake(text, in_any_order))
     finally:
@@ -847,6 +848,13 @@ def _either(text, read) -> tuple[ClauseThought, ...]:
 
     return () if isinstance(text, StructuredUtterance) or not thought_asking_enabled() else (
         either.read(text, lambda line: _of_new_words(line, read) or read(line)))
+
+
+def _whoever(text, read) -> tuple[ClauseThought, ...]:
+    from debilgi.config import thought_asking_enabled
+    from debilgi.language import whoever
+
+    return whoever.read(text, read) if isinstance(text, str) and thought_asking_enabled() else ()
 
 
 def _of_new_words(text, read) -> tuple[ClauseThought, ...]:
@@ -3402,6 +3410,7 @@ def moves_on_records(
     from debilgi.config import (
         own_word_enabled,
         thought_apply_enabled,
+        thought_asking_enabled,
         thought_numbers_enabled,
         thought_parts_enabled,
         thought_whole_line_enabled,
@@ -3423,6 +3432,18 @@ def moves_on_records(
             return tuple((kind, thought and replace(thought, evidence=tuple(
                 was.get(e, e) for e in thought.evidence))) for kind, thought in moves_on_records(
                     question, bare, posed=posed, rules=rules, alike=alike, single=single))
+    if thought_asking_enabled():
+        from debilgi.language.whoever import told_of_each
+
+        if each := told_of_each(question, facts):
+            # («Кто спит, тот молчит», told of each one spoken of)
+            was = {f"answer_on:{proposition_key(one)!r}": f"answer_on:{proposition_key(rule)!r}"
+                   for rule, one in each}
+            of_whom = {id(rule) for rule, _ in each}
+            kept = (*(f for f in facts if id(f) not in of_whom), *(one for _, one in each))
+            return tuple((kind, thought and replace(thought, evidence=tuple(
+                was.get(e, e) for e in thought.evidence))) for kind, thought in moves_on_records(
+                    question, kept, posed=posed, rules=rules, alike=alike, single=single))
     if thought_numbers_enabled():
         from debilgi.reckoning.asked import as_how_many, reckoned, same_number
 
@@ -3828,11 +3849,18 @@ def _moves_on_records(
     if settled := of_all_or_some(True):
         return settled
     if thought_asking_enabled() and thought_apply_enabled() and not applying and not of_a_sort:
-        from debilgi.language import by_contradiction
+        from debilgi.language import by_contradiction, ways
 
         def moves(asked: ClauseThought, records) -> tuple:
             return _moves_on_records(asked, records, rules=rules, alike=alike, single=single)
 
+        if (whole := ways.settled(question, with_held, moves)) is not None:
+            rests = tuple(f"answer_on:{proposition_key(f)!r}" for f in whole.used)
+            if whole.so is None:
+                return (("cannot_be", replace(question, evidence=("cannot_be", *rests))),)
+            return (("answer", replace(
+                question, clause_kind="statement", negated=not whole.so, confidence=0.8,
+                evidence=("rule:applied", *rests))), *steps(whole.used))
         if (so := by_contradiction.follows(question, with_held, moves)) is not None and (
                 settled := moves(question, (*with_held, so))) and settled[0][0] == "answer":
             return settled
@@ -5949,6 +5977,10 @@ def extract_meanings(
         if parts and sentence and (either := _either_or(sentence, perspective)):
             results += [r for one in either for r in extract_meanings(
                 one, source_event_id, perspective=perspective)]
+            continue
+        if parts and sentence and (of_any := _whoever(sentence, lambda said: read_thoughts(
+                said, perspective=perspective))):
+            results.append(_record(source_event_id, sentence, "fact", (), of_any))
             continue
         if (
             not sentence
