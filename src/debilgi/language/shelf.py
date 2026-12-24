@@ -27,6 +27,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.config import _ON, THOUGHT_FLAGS
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, identity_graph
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,9 @@ def _by_itself(thought: ClauseThought) -> bool:
     places = {d.role: d.argument for d in thought.dependencies}
     who = places.get("subject")
     return (who is not None and who.head.part_of_speech in {"noun", "proper_noun"}
-            and len(places) > 1 and not _PARTS & set(places)
+            # («Золото не ржавеет» tells of gold; «Растения есть» tells nothing)
+            and (len(places) > 1 or thought.predicate_class == "lexical")
+            and not _PARTS & set(places)
             and not any(w.lemma in _LEANS for w in _all_words(thought)))
 
 
@@ -180,8 +183,20 @@ def read(path: Path) -> dict:
 
 
 def mark(path: Path) -> str:
-    """What a text is known by: read once, it is read again only when it is another text."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    """What a reading is known by, the text and who read it: what a reader that knew less made of
+    a text is not the last word on it."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16] + ":" + _reader(tuple(
+        flag for flag in THOUGHT_FLAGS if os.environ.get(
+            f"DEBILGI_THOUGHT_{flag}", "1").strip().lower() not in _ON))
+
+
+@lru_cache(maxsize=4)
+def _reader(without: tuple[str, ...]) -> str:
+    """The reader as it is now: its code, and the parts of thought turned off by hand."""
+    code = hashlib.sha256(" ".join(without).encode())
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        code.update(path.read_bytes())
+    return code.hexdigest()[:16]
 
 
 def save(books: dict, where: Path) -> None:
@@ -351,10 +366,13 @@ def stale() -> bool:
 
 def main() -> None:
     """``python -m debilgi.language.shelf [jobs]``: read what is new, forget what was taken away.
-    A text that was read already and has not changed is not read again."""
+    A text that was read already is read again only when it or the reader has changed. It is read
+    with all the parts of thought but those turned off by hand, whoever starts this."""
     import sys
     from concurrent.futures import ProcessPoolExecutor
 
+    for flag in THOUGHT_FLAGS:
+        os.environ.setdefault(f"DEBILGI_THOUGHT_{flag}", "1")
     books, texts, new = _new()
     with ProcessPoolExecutor(int((*sys.argv[1:], "1")[0])) as pool:
         for name, book in zip(new, pool.map(read, [texts[n] for n in new]), strict=True):
