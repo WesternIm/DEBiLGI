@@ -5,7 +5,8 @@ Made-up worlds of five things, where some bring others about, not every time, an
 brought about by one third. Compared over the same number of goes: the bot that chooses what to do;
 one that does things at random; one that only watches, and holds for a cause whatever comes along
 with a later thing. Printed: how many causes each named, how many of them are none, and how many of
-the real ones it found.
+the real ones it found. Then each is asked to get a thing without touching it, for every thing that
+something brings: how often it came, against how often it comes by the best of the deeds.
 """
 
 from __future__ import annotations
@@ -13,39 +14,14 @@ from __future__ import annotations
 import argparse
 import random
 
+from debilgi.games.room import Room
 from debilgi.play.causes import Causes, _surer
 
 THINGS = 5
 
 
-class World:
-    """Things in an order nobody tells; each may be brought about by those before it."""
-
-    def __init__(self, luck: random.Random) -> None:
-        self.order = luck.sample(range(THINGS), THINGS)
-        self.alone = [luck.uniform(0.05, 0.3) for _ in range(THINGS)]
-        self.by = {(a, b): luck.uniform(0.7, 0.95) for n, b in enumerate(self.order)
-                   for a in self.order[:n] if luck.random() < 0.35}
-
-    def go(self, deed, luck: random.Random) -> list[int]:
-        came: list[int] = []
-        for thing in self.order:
-            if thing == deed[1]:
-                continue
-            if thing == deed[0] or luck.random() < self.alone[thing] or any(
-                    (a, thing) in self.by and luck.random() < self.by[a, thing] for a in came):
-                came.append(thing)
-        return came
-
-    def brings(self) -> set[tuple[int, int]]:
-        found = set(self.by)
-        while more := {(a, d) for a, b in found for c, d in found if b == c} - found:
-            found |= more
-        return found
-
-
 def main(worlds: int, goes: int, seed: int) -> None:
-    made, score, used = random.Random(seed), {}, 0
+    made, score, used, got = random.Random(seed), {}, 0, {}
 
     def count(name: str, named: set, real: set) -> None:
         have = score.setdefault(name, [0, 0, 0, 0])
@@ -53,7 +29,7 @@ def main(worlds: int, goes: int, seed: int) -> None:
             have[n] += more
 
     for _ in range(worlds):
-        world, luck = World(made), random.Random(made.random())
+        world, luck = Room(made, THINGS), random.Random(made.random())
         chooses, anyhow = Causes(THINGS), Causes(THINGS)
         for _go in range(goes):
             deed = chooses.wish(luck)
@@ -75,6 +51,17 @@ def main(worlds: int, goes: int, seed: int) -> None:
                 if _surer(sum(with_a), len(with_a), sum(without), len(without)) >= (
                         chooses._enough):
                     watches.add((a, b))
+        for thing in {b for _, b in world.by}:
+            def often(deed, luck=luck, world=world, thing=thing):
+                return sum(thing in world.go((deed, None), luck) for _ in range(200)) / 200
+            along = [a for a, b in watches if b == thing]
+            picks = {"chooses": chooses.to_get(thing), "anyhow": anyhow.to_get(thing),
+                     "watches": max(along, default=None, key=lambda a: sum(
+                         thing in g for g in seen if a in g) / max(1, sum(a in g for g in seen)))}
+            got.setdefault("the best", []).append(max(
+                often(a) for a in range(THINGS) if a != thing))
+            for name, pick in picks.items():
+                got.setdefault(name, []).append(often(pick))
         count("chooses", chooses.brings(), world.brings())
         count("anyhow", anyhow.brings(), world.brings())
         count("watches", watches, world.brings())
@@ -84,6 +71,8 @@ def main(worlds: int, goes: int, seed: int) -> None:
     for name, (named, wrong, right, real) in score.items():
         print(f"{name}: named {named}, of them no cause {wrong} ({wrong / max(1, named):.0%}); "
               f"found {right} of {real} ({right / max(1, real):.0%})")
+    print("asked to get a thing, it came: " + ", ".join(
+        f"{name} {sum(all_of) / len(all_of):.0%}" for name, all_of in got.items()))
 
 
 if __name__ == "__main__":

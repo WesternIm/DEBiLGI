@@ -1,9 +1,9 @@
 """What brings what about, told from what only comes along with it.
 
 Two things may come together because one brings the other, or because a third brings both.  Watching
-does not tell these apart: the rooster and the sunrise come together every day.  Doing does.  So the
-bot keeps two counts of its own: how often a thing came where it did nothing to its supposed cause,
-and how often where it brought that cause about itself, or held it still.
+does not tell these apart: the rooster and the sunrise come together every day.  Doing does.  So
+what comes along with what is only a hunch here, of where to look; and a cause is what it has tried:
+the other thing came oftener where the bot brought this one about itself.
 
 Given: that it can bring a thing about or hold it still, and sees what came of it.
 Learned: which things bring which, and whether straight or through another.
@@ -35,9 +35,14 @@ class Causes:
     things: int
     came: dict[Deed, list[float]] = field(default_factory=dict)  # deed → how often each came
     times: dict[Deed, int] = field(default_factory=lambda: defaultdict(int))
+    along: dict[tuple[int, int], int] = field(default_factory=lambda: defaultdict(int))
 
     def saw(self, deed: Deed, came: Collection[int]) -> None:
-        """One go: what it did (``(None, None)``: it only watched), and what came."""
+        """One go: what it did (``(None, None)``: it only watched), and what came, in its order."""
+        if deed == (None, None):
+            for n, first in enumerate(came):
+                for then in tuple(came)[n + 1:]:
+                    self.along[first, then] += 1
         seen = self.came.setdefault(deed, [0.0] * self.things)
         for thing in came:
             seen[thing] += 1
@@ -53,6 +58,15 @@ class Causes:
     def _does_not(self, one: int, other: int) -> float:
         """How likely it comes no oftener, or by too little to matter."""
         return 1 - _surer(*self._of((one, None), other), *self._of((None, None), other), MATTERS)
+
+    def hunch(self, one: int, other: int) -> float:
+        """How likely ``other`` comes along after ``one`` oftener than without it, by what it saw
+        while it did nothing."""
+        all_goes = self.times.get((None, None), 0)
+        ones, others = (self._of((None, None), t)[0] for t in (one, other))
+        after, before = self.along.get((one, other), 0), self.along.get((other, one), 0)
+        return _surer(after, ones, others - after - before, all_goes - ones) if (
+            all_goes) else 0.5
 
     @property
     def _enough(self) -> float:
@@ -81,6 +95,16 @@ class Causes:
         return brings - {(a, b) for a, b, c in self._ways(brings)
                          if self._still(a, b, c)[1] >= SURE}
 
+    def to_get(self, thing: int, barred: Collection[int] = ()) -> int | None:
+        """What to bring about so that ``thing`` comes, not doing it itself: a cause it has tried,
+        or else what came along with it; ``None``: it has not even a hunch."""
+        others = [a for a in range(self.things) if a != thing and a not in barred]
+        if able := [a for a in others if (a, thing) in self.brings()]:
+            return max(able, key=lambda a: self._of((a, None), thing)[0] / self.times[a, None])
+        likely = [a for a in others if self.hunch(a, thing) >= 0.9 > self._does_not(a, thing)]
+        return max(likely, default=None, key=lambda a: self.hunch(
+            a, thing) * self._brings(a, thing))
+
     def wish(self, dice: random.Random) -> Deed | None:
         """The deed whose outcome is least known; ``None``: nothing is left to find out."""
         need: dict[Deed, float] = defaultdict(float)
@@ -90,7 +114,7 @@ class Causes:
                     continue
                 if max(may := self._brings(a, b), self._does_not(a, b)) < self._enough:
                     # (what looks likelier to be so is looked into first)
-                    self._ask(need, (a, None), (None, None), may)
+                    self._ask(need, (a, None), (None, None), may * self.hunch(a, b))
         if not need:
             for a, b, c in self._ways(self.brings()):
                 known = max(self._still(a, b, c))
