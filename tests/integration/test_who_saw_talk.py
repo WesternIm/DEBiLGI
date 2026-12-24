@@ -94,3 +94,10 @@ def test_the_words_are_found_from_the_lesson(tmp_path, monkeypatch):
     assert dict(lesson.minds)["искать"] == "picture" and dict(lesson.minds)["знать"] == "knowledge"
     monkeypatch.setenv(who_saw.ENV_LESSON, str(tmp_path / "none.txt"))
     assert who_saw.answer("Где Рома будет искать нож?", MOVED) is None  # with no lesson, nothing
+
+
+async def test_what_is_told_is_not_asked_back(tmp_path):
+    """«Гена видел это» is heard, whatever «это» may stand for; a request still asks."""
+    assert await _talk(tmp_path, [*MOVED, "Гена видел это."]) is None
+    assert await _talk(tmp_path, [*MOVED, "Гена видел это.", "Где Гена будет искать нож?"]
+                       ) == "Наверное, Гена будет искать нож в раковине."
