@@ -2238,7 +2238,8 @@ def _told_of_doing(token, tokens, doing) -> ConceptLexeme | None:
             after.surface.casefold() == "всего" and token.surface.casefold() != "скорее"):
         said = f"{token.surface.casefold()} всего"
         return ConceptLexeme(said, said, "adverb")
-    ends = token.index > doing.index and not (after and after.surface.isalpha())
+    ends = token.index > doing.index and not (after and after.surface.isalpha()) and not any(
+        t.surface == "," for t in tokens if doing.index < t.index < token.index)
     if "COMP" in token.grammemes and (after is doing or ends) and token.index and (
             token.part_of_speech == "adjective"):
         # («дед раньше жил в Омске», «Оля лучше поёт», «Дима бегает быстрее»)
