@@ -149,6 +149,7 @@ def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
     if not told or not told[-1].asks or any(t.asks for t in told[:-1]) or left_open(
             [*facts, question], told, known.numbers):
         return None
+    known.stories.supposed = None
     try:
         number = known.stories.answer(told[:-1], told[-1])
     except NotTold:
@@ -157,7 +158,8 @@ def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
         return _could_not(why.told, facts, known.numbers)
     return replace(
         question, focus_role=None, clause_kind="statement",
-        evidence=(*question.evidence, *_rests_on(question, facts, known.numbers), RECKONED),
+        evidence=(*question.evidence, *_rests_on(question, facts, known.numbers), RECKONED,
+                  *(("guess",) if known.stories.supposed else ())),
         dependencies=tuple(replace(d, argument=_so_many(d.argument, number, (
             "accusative" if d.role == "direct_object" else "nominative")))
                            if d.role == question.focus_role else d for d in question.dependencies))

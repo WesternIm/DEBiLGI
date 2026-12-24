@@ -502,7 +502,8 @@ def with_names(text: str, names: dict[str, str]) -> str:
 
 def named_again(thought, names: dict[str, str]):
     """The thought with each name that stood in given back its own."""
-    gender = dict(thought.predicate.features).get("gender") or "masculine"
+    told = _gender_told(thought)  # («Карлуша белая»)
+    gender = told.pop() if len(told) == 1 else "masculine"
 
     def own(word):
         for known, name in names.items():
@@ -591,6 +592,19 @@ def the_usual(word):
         **own, **({"gender": best.gender} if best.gender and "gender" in own else {})}.items())))
 
 
+def _gender_told(thought, thing=None) -> set[str]:
+    """The gender of what agrees in the line with the one it is said of."""
+    is_ = next((d.argument.head for d in thought.dependencies
+                if d.role == "predicate_complement"), None)
+    said = [thought.predicate, *(() if thing is None else (
+        m for m in thing.modifiers if m.part_of_speech != "noun"))]
+    if is_ is not None and (is_.part_of_speech != "noun" or (
+            # («врач» is said of anyone, «кошка» of a she)
+            dict(is_.features).get("gender") == "feminine")):
+        said.append(is_)
+    return {g for w in said if (g := dict(w.features).get("gender"))}
+
+
 def of_its_gender(thought):
     """«Мурка серая», «Мурка кошка», «Мурка уснула»: of a word nobody knows the form alone may tell
     a he as well as a she, and what agrees with it in the line tells which."""
@@ -604,14 +618,7 @@ def of_its_gender(thought):
     reads = _readings(thing.head)
     if any(r.is_known for r in reads):
         return thought
-    is_ = next((d.argument.head for d in thought.dependencies
-                if d.role == "predicate_complement"), None)
-    said = [thought.predicate, *(m for m in thing.modifiers if m.part_of_speech != "noun")]
-    if is_ is not None and (is_.part_of_speech != "noun" or (
-            # («врач» is said of anyone, «кошка» of a she)
-            dict(is_.features).get("gender") == "feminine")):
-        said.append(is_)
-    told = {g for w in said if (g := dict(w.features).get("gender"))}
+    told = _gender_told(thought, thing)
     if len(told) != 1 or own.get("gender") in told or not any(
             r.gender in told and r.case == "nominative" for r in reads):
         return thought

@@ -425,7 +425,9 @@ def _by_words(thought, names):
             subject.head.part_of_speech == "noun") and (
             any(r.part_of_speech == "verb" and r.is_known for r in _readings(subject.head)[:2])
             or _strange(subject.head) and told is not None
-            and told.head.part_of_speech == "participle"
+            and told.head.part_of_speech == "participle" and not (
+                # («Токен просрочен»: said shortly, and in the form of the word before it)
+                _short(told.head) and _agree(subject, told.head))
             or not any(r.is_known for r in _readings(subject.head)) and any(
                 r.part_of_speech == "verb" and r.tense for r in _readings(subject.head))):
         yield "may_be_a_doing"  # «вали в Китай», «покекала с вашего»

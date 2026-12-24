@@ -1230,6 +1230,10 @@ def _render_argument(
             and dict(argument.head.features).get("mood") == "infinitive" and _roles()):
         # (roles) an action inside another («бросить курить»): said as it is, unchanged
         return " ".join((argument.preposition or "", argument.head.lemma)).strip()
+    if argument.head.lemma == "какой" and (kind := dict(argument.head.features).get("of_kind")):
+        return DEFAULT_MORPHOLOGY.inflect("какой", case="genitive", number="singular", gender=(
+            DEFAULT_MORPHOLOGY.best(kind).gender)) + " " + DEFAULT_MORPHOLOGY.inflect(
+                kind, case="genitive", number="singular")  # «какого цвета»
     if ("degree", "comparative") in argument.head.features:
         # «старше», «значительно больше»: one form, never «большой»
         return " ".join(m.surface for m in (*argument.modifiers, argument.head)).casefold()

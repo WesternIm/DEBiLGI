@@ -763,7 +763,8 @@ def read_thoughts(
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
-        from debilgi.language import by_means, purpose
+        from debilgi.language import by_means, purpose, what_kind
+        from debilgi.language.being import told_what
         from debilgi.language.productive_nlg import of_what_or_why
 
         line = text.text if isinstance(text, StructuredUtterance) else text
@@ -772,10 +773,13 @@ def read_thoughts(
                 d.argument.head.lemma == "что" and d.role == t.focus_role
                 and not d.argument.preposition for d in t.dependencies))
         found = purpose.fetched(tuple(map(of_what_or_why, found)))
-        found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
+        found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or what_kind.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
-            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or told_what(line, perspective)
     return found
 
 
@@ -2553,6 +2557,10 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             or dict(fact.predicate.features).get("tense", "present")
             != dict(question.predicate.features).get("tense", "present")):
         return None
+    from debilgi.language.what_kind import fits
+
+    if not fits(question, fact):
+        return None  # («Какого цвета Мурка?»: not that she is kind)
     held = _held(question, fact)
     question = _asked_of(question, held)
     for dep in question.dependencies:
@@ -3253,7 +3261,8 @@ def moves_on_records(
             told = () if beside(question) else _moves_on_records(
                 question, facts, posed=posed, rules=rules, alike=alike, single=single)
             return told if told and told[0][0] == "answer" and same_number(
-                told[0][1], many, question.focus_role) else (("answer", many),)
+                told[0][1], many, question.focus_role) else ((
+                    "guess" if "guess" in many.evidence else "answer", many),)
     if thought_numbers_enabled() and thought_apply_enabled():
         from debilgi.language.applied import supposing
 
@@ -3518,6 +3527,9 @@ def _moves_on_records(
 
     if outlived:  # it was told so, and something was done since
         question = replace(question, evidence=(*question.evidence, "outlived"))
+    from debilgi.language.what_kind import as_named
+
+    question = as_named(question, facts)
     answers, corrections, asks = search(facts)
     from debilgi.config import own_word_enabled, thought_scales_enabled
 
@@ -3548,6 +3560,12 @@ def _moves_on_records(
             # (what was told of the one itself sets the question right before what follows does)
             answers, following, asks = search((*facts, *taken))
             corrections = corrections or following
+    if thought_scales_enabled():
+        from debilgi.language.what_kind import likeness, told_beside
+
+        if not answers and (beside := told_beside(question, facts)):
+            answers, corrections, asks = search((*facts, *beside))
+        answers = likeness(question, answers)
     if len(answers) > 1 and (named := {
             k: v for k, v in answers.items() if _says_what_it_is(question, v[0])}):
         answers = named  # what it is comes before what it is like

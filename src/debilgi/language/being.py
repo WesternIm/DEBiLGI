@@ -567,6 +567,46 @@ def _only(line: _Line) -> ClauseThought | None:
     return line.told(be, [SemanticDependency("subject", found[0])], bool(i))
 
 
+def told_what(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
+    """«Стены белые», «Клара ворона»: two words that may each stand in another form too («у
+    стены», «крыло ворона»), and together only tell what the first is or is like."""
+    from debilgi.language.soundness import sound
+
+    if len(text) > 60 or not 2 <= len(re.findall(r"[\w-]+", text)) <= 3:
+        return ()
+    return sound(_read(text, text, perspective, _two_words, single=True), text)
+
+
+def _two_words(line: _Line) -> ClauseThought | None:
+    negated = len(line.tokens) == 3 and line.word(1) == "не"
+    if len(line.tokens) != 2 + negated:
+        return None
+    words = line.readings[0], line.readings[1 + negated]
+    pairs = [(one, other) for one in words[0] for other in words[1]
+             if one.case == other.case == "nominative" and one.number == other.number
+             and one.is_known and other.is_known and one.part_of_speech == "noun" and (
+                 other.part_of_speech == "adjective" and (
+                     one.number == "plural" or not one.gender or one.gender == other.gender)
+                 or other.part_of_speech == "noun" and one.grammemes & {"Name", "Surn"}
+                 and "anim" in other.grammemes)]
+    if not pairs or not any(  # what is no riddle was read, or doubted, with the rest
+            r.case not in {None, "nominative"} or r.part_of_speech == "verb"
+            for reads in words for r in reads):
+        return None
+    one, other = max(pairs, key=lambda p: p[0].score * p[1].score)
+
+    def argument(read, i: int) -> ConceptArgument:
+        surface = line.tokens[i].surface
+        name = bool(read.grammemes & {"Name", "Surn"})
+        return ConceptArgument(ConceptLexeme(
+            read.lemma, surface if name else surface.casefold(), read.part_of_speech,
+            tuple(sorted(read.features().items()))), grammatical_case="nominative")
+
+    return line.told(ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)), [
+        SemanticDependency("subject", argument(one, 0)),
+        SemanticDependency(_STATE, argument(other, 1 + negated))], negated)
+
+
 # --- what stands -----------------------------------------------------------------------------
 
 def _role(thought: ClauseThought, role: str) -> ConceptArgument | None:
