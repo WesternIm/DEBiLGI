@@ -3158,19 +3158,27 @@ class PropositionMemory:
         asked, so = await self._line_of(event, last[0]), own_word.yes_or_no(text)
 
         def brought(reason: str) -> tuple:
-            line = set_in_reason(asked, reason) or set_in_reason(
-                re.sub(r"(?i)\bчего\b", "Почему", asked), reason)  # («Чего молчишь?»)
+            line = reason and (set_in_reason(asked, reason) or set_in_reason(
+                re.sub(r"(?i)\bчего\b", "Почему", asked), reason))  # («Чего молчишь?»)
             return tuple(r for r in extract_meanings(line, event.event_id)
                          if r.kind == "cause") if line else ()
 
-        if so is not None and (maybe := await self._put_as_cause(event)):
-            if so:  # («Может, потому что телефон упал?» — «Да.»)
-                return brought(maybe)
-            return (*(replace(r, kind=because.NOT, meaning_id=f"{r.meaning_id}:{because.NOT}")
-                      for r in brought(maybe)), *brought(_after_no(text)))
+        def not_it(*reasons: str) -> tuple:
+            return tuple(replace(r, kind=because.NOT, meaning_id=f"{r.meaning_id}:{because.NOT}")
+                         for one in reasons for r in brought(one))
+
+        maybe = await self._put_as_cause(event)
+        if len(maybe) > 1:  # («…промокла или… съела суп?»: which, a bare yes does not say)
+            if which := because.picked(text, maybe):
+                return (not_it if because.denies(text, which) else brought)(which)
+            if so:
+                return ()
+        if so is not None and maybe:
+            # («Может, потому что телефон упал?» — «Да.»)
+            return brought(maybe[0]) if so else (*not_it(*maybe), *brought(_after_no(text)))
         return brought(text)
 
-    async def _put_as_cause(self, event: Event) -> str:
+    async def _put_as_cause(self, event: Event) -> tuple[str, ...]:
         """What the agent last asked them of as of the cause, as they would have told it."""
         from debilgi.language import because
 

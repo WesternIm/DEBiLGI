@@ -38,11 +38,39 @@ async def test_a_yes_makes_it_the_cause(chat):
         "Чайник не работает, потому что чайник упал.")
 
 
-async def test_after_a_no_it_is_not_asked_again(chat):
+_BOTH = "Может, потому что Тимур проспал или потому что Тимур упал?"
+
+
+async def _late(chat):
     await chat.say("Тимур проспал. Тимур упал. Тимур опоздал.")
-    assert (await chat.say("Почему Тимур опоздал?")).endswith("Может, потому что Тимур упал?")
+    return await chat.say("Почему Тимур опоздал?")
+
+
+async def test_after_a_no_it_is_not_asked_again(chat):
+    assert (await _late(chat)).endswith(_BOTH)
     await chat.say("Нет")
-    assert (await chat.say("Почему Тимур опоздал?")).endswith("Может, потому что Тимур проспал?")
+    assert await chat.say("Почему Тимур опоздал?") == "Я не знаю, почему Тимур опоздал."
+
+
+@pytest.mark.parametrize("answer, then", [
+    ("Проспал.", "Тимур опоздал, потому что Тимур проспал."),
+    ("Потому что упал", "Тимур опоздал, потому что Тимур упал."),
+    ("Да, упал.", "Тимур опоздал, потому что Тимур упал."),
+    # which of the two it was, a bare yes does not say
+    ("Да.", _BOTH), ("Нет, не упал.", "Может, потому что Тимур проспал?")])
+async def test_of_two_things_they_say_which(chat, answer, then):
+    await _late(chat)
+    await chat.say(answer)
+    assert (await chat.say("Почему Тимур опоздал?")).endswith(then)
+
+
+@pytest.mark.parametrize("told, may", [
+    # with others the one went before such a thing, and the other did without it
+    ("Оля упала. Оля опоздала. Лёша проспал. Лёша позавтракал.", "Тимур упал"),
+    ("Оля проспала. Оля опоздала. Лёша упал. Лёша заплакал.", "Тимур проспал")])
+async def test_of_two_things_it_asks_of_what_went_before_it_with_others(chat, told, may):
+    await chat.say(told)
+    assert (await _late(chat)).endswith(f"Может, потому что {may}?")
 
 
 async def test_a_no_with_the_cause_is_taken_in(chat):
