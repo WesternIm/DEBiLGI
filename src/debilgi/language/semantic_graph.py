@@ -745,7 +745,15 @@ def read_thoughts(
     if not found and (put := _without_slips(text)) is not text:
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
-    return found or _kinds_of_kinds(text, perspective)
+    from debilgi.config import own_word_enabled
+
+    if own_word_enabled():
+        from debilgi.language import by_means
+
+        line = text.text if isinstance(text, StructuredUtterance) else text
+        found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
+    return found
 
 
 _KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
@@ -2452,7 +2460,8 @@ def _told_more(asked: SemanticDependency, held: ConceptArgument) -> bool:
     from debilgi.config import thought_parts_enabled
 
     thing = asked.argument
-    return thought_parts_enabled() and asked.role in {"direct_object", "indirect_object"} and (
+    return thought_parts_enabled() and asked.role in {
+        "direct_object", "indirect_object", "instrumental"} and (
         not thing.modifiers and not thing.postmodifiers and thing.head.part_of_speech == "noun"
         and (thing.head.lemma, thing.preposition) == (held.head.lemma, held.preposition)
         and bool(held.modifiers or held.postmodifiers))

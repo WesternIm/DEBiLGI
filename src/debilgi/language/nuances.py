@@ -164,12 +164,8 @@ _CALL = frozenset({"называть", "звать"})  # «Они зовут с�
 
 def _goes_by(thought: ClauseThought, kind: str) -> bool:
     """«Наша группа называет себя волками»"""
-    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-
-    called = _parts(thought)[1].get("unread")
-    return thought.predicate.lemma in _CALL and called is not None and any(
-        r.lemma == kind and r.case == "instrumental" for w in called.head.surface.split()
-        for r in DEFAULT_MORPHOLOGY.parse_word(w))
+    called = _parts(thought)[1].get("instrumental")
+    return thought.predicate.lemma in _CALL and called is not None and called.head.lemma == kind
 
 
 def other_senses(kind: str, known: Iterable[ClauseThought]) -> tuple[set[str], bool]:
