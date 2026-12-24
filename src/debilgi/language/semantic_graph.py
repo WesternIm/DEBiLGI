@@ -734,6 +734,7 @@ def _with_commas(text):
 def read_thoughts(
     text: str | StructuredUtterance, *, perspective: str = "user",
     heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
+    freely: bool = True,
 ) -> tuple[ClauseThought, ...]:
     """A turn read into the thoughts it carries, one per clause (``DEBILGI_THOUGHT_LANGUAGE``).
 
@@ -783,6 +784,18 @@ def read_thoughts(
         ) or told_what(line, perspective) or asked_what(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
         found = as_written(found, line)
+    if not found and freely and not isinstance(text, StructuredUtterance) and not before:
+        from debilgi.config import thought_loose_enabled
+
+        if thought_loose_enabled():
+            from debilgi.language import loose_reading, parted
+
+            def plain(put: str) -> tuple[ClauseThought, ...]:
+                return read_thoughts(put, perspective=perspective, freely=False)
+
+            # («Кит, самое большое животное, живёт в море»: read around what is put in; «кот
+            # рыба съел»: its signs weighed, and kept as a guess)
+            found = parted.of_a_line(text, plain) or loose_reading.read(text, plain)
     return found
 
 

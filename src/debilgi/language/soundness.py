@@ -225,6 +225,14 @@ def _twin(argument) -> bool:
                             or not any(r.is_known for r in _readings(argument.head)))
 
 
+def _one_form(argument) -> bool:
+    """«мать», «дочь»: her form for who does is her form for what is done to."""
+    cases = {r.case for r in _readings(argument.head) if r.lemma == argument.head.lemma
+             and r.part_of_speech == "noun"}
+    return not argument.preposition and not argument.modifiers and {
+        "nominative", "accusative"} <= cases
+
+
 def _is_now(thought) -> bool:
     return thought.predicate.lemma == "быть" and dict(thought.predicate.features).get(
         "tense", "present") == "present"
@@ -1670,6 +1678,14 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             subject) and _twin(thing) and not thing.preposition and _agree(
             thing, thought.predicate) and not _named_doer(subject, thing, names):
         yield "which_is_which"
+    from debilgi.config import thought_loose_enabled
+
+    if thing is not None and None not in {at, doing} and at < doing and thought_loose_enabled() and (
+            _one_form(subject) and _one_form(thing)) and _agree(
+            thing, thought.predicate) and not _named_doer(subject, thing, names) and (
+            thing.head.surface.casefold() in {t.surface.casefold() for t in tokens
+                                              if t.index < doing}):
+        yield "which_is_which"  # «мать дочь любит»: either may be the one
     features = dict(thought.predicate.features)
     acted = roles.get("action_complement")
     if (thing is not None and thing.head.lemma not in _ASKED and not thing.preposition

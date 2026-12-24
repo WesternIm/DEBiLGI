@@ -190,6 +190,14 @@ def thought_asking_enabled() -> bool:
         "DEBILGI_THOUGHT_ASKING", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def thought_loose_enabled() -> bool:
+    """``DEBILGI_THOUGHT_LOOSE=1``: a line written wrong that anyone would understand («кот рыба
+    съел») is read by weighing its signs, and kept as a guess (``language/loose_reading.py``).
+    Off: a line whose signs do not agree is not read."""
+    return thought_rules_enabled() and thought_parts_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_LOOSE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_surprise_enabled() -> bool:
     """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
     person says after it confirms or refutes it, and the agent keeps the record of each way of
@@ -618,7 +626,7 @@ THOUGHT_FLAGS = (
     "AMEND", "ANSWER", "APART", "APPLY", "ASKING", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
     "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS",
     "HEARD", "HOLDING",
-    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER", "OTHERS",
+    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS", "ORDER", "OTHERS",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TAUGHT", "TOPICS", "UNSAID",
     "WEIGHT",
@@ -636,6 +644,7 @@ THOUGHT_NEEDS = {
     "EAR": ("LANGUAGE",),
     "EARS": ("LANGUAGE",),
     "FRAGMENTS": ("LANGUAGE",),
+    "LOOSE": ("LANGUAGE", "PARTS", "RULES"),
     "GROUNDS": ("RECORD",),
     "GROW": ("LANGUAGE", "PARTS", "HEARD"),
     "GUESSES": ("LANGUAGE",),
