@@ -1,0 +1,1017 @@
+"""Numbers that are parts, and what people ask of them (``DEBILGI_THOUGHT_SHARES``): «20% от 50»,
+«2,5 * 4», «3x + 7 = 1», «Билет стоил 500, цена выросла на 20%. Сколько стоит билет?».
+
+A thing may be cut, so a number may be a part of one; each deed of ``heaps`` goes on being itself
+there. Signs and the words that stand for them («%», «²», «от», «половина», «корень из») are
+learnt from true lines of a lesson: a new one is the one deed with two numbers, or with one number
+and always the same other, that every line with it comes out by. What is done first is learnt from
+the lines where another order would not come out, and what they do not settle is not reckoned.
+
+An equation is a wish: which number makes both sides one. It is found by trying where the sides
+part evenly, by going back deed by deed, or by a number that was found and what is left without it;
+found or not, it is put in its place and looked at. No formula for it is told.
+
+What is asked in words is found from a lesson of requests with their answers. The numbers of a
+request are told apart by how they stand («от 48», «на 25%»); of the ways to put them together the
+one is taken that gives the answer of most requests said alike. No percent formula is told either.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import operator
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from fractions import Fraction
+from functools import lru_cache
+from pathlib import Path
+
+from debilgi.reckoning.heaps import SMALL, WAYS, Tree, Turns, Way, trees
+
+_LESSONS = Path(__file__).resolve().parents[3] / "scripts" / "offline" / "lessons"
+_TOKEN = re.compile(
+    r"(?P<num>\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d,.]\d|\d)|\d+(?:[.,]\d+)?)|(?P<mark>[²³])"
+    r"|(?P<word>[^\W\d_²³]+(?:-[^\W\d_]+)*)|(?P<sign>\S)")
+_SPELLED = {"×": "*", "·": "*", "∙": "*", "÷": "/", "−": "-", "–": "-", "—": "-"}
+_ALONE, _BEFORE, _AFTER, _BETWEEN = "alone", "before", "after", "between"
+_SILENT = ("",)
+_OPEN, _SHUT, _SAME = "(", ")", "="
+_STOPS = frozenset(".,;:?!…«»\"\n")
+_FAR = 100  # a sign that always has the same other number: up to this it is looked for
+_HUGE = 10 ** 15
+_ODD = tuple(Fraction(n, 7) for n in (1, 10, 24, 40, 66, -12, -31))  # nobody's root
+_SURE = 3.0  # so many times likelier than that something else is asked
+_MAY = 0.2
+NOTHING = "-"
+
+
+class NotKnown(Exception):
+    """The lesson did not settle it."""
+
+
+class Unsettled(NotKnown):
+    """Which of two signs is done first was never shown."""
+
+    def __init__(self, *pair) -> None:
+        super().__init__(str(pair))
+        self.pair = pair
+
+
+# --- the deeds, on parts too ---------------------------------------------------------------------
+
+
+def _power(a, b):
+    if b != int(b) or abs(b) > 64 or (a == 0 and b < 0) or abs(a) > 10 ** 6:
+        return None
+    return Fraction(a) ** int(b)
+
+
+def _root(a, b):
+    """What gives ``a`` when done with itself b times; only one that comes out."""
+    if b != int(b) or not 0 < b <= 64 or a < 0:
+        return None
+
+    def whole(n: int) -> int | None:
+        near = round(n ** (1 / int(b))) if n < _HUGE ** 2 else 0
+        return next((k for k in (near - 1, near, near + 1) if k >= 0 and k ** int(b) == n), None)
+
+    up, down = whole(Fraction(a).numerator), whole(Fraction(a).denominator)
+    return None if up is None or down is None else Fraction(up, down)
+
+
+# movements the machine has ready for parts; which deed each does is found by practice (``heaps``)
+_READY: tuple[Callable, ...] = (
+    operator.add, operator.sub, operator.mul, lambda a, b: Fraction(a) / b if b else None,
+    _power, _root)
+
+
+def _raised() -> Way:
+    """«times», done over and over from the number that it leaves as it is."""
+    times = next(w for w in WAYS if w.quick is not None and w(2, 3) == 6)
+    start = next(e for e in range(SMALL) if all(times(e, a) == a for a in range(SMALL)))
+
+    def do(a: int, b: int) -> int | None:
+        heap: int | None = start
+        for _ in range(b):
+            heap = times(heap, a)
+        return heap
+
+    return Way(do, "piled", times)
+
+
+def _ways() -> tuple[Way, ...]:
+    raised = _raised()
+
+    def back(a: int, b: int) -> int | None:
+        found = [x for x in range(SMALL) if raised(x, b) == a]
+        return found[0] if len(found) == 1 else None
+
+    kept = []
+    for way in (*WAYS, raised, Way(back, "undone", raised)):
+        small = [(a, b, way(a, b)) for a in range(SMALL) for b in range(SMALL)]
+        ready = next((r for r in _READY if all(
+            r(a, b) == out for a, b, out in small if out is not None)), None)
+        if ready is not None:
+            kept.append(Way(way.slow, way.made, way.of, ready))
+    return tuple(kept)
+
+
+SIGN_WAYS = _ways()
+ASKED_WAYS = SIGN_WAYS[:-2]  # what people do with numbers told in words
+
+
+# --- a line as a tree ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Token:
+    kind: str  # num, word, sign
+    text: str
+    key: str  # a word as it stands in a dictionary
+    start: int
+    end: int
+    value: Fraction | None = None
+
+
+@dataclass(frozen=True)
+class Sign:
+    place: str
+    way: Way | None = None
+    other: Fraction | None = None  # the number that is always the other one
+    on_left: bool = False
+    value: Fraction | None = None  # a word that is a number by itself
+
+    def __call__(self, one: Fraction | None) -> Fraction | None:
+        if one is None:
+            return None
+        return self.way(self.other, one) if self.on_left else self.way(one, self.other)
+
+
+@dataclass(frozen=True)
+class Node:
+    value: Fraction | None = None
+    letter: str = ""
+    name: tuple[str, ...] = ()  # the word that stands for the number
+    sign: tuple[str, ...] | None = None
+    place: str = ""
+    left: Node | None = None
+    right: Node | None = None
+    closed: bool = False  # it stood in brackets
+
+    @property
+    def kind(self) -> str:
+        if self.closed or self.place == _BETWEEN:
+            return "made"
+        if self.sign is not None:
+            return "part" if self.place == _AFTER else "made"
+        return "letter" if self.letter else "name" if self.name else "number"
+
+    @property
+    def letters(self) -> tuple[str, ...]:
+        return ((self.letter,) if self.letter else ()) + tuple(
+            x for side in (self.left, self.right) if side is not None for x in side.letters)
+
+
+def _lemma(word: str) -> str:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    best = DEFAULT_MORPHOLOGY.best(word.casefold())
+    return (word.casefold() if best is None else best.lemma).replace("ё", "е")
+
+
+def _counted(word: str) -> Fraction | None:
+    """«две» is two: how the lesson of heaps names the numbers."""
+    from debilgi.reckoning.asked import lesson as heaps_lesson
+    from debilgi.reckoning.hearing import _number
+
+    known = heaps_lesson()
+    many = None if known is None else _number(word.casefold(), known.numbers)
+    return None if many is None else Fraction(many)
+
+
+def tokens(text: str) -> list[Token]:
+    found = []
+    for part in _TOKEN.finditer(text):
+        said, (start, end) = part.group(), part.span()
+        if part["num"]:
+            value = Fraction(re.sub(r"\s", "", said).replace(",", "."))
+            found.append(Token("num", said, said, start, end, value))
+        elif part["word"]:
+            many = _counted(said) if len(said) > 2 else None
+            found.append(Token("num" if many is not None else "word", said, _lemma(said) if len(
+                said) > 1 else said, start, end, many))
+        else:
+            sign = _SPELLED.get(said, said)
+            found.append(Token("sign", sign, sign, start, end))
+    return found
+
+
+def _is_letter(token: Token) -> bool:
+    return token.kind == "word" and len(token.text) == 1 and (
+        token.text.isascii() or token.text.casefold() == "х")
+
+
+@dataclass
+class Signs:
+    known: dict[tuple[tuple[str, ...], str], Sign] = field(default_factory=dict)
+    first: dict[tuple[tuple[str, ...], tuple[str, ...]], str] = field(default_factory=dict)
+    left_of: dict[tuple[str, ...], set[str]] = field(default_factory=lambda: defaultdict(set))
+    beside: set = field(default_factory=set)  # (a sign between, one right after its number)
+    turns: Turns = field(default_factory=lambda: Turns(SIGN_WAYS))
+
+    # reading
+
+    def _match(self, line: Sequence[Token], at: int, *places: str) -> tuple | None:
+        """The longest known sign that begins here, for the first of the places that has one."""
+        for place in places:
+            for size in range(min(4, len(line) - at), 0, -1):
+                key = tuple(t.key for t in line[at:at + size])
+                if (key, place) in self.known and not any(
+                        t.kind == "num" and t.text[0].isdigit() for t in line[at:at + size]):
+                    return key, place, at + size
+        return None
+
+    def tree(self, line: Sequence[Token], new: dict | None = None) -> Node:
+        node, at = self._level(line, 0, new)
+        if at != len(line):
+            raise NotKnown(line[at].text)
+        return node
+
+    def _level(self, line, at: int, new) -> tuple[Node, int]:
+        """A run of numbers with signs between them, up to a closing bracket."""
+        items: list = []
+        while True:
+            if not items and (sign := self._match(line, at, _BEFORE)) and (
+                    sign[0], _BETWEEN) in self.known:
+                # («-3^2»: from nothing, as between two)
+                items += [Node(self.known[sign[0], _BEFORE].other or Fraction(0)), sign[0]]
+                at = sign[2]
+            one, at = self._one(line, at, new)
+            items.append(one)
+            if at >= len(line) or line[at].key == _SHUT:
+                return self._in_order(items), at
+            if sign := self._match(line, at, _BETWEEN):
+                items.append(sign[0])
+                at = sign[2]
+            elif self._starts(line, at) and not (line[at].kind == "num" and (
+                    line[at].text[0].isdigit())):
+                items.append(_SILENT)
+                self._note(new, _SILENT, _BETWEEN)
+            else:
+                key, at = self._unknown(line, at)
+                self._note(new, key, _BETWEEN)
+                items.append(key)
+
+    def _idle(self, key) -> bool:
+        """A word before a number that changes nothing in it."""
+        sign = self.known[key, _BEFORE]
+        return all(sign(Fraction(n)) == n for n in (2, 5, Fraction(1, 3)))
+
+    def _starts(self, line, at: int) -> bool:
+        token = line[at]
+        return token.kind == "num" or token.key == _OPEN or _is_letter(token) or bool(
+            self._match(line, at, _ALONE))
+
+    def _unknown(self, line, at: int) -> tuple[tuple[str, ...], int]:
+        end = at
+        while end < len(line) and not self._starts(line, end) and line[end].key != _SHUT and not (
+                self._match(line, end, _BEFORE, _BETWEEN, _AFTER)):
+            end += 1
+        if end == at:
+            raise NotKnown(line[at].text)
+        return tuple(t.key for t in line[at:end]), end
+
+    def _note(self, new, key, place) -> None:
+        if (key, place) not in self.known:
+            if new is None:
+                raise NotKnown(" ".join(key))
+            new[key, place] = None
+
+    def _one(self, line, at: int, new) -> tuple[Node, int]:
+        if at >= len(line):
+            raise NotKnown("end")
+        token = line[at]
+        if token.key == _OPEN:
+            node, at = self._level(line, at + 1, new)
+            if at >= len(line):
+                raise NotKnown(_OPEN)
+            node, at = Node(node.value, node.letter, node.name, node.sign, node.place, node.left,
+                            node.right, True), at + 1
+        elif sign := self._match(line, at, _BEFORE, _ALONE):
+            key, place, at = sign
+            if place == _ALONE:
+                node = Node(self.known[key, _ALONE].value, name=key)
+            else:
+                node, at = self._one(line, at, new)
+                if not self._idle(key):  # («числа 50» is 50)
+                    node = Node(sign=key, place=_BEFORE, left=node)
+        elif token.kind == "num":
+            node, at = Node(token.value), at + 1
+        elif _is_letter(token):
+            node, at = Node(letter=token.text), at + 1
+        else:
+            key, at = self._unknown(line, at)
+            if at >= len(line) or line[at].key == _SHUT or self._match(line, at, _BETWEEN):
+                self._note(new, key, _ALONE)
+                node = Node(name=key)
+            else:
+                self._note(new, key, _BEFORE)
+                node, at = self._one(line, at, new)
+                node = Node(sign=key, place=_BEFORE, left=node)
+        while at < len(line) and line[at].key != _SHUT:
+            sign = self._match(line, at, _AFTER)
+            if sign and not ((sign[0], _BETWEEN) in self.known and sign[2] < len(line)):
+                key, at = sign[0], sign[2]
+            elif new is not None and not self._starts(line, at) and not self._match(
+                    line, at, _BETWEEN):
+                key, end = self._unknown(line, at)
+                if end < len(line) and line[end].key != _SHUT and not self._match(
+                        line, end, _BETWEEN):
+                    break  # it stands between two
+                self._note(new, key, _AFTER)
+                at = end
+            else:
+                break
+            node = Node(sign=key, place=_AFTER, left=node)
+        return node, at
+
+    def _in_order(self, items: list) -> Node:
+        """Signs of a line are done in the order the lesson settled."""
+        items = list(items)
+        while len(items) > 1:
+            signs, at = items[1::2], 0
+            while at + 1 < len(signs):
+                goes = self.first.get((signs[at], signs[at + 1]))
+                if goes is None:
+                    raise Unsettled(signs[at], signs[at + 1])
+                if goes == "left":
+                    break
+                at += 1
+            left, sign, right = items[2 * at:2 * at + 3]
+            items[2 * at:2 * at + 3] = [Node(sign=sign, place=_BETWEEN, left=left, right=right)]
+        return items[0]
+
+    # reckoning
+
+    def worth(self, node: Node, given: Mapping[str, Fraction] | None = None,
+              trying: Mapping | None = None) -> Fraction | None:
+        if node.letter:
+            return (given or {}).get(node.letter)
+        if node.sign is None:
+            if node.value is not None:
+                return node.value
+            sign = (trying or {}).get((node.name, _ALONE)) or self.known.get((node.name, _ALONE))
+            return sign and sign.value
+        sign = (trying or {}).get((node.sign, node.place)) or self.known[node.sign, node.place]
+        left = self.worth(node.left, given, trying)
+        if node.place != _BETWEEN:
+            found = sign(left)
+        else:
+            if trying is None and not self._shown_so(node):
+                raise NotKnown(" ".join(node.sign))
+            right = self.worth(node.right, given, trying)
+            found = None if left is None or right is None else sign.way(left, right)
+        return None if found is None or abs(found) > _HUGE else Fraction(found)
+
+    def _shown_so(self, node: Node) -> bool:
+        """«12 от 48» is no line of signs, though «20% от 50» is; and «50 - 10%» may be told of
+        one thing or of another."""
+        if node.right.place == _AFTER and not node.right.closed and (
+                node.sign, node.right.sign) not in self.beside:
+            return False
+        return not node.sign[0].isalpha() or node.left.kind in self.left_of[node.sign] or (
+            node.left.kind == "letter")
+
+    # learning
+
+    @classmethod
+    def learn(cls, lines: Iterable[str]) -> Signs:
+        self = cls()
+        rows = []
+        for line in lines:
+            line = tokens(line)
+            at = next((n for n, t in enumerate(line) if t.key == _SAME), None)
+            if at:
+                rows.append((line[:at], line[at + 1:]))
+        given_up: set = set()
+        for _ in rows:
+            waiting: dict = defaultdict(list)
+            for sides in rows:
+                new: dict = {}
+                try:
+                    trees_ = tuple(self.tree(side, new) for side in sides)
+                except NotKnown:
+                    continue
+                if len(new) == 1 and (what := next(iter(new))) not in given_up:
+                    waiting[what].append(trees_)
+            if not waiting:
+                if not self._settle(rows):
+                    break
+                continue
+            what = next(iter(waiting))
+            if (sign := self._found(what, waiting[what])) is None:
+                given_up.add(what)
+            else:
+                self.known[what] = sign
+            self._settle(rows)
+        self._settle(rows)
+        for sides in rows:
+            try:
+                for side in sides:
+                    self._look(self.tree(side))
+            except NotKnown:
+                continue
+        return self
+
+    def _found(self, what, lines) -> Sign | None:
+        """What a new sign does, so that every line with it is true."""
+        _, place = what
+
+        def true(sign: Sign) -> bool:
+            sides = [[self.worth(side, None, {what: sign}) for side in line] for line in lines]
+            return all(a is not None and a == b for a, b in sides)
+
+        if place == _ALONE:
+            values = {v for line in lines for side in line
+                      if (v := self.worth(side, None, {})) is not None}
+            return next((s for v in values if true(s := Sign(place, value=v))), None)
+        if place == _BETWEEN:
+            fit = [s for w in SIGN_WAYS if true(s := Sign(place, w))]
+            return fit[0] if len(fit) == 1 else None
+        if len(lines) < 2:
+            return None  # one line would do with many a number
+        return next((s for other in range(_FAR + 1) for w in SIGN_WAYS for on_left in (False, True)
+                     if true(s := Sign(place, w, Fraction(other), on_left))), None)
+
+    def _settle(self, rows) -> bool:
+        """Of two signs in a row, which is done first."""
+        found = False
+        for side in (side for sides in rows for side in sides):
+            if (pair := self._unsettled(side)) is None:
+                continue
+            fits = [goes for goes in ("left", "right") if self._true_with(rows, pair, goes)]
+            if len(fits) == 1:
+                self.first[pair], found = fits[0], True
+            elif self._all_one(*pair):
+                self.first[pair], found = "left", True
+        return found
+
+    def _all_one(self, one, other) -> bool:
+        """Whether it never matters which of the two is done first («2 + 3 + 4»)."""
+        if not (one, _BETWEEN) in self.known or (other, _BETWEEN) not in self.known:
+            return False
+        do, then = self.known[one, _BETWEEN].way, self.known[other, _BETWEEN].way
+        for a, b, c in ((3, 2, 5), (7, 3, 2), (Fraction(1, 2), 4, 3), (6, 5, 1)):
+            ab, bc = do(a, b), then(b, c)
+            if None in (ab, bc) or then(ab, c) is None or then(ab, c) != do(a, bc):
+                return False
+        return True
+
+    def _unsettled(self, line) -> tuple | None:
+        try:
+            self.tree(line)
+        except Unsettled as why:
+            return why.pair
+        except NotKnown:
+            return None
+        return None
+
+    def _true_with(self, rows, pair, goes: str) -> bool:
+        lines = [sides for sides in rows if pair in map(self._unsettled, sides)]
+        self.first[pair], seen = goes, 0
+        try:
+            for sides in lines:
+                try:
+                    one, two = (self.worth(self.tree(side), None, {}) for side in sides)
+                except (NotKnown, KeyError):
+                    continue  # it hangs on more than this
+                if one is None or one != two:
+                    return False
+                seen += 1
+        finally:
+            del self.first[pair]
+        return seen > 0
+
+    def _look(self, node: Node) -> None:
+        if node.place == _BETWEEN:
+            self.left_of[node.sign].add(node.left.kind)
+            if node.right.place == _AFTER:
+                self.beside.add((node.sign, node.right.sign))
+        for side in (node.left, node.right):
+            if side is not None:
+                self._look(side)
+
+    # equations
+
+    def solved(self, left: Node, right: Node) -> list[Fraction] | None:
+        """Every number that the one letter of the two may be, or ``None`` where that is not sure."""
+        letters = {*left.letters, *right.letters}
+        if len(letters) != 1:
+            raise NotKnown(", ".join(sorted(letters)))
+        letter = letters.pop()
+
+        def part(x: Fraction) -> Fraction | None:
+            """How far the sides are from one another."""
+            one, two = self.worth(left, {letter: x}), self.worth(right, {letter: x})
+            return None if one is None or two is None else one - two
+
+        found = _evens_out(part)
+        if found is None and len(left.letters) + len(right.letters) == 1:
+            tree, end = (left, right) if left.letters else (right, left)
+            found = None if (end := self.worth(end)) is None else self._gone_back(tree, {end})
+        if found is None:
+            found = _tried(part)
+        return None if found is None else sorted({x for x in found if part(x) == 0})
+
+    def _gone_back(self, node: Node, ends: set[Fraction]) -> set[Fraction] | None:
+        while not node.letter:
+            sign = self.known[node.sign, node.place]
+            if node.place == _BETWEEN:
+                left = bool(node.left.letters)
+                other, after = self.worth(node.right if left else node.left), (
+                    node.left if left else node.right)
+            else:
+                left, other, after = not sign.on_left, sign.other, node.left
+            back = self.turns.back(sign.way, left)
+            if back is None or other is None:
+                return None
+            before = {back({"out": end, "other": other}) for end in ends}
+            if None in before:
+                return None
+            # («x² = 9»: minus three does as well)
+            ends = before | {-x for x in before if (sign.way(-x, other) if left else sign.way(
+                other, -x)) in ends}
+            node = after
+        return ends
+
+
+def _evens_out(part) -> set[Fraction] | None:
+    """Where the sides part by as much with each step, the place where they meet is found from any
+    two places."""
+    seen = [(x, part(x)) for x in _ODD]
+    if any(y is None for _, y in seen):
+        return None
+    (a, at_a), (b, at_b), *rest = seen
+    step = (at_b - at_a) / (b - a)
+    if any(y != at_a + step * (x - a) for x, y in rest):
+        return None
+    return {a - at_a / step} if step else set() if at_a else None
+
+
+def _tried(part, deep: int = 3) -> set[Fraction] | None:
+    """One found by trying; what is left when it is taken out is looked at the same way."""
+    seen = {part(x) for x in _ODD}
+    if None in seen:
+        return None
+    if len(seen) == 1:
+        return set() if seen != {0} else None
+    if (found := _evens_out(part)) is not None:
+        return found
+    if not deep:
+        return None
+    for down in (1, 2, 3, 4, 5):
+        for up in range(_FAR + 1):
+            for x in {Fraction(up, down), Fraction(-up, down)}:
+                if x.denominator == down and part(x) == 0:
+                    def left(y, x=x):
+                        return None if y == x or (at := part(y)) is None else at / (y - x)
+
+                    more = _tried(left, deep - 1)
+                    return None if more is None else {x, *more}
+    return None
+
+
+# --- how a number is written ---------------------------------------------------------------------
+
+
+def told(value: Fraction, like: str = "") -> str:
+    """As the turn writes its numbers: «4,25», «5/6»."""
+    if value.denominator == 1:
+        return str(value.numerator)
+    down = value.denominator
+    for prime in (2, 5):
+        while down % prime == 0:
+            down //= prime
+    if down == 1 and not re.search(r"\d\s*/\s*\d", like):
+        point = "." if re.search(r"\d\.\d", like) else ","
+        places = next(n for n in range(1, 60) if (value * 10 ** n).denominator == 1)
+        if places <= 6:
+            whole, part = divmod(abs(value.numerator) * 10 ** places // value.denominator,
+                                 10 ** places)
+            return f"{'-' if value < 0 else ''}{whole}{point}{part:0{places}d}"
+    return f"{value.numerator}/{value.denominator}"
+
+
+# --- what a turn asks ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Value:
+    name: str
+    said: str
+    worth: Fraction | None
+    start: int  # tokens
+    end: int
+    sides: tuple[Node, Node] | None = None  # an equation
+
+
+@dataclass(frozen=True)
+class Request:
+    values: tuple[Value, ...]
+    names: tuple[str, ...]
+    given: Mapping[str, Fraction]
+    said: Mapping[str, str]  # each name in signs
+    words: tuple[tuple[str, str, bool], ...]  # lemma, sort, whether it stands in the question
+    line: str
+
+
+def _values(line: list[Token], text: str, known: Signs) -> list[Value]:
+    found, at = [], 0
+    while at < len(line):
+        if line[at].text in _STOPS or not (
+                known._starts(line, at) or known._match(line, at, _BEFORE)):
+            at += 1
+            continue
+        end = at
+        while end < len(line) and line[end].text not in _STOPS:
+            end += 1
+        for stop in range(end, at, -1):
+            if (one := _value(line[at:stop], known)) is not None:
+                # («чисел 4»: just four)
+                said = text[line[at + one[3]].start:line[stop - 1].end]
+                before = line[at - 1] if at else None
+                place = before.key if before is not None and _sort(before) == "preposition" else ""
+                found.append(Value(one[0] + place if one[0] in "n%" else one[0], said, one[1],
+                                   at, stop, one[2]))
+                at = stop
+                break
+        else:
+            at += 1
+    return found
+
+
+def _value(line: Sequence[Token], known: Signs):
+    """(«n» a number, «%» a part, «=» signs to be worked out; its worth; its two sides; how many
+    words stand before it and change nothing)"""
+    same = [n for n, t in enumerate(line) if t.key == _SAME]
+    try:
+        if len(same) == 1:
+            sides = known.tree(line[:same[0]]), known.tree(line[same[0] + 1:])
+            if not any(s.letters for s in sides) or any(
+                    a.letter and not b.letters for a, b in (sides, sides[::-1])):
+                return None  # («x = 5» tells)
+            return "=", None, sides, 0
+        if same:
+            return None
+        node = known.tree(line)
+        if node.letters:
+            return None
+        worth = known.worth(node)
+    except NotKnown:
+        return None
+    if worth is None:
+        return None
+    plain, idle = node, 0
+    while (sign := known._match(line, idle, _BEFORE)) and known._idle(sign[0]):
+        idle = sign[2]  # («числа 50»)
+    if plain.kind == "number":
+        return "n", worth, None, idle
+    if plain.kind == "name" or plain.place == _AFTER and worth * _FAR == known.worth(
+            plain.left) or plain.place == _BETWEEN and worth.denominator > 1 and {
+            plain.left.kind, plain.right.kind} <= {"number", "name"} and known.known[
+            plain.sign, _BETWEEN].way in (_DIVIDED, _TIMES) and "." not in str(plain.sign) and (
+            plain.sign in {("/",), _SILENT}):
+        return "%", worth, None, idle
+    return "=", worth, None, idle
+
+
+_TIMES = next(w for w in SIGN_WAYS if w(2, 3) == 6)
+_DIVIDED = next(w for w in SIGN_WAYS if w(6, 2) == 3 and w(1, 2) == Fraction(1, 2))
+
+
+def _sort(token: Token) -> str:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.structured_utterance import role
+
+    if token.kind != "word":
+        return token.kind
+    if role(token.text.casefold()) == "question" or role(token.key) == "question":
+        return "question"
+    best = DEFAULT_MORPHOLOGY.best(token.text.casefold())
+    if best is not None and best.part_of_speech == "pronoun" and best.person == "third":
+        return "letter"  # («она»: whatever was told of last)
+    return "unknown" if best is None else best.part_of_speech or "unknown"
+
+
+def heard(text: str, known: Signs) -> Request | None:
+    line = tokens(text)
+    values = _values(line, text, known)
+    if not values:
+        return None
+    inside = {n for v in values for n in range(v.start, v.end)}
+    if any(t.kind == "num" and n not in inside or t.key in {_SAME, "<", ">", "≤", "≥", "≠"} and (
+            n not in inside) for n, t in enumerate(line)):
+        return None
+    given: dict[str, Fraction] = {}
+    said: dict[str, str] = {}
+    gaps = [line[a.end:b.start] for a, b in itertools.pairwise(values)]
+    if len(values) > 1 and all(v.name[0] in "n=" and v.sides is None for v in values) and all(
+            len(gap) == 1 and gap[0].text in {",", "и", ";"} for gap in gaps):
+        row = [v.worth for v in values]
+        names = ("all", "many", "first", "last", "largest", "smallest")
+        given = dict(zip(names, map(Fraction, (
+            sum(row), len(row), row[0], row[-1], max(row), min(row))), strict=True))
+        said = dict(zip(names, (
+            "(" + " + ".join(v.said for v in values) + ")", str(len(row)), values[0].said,
+            values[-1].said, told(max(row), text), told(min(row), text)), strict=True))
+        if len(row) > 2:  # (only of two is the one from the other)
+            given.pop("first"), given.pop("last")
+        signature = ("row",)
+    elif any(v.name == "=" for v in values):
+        if len(values) > 1:
+            return None
+        signature = ("=",)
+        given, said = {"=": values[0].worth}, {"=": values[0].said}
+    else:
+        for v in values:
+            name = v.name
+            while name in given:
+                name += "'"
+            given[name], said[name] = v.worth, v.said
+        signature = tuple(sorted(given))
+    letters = {x for v in values if v.sides for s in v.sides for x in s.letters}
+    words: list = []
+    last = max((n for n, t in enumerate(line[:-1]) if t.text in ".!;\n"), default=-1)
+    taken = {v.start - 1 for v in values if v.name[1:]}
+    for n, token in enumerate(line):
+        if n in inside or n in taken or token.text in _STOPS or token.key in {"и", "-"}:
+            continue
+        if token.kind != "word":
+            return None  # (a sign nobody taught)
+        if _is_letter(token):
+            if token.text not in letters:
+                return None
+            words.append(("·", "letter", n > last))
+            continue
+        unit = n - 1 in inside and not re.search(r"[аеёиоуыэюяa-z]", token.text.casefold())
+        # («140 см»: what stands right by a number and cannot be said is a unit)
+        words.append((token.text, "noun", n > last) if unit else (
+            token.key, _sort(token), n > last))
+    return Request(tuple(values), signature, given, said, (
+        *words, *_told_apart(words, values, line)), text)
+
+
+def _told_apart(words, values, line) -> list[tuple[str, str, bool]]:
+    """What is asked of beside what was told: marks that must have been met in such requests."""
+    told = {w for w, sort, asked in words if sort == "noun" and not asked}
+    marks = []
+    if told:  # («Сколько стоит |стул|?», and of a table was told)
+        marks = [(f"new {w}", "mark", True) for w, sort, asked in words
+                 if asked and sort == "noun" and w not in told]
+    asked = [(w, sort) for w, sort, asked in words if asked]
+    at = next((n for n, (_, sort) in enumerate(asked) if sort == "question"), None)
+    thing = None if at is None else next((w for w, sort in asked[at + 1:] if sort == "noun"), None)
+    for v in values:  # («20% |деревьев| яблони. Сколько |деревьев|?»)
+        if v.name == "%" and thing and v.end < len(line) and line[v.end].key == thing:
+            marks.append(("the whole", "mark", True))
+    return marks
+
+
+@dataclass(frozen=True)
+class Way_:
+    """One way to put the numbers of a request together, and the words it goes with."""
+
+    tree: Tree
+    percent: bool
+    met: Counter
+    many: int
+
+
+@dataclass
+class Lesson:
+    signs: Signs
+    ways: dict[tuple[str, ...], list[Way_]] = field(default_factory=dict)
+    idle: dict[tuple[str, ...], tuple[Counter, int]] = field(default_factory=dict)
+
+    def way_of(self, request: Request) -> Way_ | None:
+        ways = self.ways.get(request.names, ())
+        if not ways or _tells_more(request, ways):
+            return None
+        words = {w for w, *_ in request.words}
+        idle, times = self.idle.get(request.names, (Counter(), 0))
+        met = [(w.met, w.many) for w in ways] + ([(idle, times)] if times else [])
+        known = {w for of, _ in met for w in of}
+        anywhere = {w: sum(of[w] / many for of, many in met) / len(met) for w in words & known}
+        scores = [sum(math.log(of[w] / many + _MAY * anywhere[w]) for w in anywhere)
+                  for of, many in met]
+        best = max(range(len(met)), key=scores.__getitem__)
+        if best >= len(ways) or any(
+                scores[best] - s < math.log(_SURE) for n, s in enumerate(scores) if n != best):
+            return None
+        way = ways[best]
+        units = {t.key for v in request.values for t in tokens(request.line)[v.end:v.end + 1]}
+        # (a doing or a small word that never stood in such a request may turn all of it)
+        return way if all(w in way.met or sort in {"noun", "letter"} or sort in _TELLING or (
+            sort == "unknown" and w in units)
+                          for w, sort, _ in request.words) else None
+
+
+_TELLING = frozenset({"adjective", "participle"})
+
+
+def _tells_more(request: Request, ways) -> bool:
+    """Something is told or asked that no request like it had: it may change what comes out."""
+    known = {w for way in ways for w in way.met}
+    here = {place: {w for w, _, asked in request.words if asked == place} for place in (
+        True, False)}
+    line = tokens(request.line)
+    for word, sort, _ in request.words:
+        if word in known:
+            continue
+        if sort in _TELLING and not (word in here[True] and word in here[False]):
+            return True  # («остальные», «две другие»)
+    for v in request.values:
+        before = line[v.start - 1] if v.start else None
+        if v.name == "%" and before is not None and _sort(before) == "noun" and (
+                before.key not in known):
+            return True  # («налог 13%»)
+    return False
+
+
+def learn(signs: Signs, cases: Iterable[tuple[str, str]]) -> Lesson:
+    """``cases``: (a request, its answer or ``-``)."""
+    self = Lesson(signs)
+    groups: dict[tuple, list] = defaultdict(list)
+    for asked, answer in cases:
+        if (request := heard(asked, signs)) is None:
+            continue
+        if answer == NOTHING:
+            groups[request.names].append((request, None, False))
+            continue
+        try:
+            worth = signs.worth(signs.tree(tokens(answer)))
+        except NotKnown:
+            continue
+        groups[request.names].append((request, worth, "%" in answer))
+    for names, shown in groups.items():
+        idle = [r for r, worth, _ in shown if worth is None]
+        if idle:
+            self.idle[names] = Counter(w for r in idle for w in {w for w, *_ in r.words}), len(idle)
+        left = [case for case in shown if case[1] is not None]
+        places = tuple(dict.fromkeys(n for r, *_ in left for n in r.given))
+        made = _made_of(places, names)
+        while left:
+            best = max(made, key=lambda t: sum(_gives(t, r, signs) == w for r, w, _ in left),
+                       default=None)
+            fit = [case for case in left if best is not None and _gives(
+                best, case[0], signs) == case[1]]
+            if len(fit) < 2:
+                break  # one request would do with many a way
+            self.ways.setdefault(names, []).append(Way_(
+                best, fit[0][2], Counter(w for r, *_ in fit for w in {w for w, *_ in r.words}),
+                len(fit)))
+            left = [case for case in left if case not in fit]
+    return self
+
+
+@lru_cache(maxsize=64)
+def _made_of(places: tuple[str, ...], names: tuple[str, ...]) -> tuple[Tree, ...]:
+    """Every way to put these together, the simplest first, each once."""
+    if names == ("=",):
+        return (Tree("="),)
+    row = names[0] == "row"
+    if not row and len(places) > 3:
+        return ()
+    kept: dict[tuple, Tree] = {}
+    probes = [dict(zip((*places, "one"), (*map(Fraction, some), Fraction(1)), strict=True))
+              for some in ((7, 3, 11, 13, 17, 19)[:len(places)], ("5/3", 8, "2/7", 9, 4, 23)[
+                  :len(places)])]
+    for size in range(1, (2 if row else 3) + 1):
+        for tree in trees((*(() if row else ("one",)), *places), size, ASKED_WAYS):
+            if not row and not set(places) <= set(tree.names):
+                continue  # every number told is there for something
+            gives = tuple(_worked(tree, given) for given in probes)
+            if None not in gives:
+                kept.setdefault(gives, tree)
+    return tuple(kept.values())
+
+
+def _worked(tree: Tree, given: Mapping[str, Fraction]) -> Fraction | None:
+    if tree.way is None:
+        return given.get(tree.name)
+    left, right = _worked(tree.left, given), _worked(tree.right, given)
+    return None if left is None or right is None else tree.way(left, right)
+
+
+def _gives(tree: Tree, request: Request, signs: Signs) -> Fraction | None:
+    sides = request.values[0].sides
+    if sides is not None:
+        found = signs.solved(*sides) if len({*sides[0].letters, *sides[1].letters}) == 1 else None
+        return found[0] if found and len(found) == 1 else None
+    return _worked(tree, {**request.given, "one": Fraction(1)})
+
+
+# --- answering -----------------------------------------------------------------------------------
+
+
+def lesson() -> Lesson | None:
+    paths = [_LESSONS / "shares_signs.txt", _LESSONS / "shares_asked.txt"]
+    try:
+        return _learnt(*paths, *(p.stat().st_mtime_ns for p in paths))
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=2)
+def _learnt(signs: Path, asked: Path, *_changed: int) -> Lesson:
+    def lines(path: Path) -> list[str]:
+        return [line for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.startswith("#")]
+
+    return learn(Signs.learn(lines(signs)),
+                 [tuple(line.rsplit("|", 1)) for line in lines(asked) if "|" in line])
+
+
+def answered(text: str, before: Sequence[str] = ()) -> str | None:
+    """What is asked of the numbers in the turn, in signs. ``before``: what the same person told
+    before it, the oldest first; it is looked at where the turn asks and has too few numbers."""
+    if (known := lesson()) is None:
+        return None
+    text = _plain(text)
+    if not (re.search(r"\d", text) or "?" in text):
+        return None
+    for back in range(0, 4):
+        if back > len(before) or back and ("?" not in text or "?" in before[-back]):
+            break
+        whole = " ".join([*(_closed(_plain(b)) for b in before[len(before) - back:]), text])
+        if (request := heard(whole, known.signs)) is not None and (
+                said := _said(request, known)) is not None:
+            return said
+    return None
+
+
+def _closed(line: str) -> str:
+    return line if line.rstrip().endswith((".", "!")) else f"{line.rstrip()}."
+
+
+def _plain(text: str) -> str:
+    from debilgi.language.same_marks import same_marks
+
+    return same_marks(text).replace("\u00ad", "").strip()
+
+
+def _said(request: Request, known: Lesson) -> str | None:
+    one = request.values[0]
+    bare = not request.words and len(request.values) == 1
+    if bare and one.sides is None:
+        if one.name != "=" or _may_be_no_sum(one.said):
+            return None
+    elif not bare:
+        if not (way := known.way_of(request)):
+            return None
+        if "?" not in request.line and not _bids(request):
+            return None
+    try:
+        if one.sides is not None:
+            found = known.signs.solved(*one.sides)
+            letter = next(iter({*one.sides[0].letters, *one.sides[1].letters}))
+            return " или ".join(f"{letter} = {told(x, one.said)}" for x in found) if found else None
+        if bare or request.names == ("=",):
+            return f"{one.said} = {told(one.worth, one.said)}"
+        worth = _worked(way.tree, {**request.given, "one": Fraction(1)})
+    except NotKnown:
+        return None
+    if worth is None:
+        return None
+    if way.percent:
+        part = known.signs.known.get((("%",), _AFTER))
+        answer = told(worth / part(Fraction(1))) + "%"
+    else:
+        answer = told(worth, request.line)
+    return f"{_written(way.tree, request, known.signs)} = {answer}"
+
+
+def _may_be_no_sum(said: str) -> bool:
+    """«5-10», «3/4», «12:30»: a stretch, a date, a time."""
+    return len(re.findall(r"\d+", said)) < 3 and not re.search(r"[*^√²³×·+(]", said)
+
+
+def _bids(request: Request) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    first = next((t for t in tokens(request.line) if t.kind == "word"), None)
+    return first is not None and any(
+        r.part_of_speech == "verb" and (r.mood == "imperative" or "INFN" in r.grammemes)
+        for r in DEFAULT_MORPHOLOGY.parse_word(first.text.casefold()))
+
+
+def _written(tree: Tree, request: Request, signs: Signs, inner: bool = False) -> str:
+    if tree.way is None:
+        return "1" if tree.name == "one" else request.said[tree.name]
+    sign = next(key[0] for (key, place), s in signs.known.items()
+                if place == _BETWEEN and s.way is tree.way and not key[0].isalpha() and key[0])
+    said = f" {sign} ".join(_written(t, request, signs, True) for t in (tree.left, tree.right))
+    return f"({said})" if inner else said

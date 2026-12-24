@@ -420,6 +420,14 @@ def thought_numbers_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_NUMBERS", "").strip().lower() in _ON
 
 
+def thought_shares_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SHARES=1``: numbers that are parts of others, equations, and what people
+    ask of them («20% от 50», «3x + 7 = 1», «цена выросла на 20%»; ``reckoning/shares.py``). Off:
+    only whole numbers are reckoned with."""
+    return thought_numbers_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_SHARES", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -628,7 +636,7 @@ THOUGHT_FLAGS = (
     "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS", "ORDER", "OTHERS",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
-    "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TAUGHT", "TOPICS", "UNSAID",
+    "SATIATION", "SCALES", "SELF", "SENSES", "SHARES", "SPEECH", "SURPRISE", "TAUGHT", "TOPICS", "UNSAID",
     "WEIGHT",
     "WHOLE_LINE", "WIDE", "WONDER",
 )
@@ -644,7 +652,7 @@ THOUGHT_NEEDS = {
     "EAR": ("LANGUAGE",),
     "EARS": ("LANGUAGE",),
     "FRAGMENTS": ("LANGUAGE",),
-    "LOOSE": ("LANGUAGE", "PARTS", "RULES"),
+    "LOOSE": ("LANGUAGE", "PARTS", "RULES", "INFERENCE"),
     "GROUNDS": ("RECORD",),
     "GROW": ("LANGUAGE", "PARTS", "HEARD"),
     "GUESSES": ("LANGUAGE",),
@@ -658,6 +666,7 @@ THOUGHT_NEEDS = {
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
+    "SHARES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
     "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),

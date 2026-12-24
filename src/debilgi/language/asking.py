@@ -225,6 +225,8 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
     the oldest first."""
     if (known := lesson()) is None or not text.strip():
         return None
+    if _in_numbers(text, lines):
+        return Asked(text.strip(), f"{text.strip().rstrip(' .!?')}?", open=True)
     line, options = options_of(text)
     said = [s for s in (part.strip() for piece in line.split("\n") for part in sentences_of(piece))
             if s]
@@ -240,6 +242,17 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
         return None  # (a question in form as it stands: nothing is added to it)
     return Asked(last, question, " ".join(before), options, answer, is_open or bool(options),
                  _put_in(last, options, known) if options else ())
+
+
+def _in_numbers(text: str, lines: Sequence[str]) -> bool:
+    """«Решите уравнение 3x = 7»: what is asked can be worked out of numbers."""
+    from debilgi.config import thought_shares_enabled
+
+    if "\n" in text or not re.search(r"\d", text) or not thought_shares_enabled():
+        return False
+    from debilgi.reckoning import shares
+
+    return shares.answered(text, lines) is not None
 
 
 def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
