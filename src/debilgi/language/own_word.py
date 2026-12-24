@@ -23,6 +23,7 @@ _SAID, _SHARE = 15, 0.06  # so often, and so great a part of the times the word 
 _POINTS_BACK = frozenset({"это", "так", "то"})
 SURE, WHY = "sure", "why"
 
+ASKED = "asked"  # not an answer: the question it put after one
 TOLD, RULE, FOLLOWS, CARRIED, FELT, RECKONED, SUPPOSED = (
     "told", "rule", "follows", "carried", "felt", "reckoned", "supposed")
 

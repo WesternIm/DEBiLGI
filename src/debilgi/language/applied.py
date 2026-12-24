@@ -375,13 +375,18 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
             links.setdefault(_one(link[0]), (link[0], []))[1].append((link[1], fact))
     from debilgi.config import own_word_enabled
 
+    unsettled: list = []  # (the record that it is of a kind, which has another sense too)
     if own_word_enabled():
-        from debilgi.language.nuances import in_another_sense
+        from debilgi.language.nuances import SECOND, UNSURE, sense_of
 
         for key, (one, kinds) in list(links.items()):
             # («Дима человек. Дима волк», where a group goes by «волки»: no beast)
-            links[key] = one, [(kind, fact) for kind, fact in kinds if len(kinds) < 2 or not (
-                in_another_sense(kind, [k for k, _ in kinds], told))]
+            senses = [sense_of(one, kind, [k for k, _ in kinds], told) for kind, _ in kinds]
+            links[key] = one, [k for k, (sense, _) in zip(kinds, senses, strict=True)
+                               if sense != SECOND]
+            unsettled += [(fact, "guess" if sense else f"{UNSURE}{kind}")
+                          for (kind, fact), (sense, told_so) in zip(kinds, senses, strict=True)
+                          if sense != SECOND and not told_so]
     lines = []  # (one, kind, the records that say so), nearer kinds first
     for one, kinds in links.values():
         seen, frontier = {one.head.lemma}, [(k, (f,)) for k, f in kinds]
@@ -402,17 +407,20 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
     found = []  # (from how many records it follows, what follows)
     for one, _kind, why in lines if "быть" in doings else ():
         if len(why) > 1:  # «Барсик — кошка», «Кошки — животные»: so is he
-            guess = any(map(_may_differ, why[1:])) or any("guess" in f.evidence for f in why)
+            open_ = [mark for f, mark in unsettled if any(f is w for w in why)]
+            guess = open_ or any(map(_may_differ, why[1:])) or any(
+                "guess" in f.evidence for f in why)
             found.append((len(why), replace(_is_too(why[-1], one), evidence=_based_on(
-                why, *(("guess",) if guess else ())), confidence=round(
+                why, *(("guess", *open_) if guess else ())), confidence=round(
                     min(f.confidence for f in why) * (0.5 if guess else 0.8), 3))))
     for one, kind, why in lines:
         for fact, every in general.get(kind, ()):
             used = (*why, fact)
-            guess = not every or any("guess" in f.evidence for f in used) or any(
+            open_ = [mark for f, mark in unsettled if any(f is w for w in why)]
+            guess = open_ or not every or any("guess" in f.evidence for f in used) or any(
                 map(_may_differ, why[1:]))
             found.append((len(used), replace(_said_of(fact, kind, one), evidence=_based_on(
-                used, *(("guess",) if guess else ())), confidence=round(
+                used, *(("guess", *open_) if guess else ())), confidence=round(
                     min(f.confidence for f in used) * (0.5 if guess else 0.8), 3))))
     if own_word_enabled():
         # «Люди не звери», «Волки звери», and Дима was told to be both: one of the two was said

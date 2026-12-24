@@ -745,7 +745,34 @@ def read_thoughts(
     if not found and (put := _without_slips(text)) is not text:
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
-    return found
+    return found or _kinds_of_kinds(text, perspective)
+
+
+_KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
+                    r"([а-яё]+)\s*([.!?]*)\s*", re.IGNORECASE)
+
+
+def _kinds_of_kinds(text, perspective: str) -> tuple[ClauseThought, ...]:
+    """(own word) «Утки это птицы», «Утки — птицы», «Все утки птицы»: the form of the second is
+    also that of whose the first are («крылья птицы»). They are parted by a dash or «это», or it
+    is said of all of them, who are living as those are; then it tells what they are."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    if not own_word_enabled() or (told := _KINDS.fullmatch(line)) is None:
+        return ()
+    every, one, dash, this, no, what, end = told.groups()
+    kinds = [{r.animacy for r in DEFAULT_MORPHOLOGY.parse_word(w.casefold()) if (
+        r.part_of_speech, r.case, r.number) == ("noun", "nominative", "plural")}
+        for w in (one, what)]
+    if not all(kinds) or not (dash or this or every and kinds[0] & kinds[1]):
+        return ()
+    found = _read_full(f"Все {one.lower()} — {'не ' if no else ''}{what}{end}",
+                       perspective=perspective, heard=(), before=())
+    return found if every else tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
+        d.argument, modifiers=tuple(m for m in d.argument.modifiers if m.lemma != "весь")))
+        for d in t.dependencies)) for t in found)
 
 
 def _read_full(text, *, perspective, heard, before) -> tuple[ClauseThought, ...]:
@@ -3330,7 +3357,8 @@ def _moves_on_records(
         return replace(answer, evidence=(*question.evidence, *marks, *(
             f"answer_on:{proposition_key(f)!r}" for f in used), *(
             e for f in used if any(m.startswith("rule:") for m in f.evidence)
-            for e in f.evidence if e.startswith("answer_on:") or e == "rule:applied")),
+            for e in f.evidence if e.startswith(("answer_on:", "sense_open:"))
+            or e == "rule:applied")),
             confidence=round(min(f.confidence for f in used) * 0.9, 3))
 
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
@@ -3400,7 +3428,7 @@ def _moves_on_records(
     if outlived:  # it was told so, and something was done since
         question = replace(question, evidence=(*question.evidence, "outlived"))
     answers, corrections, asks = search(facts)
-    from debilgi.config import thought_scales_enabled
+    from debilgi.config import own_word_enabled, thought_scales_enabled
 
     if thought_scales_enabled():
         from debilgi.language.scales import against_one, follows, standing
@@ -3470,6 +3498,12 @@ def _moves_on_records(
     if answers:
         answer, used = next(iter(answers.values()))
         return ("answer", _but_if(answer, used, with_held)), *steps(used)
+    if corrections and guesses and own_word_enabled():
+        # («Рекс зверь?», by «Рекс волк» and «Волки звери»: that he is a wolf sets nothing right)
+        follows_from = {e for g, _ in guesses.values() for e in g.evidence
+                        if "rule:applied" in g.evidence}
+        corrections = [c for c in corrections if not {
+            f"answer_on:{proposition_key(f)!r}" for f in c[1]} <= follows_from]
     if corrections:
         answer, used = corrections[0]
         if any(_guessed(f) for f in used):
