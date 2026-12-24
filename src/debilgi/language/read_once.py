@@ -37,10 +37,11 @@ def _settings() -> frozenset:
 
 
 def _supposed() -> tuple:
-    from debilgi.language import nuances, own_talk, run_together, views
+    from debilgi.language import heard_forms, nuances, own_talk, run_together, views
     from debilgi.language import semantic_graph as graph
 
-    return (own_talk.voice(), *(held if isinstance(
+    # the book of heard forms grows at night, and with it what a form is taken for
+    return (own_talk.voice(), _Same(heard_forms.heard()), *(held if isinstance(
         held := var.get(), str | bool | int | tuple | frozenset | None) else _Same(held) for var in (
         own_talk._SERVER, own_talk._TOLD_OF, own_talk._TAKEN, graph.HEARD_ISLANDS, graph._TO_WHOM,
         graph._STRICTLY, graph.NAMES_HERE, graph._MEANING_CANON, nuances.NEAR, views._READING,

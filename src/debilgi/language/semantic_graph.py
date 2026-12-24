@@ -771,8 +771,10 @@ def read_thoughts(
         return read_thoughts(to[2], perspective=perspective, heard=heard, before=before) if any(
             t.predicate_class == "copular" for t in found) else found
     if freely and not isinstance(text, StructuredUtterance):
-        from debilgi.language import writing
+        from debilgi.language import tongues, writing
 
+        if tongues.enabled() and (told := tongues.read(text, perspective)):
+            return told
         text, written = writing.names_as_words(writing.plain(text))
         if thought_asking_enabled():
             from debilgi.language.all_and_some import as_told
