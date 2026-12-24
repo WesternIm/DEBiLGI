@@ -259,14 +259,14 @@ def holds_together(line: str) -> float:
     words = [w.group().casefold() for w in _WORD.finditer(line)]
     doings = [i for i, w in enumerate(words) if _doing(w) is not None and _readings(w)[0] == (
         _doing(w))]
-    if len(doings) != 1 or len(words) > _MOST:
-        return -2.5 * len(doings) if doings else -5.0
     little = {i + 1: w for i, w in enumerate(words) if is_preposition(w)}
-    things = [i for i, w in enumerate(words) if i != doings[0] and _nouns(w)
+    things = [i for i, w in enumerate(words) if i not in doings[:1] and _nouns(w)
               and _readings(w)[0].part_of_speech in {"noun", "pronoun"}]
-    if not 0 < len(things) < 5:
-        return -3.0 if not things else 0.0
-    hang = sum(1 for i in little if i not in things)  # («в при»: it brings nothing)
+    # («в при», «к сожалею»: a little word that brings nothing)
+    hang = sum(1 for i in little if i not in things and not (
+        i < len(words) and _nouns(words[i])))
+    if len(doings) != 1 or len(words) > _MOST or not 0 < len(things) < 5:
+        return (-2.5 * len(doings) if doings else -6.0) - 6.0 * hang
     doing = _doing(words[doings[0]])
     told = max((way[0] for way in _ways(book, words, doings[0], doing, things, little)),
                default=-12.0)

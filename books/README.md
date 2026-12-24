@@ -10,9 +10,10 @@
 | `book.asks.json` | о чём люди обычно спрашивают | 274 773 |
 | `book.signs.json` | какими словами хвалят и ругают | 426 376 |
 | `book.roles.json` | по каким приметам видно, кто что делает, и в чём люди ошибаются на письме | 60 000 |
+| `book.looks.json` | какие знаки похожи на какие буквы, по их рисунку в открытых шрифтах | нет |
 
 Собрано только из открытых наборов: Toloka Persona Chat Rus и Den4ikAI/russian_dialogues_2 (реплики
 из Telegram). Чата сервера, где живёт бот, тут нет.
 
 Бот эти файлы только читает. Как собрать новые: `scripts/offline/forms_book.py`,
-`scripts/offline/asks_book.py`, `scripts/offline/roles_book.py`, `python -m debilgi.cognition.word_weight`.
+`scripts/offline/asks_book.py`, `scripts/offline/roles_book.py`, `scripts/offline/looks_book.py`, `python -m debilgi.cognition.word_weight`.

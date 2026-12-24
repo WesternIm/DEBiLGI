@@ -33,6 +33,7 @@ _EDGE = ".,!?…:;()\"'«»„“”–—-*~"
 _LEAST = 3  # letters set apart; «т.е.», «и о» are written so by everyone
 _WAYS = 10  # ways to put one word right that are looked at
 _LINES = 8  # and of the line
+_SURE = -2.3  # a word seldom said, a slip away that few make, is no likelier than a new word
 _CLEAR = 1.0  # a way no likelier than that than another is not clear
 _ANY = 0.35  # how much a sign looks like a letter it was never seen to look like
 
@@ -106,8 +107,9 @@ def _together(line: str) -> str | None:
     for mark in dict.fromkeys(re.findall(rf"{one}(\W|_)(?=[^\W\d_]{end})", line)):
         sign = re.escape(mark)
         last = "" if mark.isspace() else f"{sign}?"
-        if not re.search(rf"{one}(?:{sign}[^\W\d_]{end}){{{_LEAST - 1},}}", line):
-            continue
+        apart = re.findall(rf"{one}(?:{sign}[^\W\d_]{end}){{{_LEAST - 1},}}", line)
+        if all(_known(ch) for run in apart for ch in run if ch.isalpha()):
+            continue  # («а я в Кемерове»: three words)
         # (then a word of two letters is written so as well)
         put = re.sub(rf"{one}(?:{sign}[^\W\d_]{end})+{last}",
                      lambda m, mark=mark: m[0].replace(mark, ""), line)
@@ -158,7 +160,9 @@ def _in_letters(line: str) -> str | None:
 def _plainly(token: str) -> bool:
     """«10км», «3-й», «кот-2», «и/или», «2,5»: signs that are what they are."""
     body = _parts(token)[1]
-    return bool(re.fullmatch(r"\d+(?:[.,:/-]\d+)*-?[а-яё]{0,4}\.?|[а-яё]+(?:[-/.][а-яё]+)+|"
+    if (within := re.sub(r"^\W+|\W+$", "", body)) != body and (_known(within) or not within):
+        return True  # («Бывает😂»)
+    return bool(re.fullmatch(r"\d+(?:[.,:/-]\d+)*-?[а-яё]{0,4}\.?|\d{2,}-?[а-яё]+|[а-яё]+(?:[-/.][а-яё]+)+|"
                              r"[а-яё]+-?\d+", body, re.I)) or bool(re.search(r"://|\.\w{2,}/", body))
 
 
@@ -288,7 +292,8 @@ def plain(line: str) -> str:
     words = put.split(" ")
     for n, token in enumerate(words):
         before, body, after = _parts(token)
-        if body and _odd(token) and _WORD.fullmatch(body) and (
+        if body and _odd(token) and _WORD.fullmatch(body) and not (
+                body.isupper() and not line.isupper()) and (  # («ТАИИ»: first letters)
                 once := _said_once(body.casefold())):
             words[n] = before + (once.capitalize() if body[0].isupper() and not body.isupper() else (
                 once)) + after
@@ -309,14 +314,14 @@ def meant(line: str) -> Iterator[tuple[float, str]]:
     if len(line) > 200 or re.search(r"[A-Za-z@/\d]", line):
         return
     pieces = re.split(r"([а-яё]+)", line, flags=re.I)
-    odd = [i for i, w in enumerate(pieces) if i % 2 and not w[:1].isupper() and not _known(w)
-           ] + [i for i, w in enumerate(pieces[:2]) if i % 2 and w[:1].isupper() and not _known(w)
-                and pieces[0] == ""]
+    # (a capital, at the beginning too: sooner a name)
+    odd = [i for i, w in enumerate(pieces) if i % 2 and not w[:1].isupper() and not _known(w)]
     words = sum(1 for i in range(1, len(pieces), 2))
     if not odd or len(odd) >= words:
         return  # (words that nobody knows are sooner new than wrong)
     ways = [_meant(pieces[i].casefold()) for i in odd]
-    if not all(ways):
+    if any(not way or way[0][0] < _SURE or re.search(r"(.)\1\1", pieces[i])
+           for i, way in zip(odd, ways, strict=True)):
         return
     lines = []
     for some in itertools.islice(itertools.product(*ways), 200):
@@ -343,8 +348,8 @@ def read_right(line: str, understood) -> tuple:
     from debilgi.language.semantic_graph import proposition_key
 
     told: list = []
-    for score, put in _likeliest(line):
-        if told and told[0][0] - score > _CLEAR:
+    for n, (score, put) in enumerate(lines := _likeliest(line)):
+        if (told[0][0] if told else lines[0][0] if n else score) - score > _CLEAR:
             break
         if found := understood(put):
             told.append((score, found))
