@@ -957,6 +957,8 @@ class ResponseArbitrator:
             for issue in surface.hard_issues
             if not (
                 (researched_fact_surface and issue == "unexpected_valency_role")
+                # (asking) a told line given back word for word: how it is said is not the agent's
+                or _is_their_line(candidate.metadata)
                 # (answer on records) «брат подруги Иры»: whose someone is, which the older
                 # reader takes for an object; the thought reader read the answer back as planned
                 or (candidate.metadata.get("thought_read_back") is True
@@ -1339,6 +1341,11 @@ def _question_response_rejection(
     if required in {"answer", "repair"}:
         return "question_does_not_fulfill_answer_or_repair"
     return None
+
+
+def _is_their_line(metadata) -> bool:
+    return any((p.get("kind") if isinstance(p, dict) else getattr(p, "kind", None)) == "told_line"
+               for p in metadata.get("premises") or ())
 
 
 def _metadata_score(
