@@ -1427,6 +1427,9 @@ _BEFORE_A_CLUSTER = {
 
 def preposition_allomorph(preposition: str | None, next_word: str) -> str | None:
     """«о» stands as «об» before a vowel (shared by every realizer)."""
+    if preposition and " " in preposition:  # («рядом со спальней»)
+        first, last = preposition.rsplit(" ", 1)
+        return f"{first} {preposition_allomorph(last, next_word)}"
     if preposition in _BEFORE_A_CLUSTER and _BEFORE_A_CLUSTER[preposition].match(
             next_word.casefold()):
         return preposition + "о"  # «во дворе», «со стола», «ко мне»

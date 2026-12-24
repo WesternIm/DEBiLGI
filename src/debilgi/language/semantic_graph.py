@@ -3691,6 +3691,14 @@ def _moves_on_records(
             from debilgi.language.being import standing_places
 
             facts = standing_places(facts)  # a thing is where it was told to be last
+        from debilgi.language import stands as scene
+
+        seen = scene.seen_in(question, facts, told)
+        if seen.clash is not None:
+            return (("cannot_be", replace(question, evidence=(
+                "cannot_be", *seen.clash.evidence))),)
+        facts = (*(f for f in facts if not any(f is g for g in seen.gone)), *seen.facts)
+        outlived = (*outlived, *(f for f in seen.gone if _answered_by(question, f) is not None))
 
     def search(facts):
         answers: dict = {}
@@ -5812,6 +5820,9 @@ def _parts(text: str) -> tuple[str, ...]:
     return pieces if len(pieces) > 1 else (text,)
 
 
+STANDS_FOR = "stands_for:"  # in which place of a thought the line itself has «она»
+
+
 def _who_is_meant(thought: ClauseThought, before: ClauseThought | None) -> ClauseThought:
     """(own word) «Собаке плохо, потому что она съела шоколад», «Лену уволили, потому что она
     опоздала»: whoever stands in the first half, in whatever place, when only one fits."""
@@ -5831,6 +5842,8 @@ def _who_is_meant(thought: ClauseThought, before: ClauseThought | None) -> Claus
     fits = {"он": ("singular", "masculine"), "она": ("singular", "feminine"),
             "оно": ("singular", "neuter"), "они": ("plural", None)}
 
+    stood = []
+
     def meant(d: SemanticDependency) -> SemanticDependency:
         word = d.argument.head
         if word.lemma not in fits:
@@ -5839,6 +5852,10 @@ def _who_is_meant(thought: ClauseThought, before: ClauseThought | None) -> Claus
         like = fits["они" if said.get("number") == "plural" else {
             "feminine": "она", "neuter": "оно"}.get(said.get("gender"), word.lemma)]
         found = [a for a in named if of(a) == like]
+        if len(found) > 1 and d.role == "subject":
+            from debilgi.language.why_so import meant as by_cause
+
+            found = [one] if (one := by_cause(before, thought, found)) else found
         if len(found) != 1:
             return d
         case = d.argument.grammatical_case or "nominative"
@@ -5847,12 +5864,14 @@ def _who_is_meant(thought: ClauseThought, before: ClauseThought | None) -> Claus
         if form is None:
             return d
         large = own.head.surface[:1].isupper()
+        stood.append(f"{STANDS_FOR}{d.role}:{word.lemma}:{word.surface}")
         return replace(d, argument=replace(
             own, preposition=d.argument.preposition, grammatical_case=case, head=replace(
                 own.head, surface=form.capitalize() if large else form, features=tuple(
                     (k, case if k == "case" else v) for k, v in own.head.features))))
 
-    return replace(thought, dependencies=tuple(map(meant, thought.dependencies)))
+    dependencies = tuple(map(meant, thought.dependencies))
+    return replace(thought, dependencies=dependencies, evidence=(*thought.evidence, *stood))
 
 
 def _group(
