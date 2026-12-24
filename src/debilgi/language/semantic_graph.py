@@ -3226,8 +3226,10 @@ def _the_other_way(question: ClauseThought) -> ClauseThought | None:
         return None
     asked = roles[question.focus_role].head
     thing = roles[({"subject", "direct_object"} - {question.focus_role}).pop()].head
-    if asked.lemma != "что" or thing.part_of_speech != "noun" or dict(
-            question.predicate.features).get("tense") == "past":
+    said = dict(question.predicate.features)
+    if asked.lemma != "что" or thing.part_of_speech != "noun" or said.get("tense") == "past" and (
+            # («Что разбило стекло?»: the form is that of «что» and of «стекло» as well)
+            not said.get("gender") == "neuter" == dict(thing.features).get("gender")):
         return None
     number = dict(question.predicate.features).get("number")
     forms = {(r.case, r.number) for r in _morphology().parse_word(thing.surface.casefold())

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -1270,7 +1271,7 @@ class ContinuousCognitionService:
         never what is true; nothing transfers between servers."""
         from debilgi.cognition import word_weight
         from debilgi.config import thought_image_enabled, thought_weight_enabled
-        from debilgi.language import distributional, own_talk, taught
+        from debilgi.language import distributional, own_talk, shelf, taught
 
         vectors, images = distributional.enabled(), thought_image_enabled()
         weights, grows = thought_weight_enabled(), own_talk.enabled()
@@ -1289,10 +1290,17 @@ class ContinuousCognitionService:
                  or (weights and word_weight.stale(row[0]))
                  or (grows and own_talk.stale(row[0]))
                  or (holds and taught.stale(row[0], today))]
-        if not stale:
+        books = holds and shelf.stale()
+        if not stale and not books:
             return 0
 
         async def rebuild_all() -> None:
+            if books:
+                # (shelf) reading a book takes long, so it goes on beside the talk
+                reader = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "debilgi.language.shelf",
+                    stdout=asyncio.subprocess.DEVNULL)
+                logger.info("sleep=books_read code=%s", await reader.wait())
             # minutes of CPU off the event loop; the sleep lock is not held, so a tag that
             # wakes the bot is never kept waiting by the recount. With
             # ``DEBILGI_THOUGHT_IMAGE`` the word images (Я7) are recounted in the same night.
@@ -1314,7 +1322,7 @@ class ContinuousCognitionService:
                     logger.exception("sleep=word_vectors_failed guild=%s", guild_id)
 
         self._vector_task = asyncio.create_task(rebuild_all())
-        return len(stale)
+        return len(stale) + bool(books)
 
     async def review_person_hypotheses(self) -> int:
         """Night, by person (4.42, flag only): the trust of every hypothesis about a person is
