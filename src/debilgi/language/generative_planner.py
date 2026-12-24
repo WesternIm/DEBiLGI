@@ -1968,7 +1968,19 @@ def plan_from_evidence(
     explore_meanings: bool = False,
 ) -> PlanningResult:
     planned = _plan_from_evidence(context, analyses, explore_meanings=explore_meanings)
-    return planned if context.asked is None else _as_asked(context, planned)
+    if context.asked is not None:
+        planned = _as_asked(context, planned)
+    from debilgi.config import thought_asking_enabled
+
+    goal = reader_goal(context.structure)
+    asks = context.structure is not None and any(
+        c.clause_kind == "question" for c in context.structure.clauses)
+    if thought_asking_enabled() and asks and context.claim_result is not None and not any(
+            p.plan.status == "inform" for p in planned.proposals) and (
+            known := _plan_on_records(replace(context, claim_result=None), goal)):
+        # (whatever else the question looked like, what was told here answers it)
+        return PlanningResult(planned.objective, known, known[0].premises, ())
+    return planned
 
 
 def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
@@ -2000,11 +2012,6 @@ def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
             return said(f"{option.mark} {option.text}")
     if found is None and asked.told is not None and not _is_no_more(context, asked.told.line):
         return said(asked.told.line.strip())
-    if found is None and asked.question and not any(
-            p.plan.status == "inform" for p in planned.proposals) and (
-            known := _plan_on_records(replace(context, claim_result=None), goal)):
-        # (whatever else the question looked like, what was told here answers it)
-        return PlanningResult(planned.objective, known, known[0].premises, ())
     return planned
 
 

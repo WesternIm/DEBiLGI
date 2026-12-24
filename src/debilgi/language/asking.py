@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 
 from debilgi.language.grammar import role
@@ -235,6 +236,8 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
     if found is None and not options:
         return None
     question, answer, is_open = found or (last if last.endswith("?") else None, None, True)
+    if not options and answer is None and question in {None, last}:
+        return None  # (a question in form as it stands: nothing is added to it)
     return Asked(last, question, " ".join(before), options, answer, is_open or bool(options),
                  _put_in(last, options, known) if options else ())
 
@@ -256,15 +259,21 @@ def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
     if rest is not None:
         return _request(last, rest, words, told, known, chosen)
     ends = words[-1]
-    hanging = _is(ends, "preposition")
-    is_open = chosen or hanging or "?" in last or bool(re.search(r"[:–—-]\s*$", last)) or (
-        _lemma(ends) in known.joins)
+    hanging = _is(ends, "preposition") and bool(re.search(rf"[^\W_»]\s+{ends}[\s.…:–—-]*$", last))
+    joined = _lemma(ends) in known.joins
+    is_open = chosen or hanging or "?" in last or joined or bool(
+        re.search(r"[^\W_»)\"]\s?[:–—-]\s*$", last))
+    if joined and not chosen and (_lemma(ends) == "быть" or not _is(ends, "verb") or "," in last or last.rstrip().endswith((".", "!"))) and (
+            _fits(words, told, known) or _goes_further(words, told, known)) is None:
+        return None  # («идеальная вещь была» is a whole thing told)
     if last.rstrip().endswith((".", "!")) and not is_open:
         return None
     if _names_only(words, known):
         if "?" in last and (so := _said_so(words, told, known)):
             return last, so, True
         answer = _fits(words, told, known) if len(_content(words, known)) > 1 or is_open else None
+        if "?" in last and answer is None and not chosen and not _bare_name(last, words):
+            return None  # («Мы точно про один и тот же сериал?» asks something else)
         question = _which(last, words, known)
         return (question, answer, is_open) if answer or is_open else None
     answer = _goes_further(words, told, known)
@@ -332,10 +341,11 @@ def _request(line, rest, words, told, known: Lesson, chosen: bool):
         question = rest.rstrip(" .!:") + "?"
         found = _plain_question(question, about, told, known)
         return question, found[1] if found else None, True
-    if not _names_only(about, known) or len(_content(about, known)) < 2 and not chosen:
+    if not _names_only(about, known) or _is(about[0], "verb") or (
+            len(_content(about, known)) < 2 and not chosen):
         return None
     answer = _fits(about, told, known)
-    asks = {_lemma(w) for w in words if _is(w, "verb")} & known.asks
+    asks = {_lemma(w) for w in words[:len(words) - len(about)]} & known.asks
     if answer is None and not chosen and not asks:
         return None
     return _which(rest, about, known), answer, bool(asks) or chosen
@@ -391,6 +401,14 @@ def _names_only(words: Sequence[str], known: Lesson) -> bool:
         _is(main[0], "preposition"))
 
 
+def _bare_name(line: str, words: Sequence[str]) -> bool:
+    """«Столица Кубы?»: nothing but the name of a thing."""
+    return "," not in line and len(words) > 1 and all(
+        _is(w, "noun", "adjective", "numeral") or not _readings(w.casefold()) for w in words) and (
+        not any("Apro" in r.grammemes for w in words for r in _readings(w.casefold())[:1])) and (
+        any(r.case == "nominative" for r in _readings(words[0].casefold())))
+
+
 def _one_of_a_kind(word: str) -> bool:
     return any({"Name", "Surn", "Geox", "Patr"} & r.grammemes for r in _readings(
         word.casefold())[:1]) or word[:1].isupper()
@@ -415,6 +433,14 @@ def _left(asked: Sequence[str], told: Sequence[str], loose: frozenset[str]) -> l
     return free
 
 
+def _same_whose(asked: Sequence[str], told: Sequence[str], of=_lemma) -> bool:
+    """«Длина моста» is told of the same bridge: whose it is stands by the same word."""
+    ties = {(of(a), _plain(b)) for a, b in pairwise(told)}
+    return all((of(a), _plain(b)) in ties for a, b in pairwise(asked)
+               if _is(a, "noun", "adjective", "verb", "preposition") and _is(b, "noun")
+               and DEFAULT_MORPHOLOGY.best(b.casefold()).case == "genitive")
+
+
 def _span(line: str, places: Sequence[int]) -> str:
     found = [m for m in _WORD.finditer(line)]
     return line[found[places[0]].start():found[places[-1]].end()]
@@ -433,7 +459,7 @@ def _fits(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | No
         cases = _NAMED | ({"instrumental"} if any(
             _is(words[i], "verb") for i in joined) else frozenset())
         left = _left(asked, words, frozenset(cases))
-        if left is None:
+        if left is None or not _same_whose(asked, words):
             continue
         left = [i for i in left if i not in joined]
         if not left or left[-1] - left[0] != len(left) - 1 or left[0] and (
@@ -458,6 +484,7 @@ def _said_so(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told |
     asked = _content(asked, known)
     return next((Told(line, line) for line in reversed(list(told)) if len(asked) > 1 and _left(
         asked, _content(_words(line), known), frozenset()) == []
+        and _same_whose(asked, _words(line), _plain)
         and not _speaks_of_us(_words(line))), None)
 
 
@@ -470,7 +497,7 @@ def _goes_further(asked: Sequence[str], told: Iterable[str], known: Lesson,
         if len(words) <= len(asked) or _speaks_of_us(words):
             continue
         left = _left(asked, words, loose)
-        if left is None:
+        if left is None or not _same_whose(asked, words):
             continue
         left = [i for i in left if words[i] not in _DASH]
         if not left or left[-1] - left[0] != len(left) - 1 or ("не" in map(_plain, words)) != (

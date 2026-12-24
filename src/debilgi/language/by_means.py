@@ -40,7 +40,7 @@ def as_argument(piece: str) -> ConceptArgument | None:
     first = _reads(words[-1])
     head = next((r for r in first if r.part_of_speech == "noun" and r.case == "instrumental"), None)
     if head is None or first[0].part_of_speech not in {"noun", "adjective"} or any(
-            r.score >= head.score and (r.part_of_speech == "adverb" or r.case and r.case != (
+            r.score >= head.score and "Pltm" not in r.grammemes and (r.part_of_speech == "adverb" or r.case and r.case != (
                 "instrumental")) for r in first) or head.lemma == "время" or tells_time(
                     words[-1].casefold()):
         return None  # («вечером», «верхом»; «сто раз», which may stand in any case)
@@ -69,8 +69,9 @@ def the_more(line: str) -> bool:
 def placed(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
     """The pieces kept unread that stand in the instrumental, each put in its place."""
     def put(d: SemanticDependency, thought: ClauseThought) -> SemanticDependency:
-        if d.role != "unread" or thought.predicate_class != "lexical" or (
-                thought.predicate.lemma == "быть"):  # («она была лётчицей» is who she was)
+        if d.role != "unread" or not is_done(thought) and (
+                thought.predicate_class != "lexical" or (
+                thought.predicate.lemma == "быть")):  # («она была лётчицей» is who she was)
             return d
         found = as_argument(d.argument.head.surface)
         return d if found is None else replace(d, role=_place(thought), argument=found)
@@ -91,11 +92,22 @@ def placed(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
                  if sum(d.role == "unread" for d in t.dependencies) == 1 else t for t in thoughts)
 
 
+def is_done(thought: ClauseThought) -> bool:
+    """«Мост построен |рабочими|»: told of what it was done to, and by whom has its place."""
+    from debilgi.config import thought_asking_enabled
+
+    return thought_asking_enabled() and thought.predicate_class == "copular" and any(
+        d.role == "predicate_complement" and d.argument.head.part_of_speech == "participle"
+        for d in thought.dependencies)
+
+
 def _place(thought: ClauseThought) -> str:
     """The reader puts the one thing a doing goes with («пахнет хлебом») where any such stands;
     what is done to something may leave that unsaid («кормит грудью»)."""
     from debilgi.language.soundness import _takes
 
+    if is_done(thought):
+        return BY
     doing = next((d.argument.head for d in thought.dependencies if d.role == "action_complement"),
                  thought.predicate)
     return BY if _takes(doing) or any(
@@ -112,6 +124,10 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
         if not line.rstrip().endswith("?"):
             return ()
         rest = line[words[0].end():].strip()
+        done = words[1].group()
+        if any("PRTS" in r.grammemes for r in _reads(done)[:1]):
+            # («Кем построен мост?» is asked of «мост построен»)
+            rest = f"{line[words[1].end():].strip(' ?')} {done}?"
         found = _alone(whole(rest[:1].upper() + rest[1:]))
         if found is None or found.clause_kind != "question" or found.focus_role is not None:
             return ()
@@ -152,8 +168,8 @@ def read_we(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ..
 
 def _alone(found: tuple[ClauseThought, ...]) -> ClauseThought | None:
     """The one thought of a doing that was read, with no such place filled yet."""
-    if len(found) != 1 or found[0].predicate_class != "lexical" or (
-            found[0].predicate.lemma == "быть") or any(
+    if len(found) != 1 or not is_done(found[0]) and (
+            found[0].predicate_class != "lexical" or found[0].predicate.lemma == "быть") or any(
             d.role in {BY, "unread"} or d.argument.grammatical_case == "instrumental" or dict(
                 d.argument.head.features).get("case") == "instrumental"
             for d in found[0].dependencies):

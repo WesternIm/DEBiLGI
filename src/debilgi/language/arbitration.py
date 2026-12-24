@@ -624,9 +624,15 @@ class ResponseArbitrator:
             # a failure («repair») competes with nothing but the silence the failure would have
             # caused; otherwise only the honest limit is let through (learned wording feedback
             # still ranks the eligible ones).
+            from debilgi.config import thought_asking_enabled
+
             admitted = eligible if waive_floor == "repair" else tuple(
                 item for item in eligible
-                if item.candidate.metadata.get("communicative_status") == "express_limit")
+                if item.candidate.metadata.get("communicative_status") == "express_limit"
+                # (asking) nor does it silence what was found out for the one who asked
+                or thought_asking_enabled()
+                and item.candidate.metadata.get("derivation") == "infer_on_records"
+                and item.candidate.text not in recent_replies)
         sleep_trial = any(s.candidate.metadata.get("reader_checked")
                           and (s.candidate.metadata.get("sleep_hypothesis_id")
                                and (s.candidate.metadata.get("sleep_opinion") or

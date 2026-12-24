@@ -31,7 +31,6 @@ _ROOT = Path(__file__).resolve().parents[3]
 ANY = "*"
 _DOES, _DONE, _IS = "does", "done", "is"
 _OF = "of"  # whose someone is: «жена Коли»
-_BY = "by"  # who it was done by: «построен рабочими»
 _FEW = 2
 
 
@@ -75,12 +74,10 @@ def seen(thought: ClauseThought) -> Seen | None:
         who, told = told, who  # («Кто муж Ани?»)
     places = [(Place("subject", None, "nominative"), who)]
     if told.head.part_of_speech == "participle":
-        by = parts.get("unread")
-        doer = None if by is None else _by_whom(by)
-        if doer is not None:
-            places.append((Place(_BY, None, "instrumental"), doer))
-        elif by is not None:
+        if "unread" in parts:
             return None
+        places += [(Place(role, a.preposition, a.grammatical_case), a)
+                   for role, a in parts.items() if role not in {"subject", "predicate_complement"}]
         return Seen((_DONE, told.head.lemma), told.head, tuple(places))
     if len(told.postmodifiers) == 1 and told.postmodifiers[0].part_of_speech in {
             "noun", "pronoun"}:
@@ -91,21 +88,6 @@ def seen(thought: ClauseThought) -> Seen | None:
     places += [(Place(role, a.preposition, a.grammatical_case), a) for role, a in parts.items()
                if role not in {"subject", "predicate_complement"}]
     return Seen((_IS, told.head.lemma), told.head, tuple(places))
-
-
-def _by_whom(argument: ConceptArgument) -> ConceptArgument | None:
-    """«построен |рабочими|»: a word left aside whose form says who it was done by."""
-    words = argument.head.surface.split()
-    if argument.preposition or not words:
-        return None
-    read = next((r for r in DEFAULT_MORPHOLOGY.parse_word(words[-1].casefold())
-                 if r.part_of_speech == "noun" and r.case == "instrumental"), None)
-    if read is None or len(words) > 1:
-        return None
-    features = tuple((k, v) for k, v in (("animacy", read.animacy), ("gender", read.gender),
-                                         ("number", read.number)) if v)
-    return ConceptArgument(ConceptLexeme(read.lemma, read.lemma, "noun", features),
-                           grammatical_case="instrumental")
 
 
 # --- the lesson ----------------------------------------------------------------------------------
@@ -219,18 +201,21 @@ def _turned(fact: ClauseThought, told: Seen, tie: Tie, asked: Seen) -> ClauseTho
                        dependencies=tuple(SemanticDependency(p.role, a) for p, a in places),
                        focus_role=None, evidence=())
     of = next((a for p, a in places if p.role == _OF), None)
-    by = next((a for p, a in places if p.role == _BY), None)
     complement = ConceptArgument(
         word if how == _IS else _done(word, who), grammatical_case="nominative",
-        postmodifiers=(of.head,) if of is not None else ())
+        postmodifiers=(_in_genitive(of.head),) if of is not None else ())
     rest = [SemanticDependency(p.role, a) for p, a in places
-            if p.role not in {"subject", _OF, _BY}]
-    if by is not None:
-        rest.append(SemanticDependency("instrument", by))
+            if p.role not in {"subject", _OF}]
     return replace(fact, predicate=ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)),
                    predicate_class="copular", focus_role=None, evidence=(), dependencies=(
                        SemanticDependency("subject", who),
                        SemanticDependency("predicate_complement", complement), *rest))
+
+
+def _in_genitive(word: ConceptLexeme) -> ConceptLexeme:
+    number = dict(word.features).get("number", "singular")
+    form = DEFAULT_MORPHOLOGY.inflect(word.lemma, case="genitive", number=number)
+    return replace(word, surface=form or word.surface)
 
 
 def _agreeing(word: ConceptLexeme, fact: ClauseThought, told: Seen,
