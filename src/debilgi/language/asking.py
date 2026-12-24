@@ -282,7 +282,9 @@ def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
     joined = _lemma(ends) in known.joins
     is_open = chosen or hanging or "?" in last or joined or bool(
         re.search(r"[^\W_»)\"]\s?[:–—-]\s*$", last))
-    if joined and not chosen and (_lemma(ends) == "быть" or not _is(ends, "verb") or "," in last or last.rstrip().endswith((".", "!"))) and (
+    if joined and not chosen and (
+            _lemma(ends) == "быть" or not _is(ends, "verb") or "," in last
+            or last.rstrip().endswith((".", "!"))) and (
             _fits(words, told, known) or _goes_further(words, told, known)) is None:
         return None  # («идеальная вещь была» is a whole thing told)
     if last.rstrip().endswith((".", "!")) and not is_open:

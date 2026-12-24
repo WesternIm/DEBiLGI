@@ -49,7 +49,7 @@ def _seen(line: str) -> list:
         if role in ROLES and len(at) == 1 and (signs := loose.signs_of(words, at[0], doing[0])):
             if role == "direct_object" and signs["form"] == "instrumental":
                 role = "topic"  # («работает врачом»)
-            put = loose.thing(words[at[0]], d.argument.preposition) if d.argument.preposition else None
+            put = d.argument.preposition and loose.thing(words[at[0]], d.argument.preposition)
             told.append((role, d.argument.preposition or "", signs, put[1] if put else ""))
     return [(thought.predicate.lemma, told)] if told else []
 
@@ -136,8 +136,10 @@ def main() -> None:
         if _plain(word):
             best = DEFAULT_MORPHOLOGY.best(word)
             lemmas[(best.lemma if best else word).replace("ё", "е")] += n
-    book = {"signs": signs, "lemmas": {w: n for w, n in lemmas.items() if n > 2}, "little": little, "things": things, "where": where,
-            "words": {w: n for w, n in words.items() if _plain(w)}, "slips": {k: n for k, n in slips.items() if n > 1},
+    book = {"signs": signs, "lemmas": {w: n for w, n in lemmas.items() if n > 2},
+            "little": little, "things": things, "where": where,
+            "words": {w: n for w, n in words.items() if _plain(w)},
+            "slips": {k: n for k, n in slips.items() if n > 1},
             "holds": _holds(lines),
             "doings": {k: v for k, v in doings.items() if sum(v.values()) > 1}, "lines": many}
     with open(target, "w", encoding="utf-8") as f:

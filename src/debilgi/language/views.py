@@ -148,7 +148,8 @@ def _for_each_doing(found: Iterable[Tie]) -> tuple[Tie, ...]:
 # --- the twins of facts --------------------------------------------------------------------------
 
 
-def twins(question: ClauseThought, facts: Iterable[ClauseThought]) -> list[tuple[int, ClauseThought]]:
+def twins(question: ClauseThought,
+          facts: Iterable[ClauseThought]) -> list[tuple[int, ClauseThought]]:
     """Each fact that looks at what is asked from the other side, turned round: (its place among
     the facts, the twin)."""
     asked = seen(question)

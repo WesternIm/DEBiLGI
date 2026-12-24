@@ -2044,7 +2044,7 @@ def _named_in(claim: ClauseThought) -> str:
 
 
 def _that_is_so(context: ReplyContext):
-    """The one thing to choose from that is so when it is asked about by itself: «Рекс это зверь?»."""
+    """The one thing to choose from that is so when asked about by itself: «Рекс это зверь?»."""
     yes, no = [], []
     for option, text in zip(context.asked.options, context.asked.each, strict=False):
         text = " ".join(part for part in (context.asked.before, text) if part)
@@ -2722,7 +2722,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            counting or own_word_enabled() or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
+            counting or own_word_enabled() or not known and _not_the_doer(t, _YOU)
+            or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)
                 # («Зачем я купил молоко?»: they told what for)
                 or t.focus_role in {"cause", "topic"} and purpose.asked(t) and any(
@@ -2815,7 +2816,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         from debilgi.config import thought_loose_enabled
 
         if moves[0][0] not in {"answer", "guess"} and thought_loose_enabled():
-            # (loose) «пкарь испёк пирог», «Что испёк пекарь?»: the word nobody knows may be this one
+            # (loose) «пкарь испёк пирог», «Что испёк пекарь?»: the word nobody knows may be this
             from debilgi.language import writing
 
             put = [(r, writing.as_asked(asked[0], t)) for r, t in held]
