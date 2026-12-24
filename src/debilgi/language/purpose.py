@@ -84,9 +84,15 @@ def without(fact: ClauseThought) -> ClauseThought:
 
 def asked(question: ClauseThought) -> tuple[ClauseThought, ...]:
     """«Зачем он поехал?» asks what it was for, and then why; «Почему?» the other way about."""
+    word = next((d for d in question.dependencies if d.role == question.focus_role), None)
+    if word is None:
+        return ()
+    if (word.argument.preposition, word.argument.head.lemma) == ("для", "что"):
+        return (replace(question, focus_role=FOR, dependencies=tuple(  # «Для чего он уехал?»
+            SemanticDependency(FOR, ConceptArgument(word.argument.head)) if d is word else d
+            for d in question.dependencies)),)
     if question.focus_role != "cause":
         return ()
-    word = next(d for d in question.dependencies if d.role == "cause")
     return tuple(replace(question, focus_role=role, dependencies=tuple(
         replace(d, role=role) if d is word else d for d in question.dependencies))
         for role in _ASKS.get(word.argument.head.lemma, ()))

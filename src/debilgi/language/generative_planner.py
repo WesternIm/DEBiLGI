@@ -2542,13 +2542,14 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     elif len(asked) != 1:
         return ()
     from debilgi.config import thought_being_enabled
+    from debilgi.language import purpose
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
             counting or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)
                 # («Зачем я купил молоко?»: they told what for)
-                or t.focus_role == "cause" and any(
+                or t.focus_role in {"cause", "topic"} and purpose.asked(t) and any(
                     d.role == "purpose" for r in context.meaning_records for f in r.conclusions
                     for d in f.dependencies)) for t in asked):
         return ()

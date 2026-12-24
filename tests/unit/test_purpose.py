@@ -44,6 +44,7 @@ def test_a_wish_is_no_purpose(line):
 @pytest.mark.parametrize("asked, answer", [
     ("Зачем Глеб уехал в Томск?", "Глеб уехал в Томск, чтобы работать."),
     ("Почему Глеб уехал в Томск?", "Глеб уехал в Томск, чтобы работать."),
+    ("Для чего Глеб уехал в Томск?", "Глеб уехал в Томск, чтобы работать."),
     ("Куда уехал Глеб?", "Глеб уехал в Томск."),  # it was not asked for
 ])
 def test_a_question_is_answered_by_it(asked, answer):
