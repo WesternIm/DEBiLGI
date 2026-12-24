@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from operator import itemgetter
 from pathlib import Path
 
+from debilgi.play.myself import Myself, clearest
 from debilgi.play.reasons import Board, Reasons, decided
 from debilgi.play.rules import Rules
 from debilgi.play.standing import Standing, Things
@@ -48,6 +49,10 @@ _LONG = 400         # a game played on at random for so many moves is left as no
 _TRUST = 500.0      # what is remembered of a position weighs no more than so many new looks
 _AGAIN = 5          # a game that was played is thought over with so many times the thoughts
 _UNSURE = 1         # back to where so many positions before stayed open
+_RELY = 0.85        # a glance that comes true so often is gone by with no counting
+_CHECKS = 0.05      # how often it is counted out all the same
+_FIRST = 16         # after so many looks, and twice and four times, it asks itself if that will do
+_AS_GOOD = 0.02     # a move that brings no less than the best one by more than this was right
 _KEPT = 3           # how what is kept is written down
 
 
@@ -86,9 +91,11 @@ class Thought:
     worth: float
     certain: bool
     others: tuple[tuple[Hashable, float], ...] = ()
+    at_once: bool = False  # gone by a glance; ``worth`` is then how far that may be relied on
 
 
 class Mind:
+    at_once = True  # goes by a glance where its glances have come true
     forks = True  # looks for two places to win at next, with one answer to them
 
     def __init__(self, thoughts: int = THOUGHTS, seed: int | None = None) -> None:
@@ -106,6 +113,8 @@ class Mind:
         self.memory: dict[str, dict[str, list[float]]] = {}
         # the same, a position -> how it surely ends, once that was seen to the end
         self.sure: dict[str, dict[str, tuple[float, ...]]] = {}
+        # by the rules of a game, how often each part of the mind was right in it
+        self.myself: dict[str, Myself] = {}
 
     # thinking
 
@@ -119,11 +128,27 @@ class Mind:
         if not root.ways:
             raise ValueError("the game has ended")
         root.certain = None  # how it ends may be known, and the move to it is still to be found
-        most = thoughts or self.thoughts
+        of_me = self.myself.setdefault(self._name, Myself())
+        # what it held for best at a glance and after some counting, and how clearly
+        held: dict[str, tuple[Hashable, float]] = {}
+        goes_on = not self.at_once or self.dice.random() < _CHECKS
+        if (glance := clearest({
+                way: root.hunch[way] for way in root.ways if way in root.hunch})) is not None:
+            held["glance"] = glance
+            if not goes_on and (relied := of_me.relies("glance", glance[1])) >= _RELY:
+                return Thought(glance[0], relied, False, tuple(root.hunch.items()), True)
+        most = enough = thoughts or self.thoughts
         for count in range(most):
             if root.certain is not None or (
                     count and not count % _PAUSE and self._clear(tree, root, most - count)):
                 break
+            if count >= _FIRST and not count & (count - 1) and (now := clearest({
+                    way: tree[root.after[way]].seen for way in root.ways
+                    if way in root.after})) is not None:
+                held[f"after {count}"] = now = (now[0], now[1] / count)
+                if not goes_on and of_me.relies(f"after {count}", now[1]) >= _RELY:
+                    held.clear()
+                    break
             self._look(game, state, tree)
         if self._why is not None:
             self._put_right(tree)
@@ -150,6 +175,10 @@ class Mind:
         if not choice or top >= best and top > 0:
             choice = [m for m in root.ways if sure[m] and worths[m] == top]
         move = self.dice.choice(choice)
+        if enough >= _KNOWS:  # what was counted out says what it was right to hold for best
+            for part, (one, clearly) in held.items():
+                of_me.saw(part, clearly, bool(looked[one] or sure[one]) and (
+                    worths[one] >= worths[move] - _AS_GOOD))
         return Thought(move, worths[move], sure[move], tuple(worths.items()))
 
     def _put_right(self, tree) -> None:
@@ -455,7 +484,9 @@ class Mind:
 
     def save(self, path: Path) -> None:
         with gzip.open(path, "wt", encoding="utf-8") as file:
-            json.dump({"version": _KEPT, "memory": self.memory, "sure": self.sure,
+            json.dump({"version": _KEPT, "myself": {
+                name: one.told() for name, one in self.myself.items()},
+                       "memory": self.memory, "sure": self.sure,
                        "reasons": {name: why.told() for name, why in self.reasons.items()},
                        "standings": {name: [[repr(what), adds] for what, adds in one.adds.items()]
                                      for name, one in self.standings.items()}}, file,
@@ -469,6 +500,7 @@ class Mind:
         if kept.get("version") != _KEPT:
             return mind  # kept before it was told under which rules, so not to be relied on
         mind.memory = kept["memory"]
+        mind.myself = {name: Myself.of(one) for name, one in kept.get("myself", {}).items()}
         mind.sure = {name: {at: tuple(end) for at, end in ends.items()}
                      for name, ends in kept["sure"].items()}
         for name, adds in kept.get("standings", {}).items():
