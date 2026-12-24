@@ -30,8 +30,11 @@ _WHERE = {"в": "prepositional", "на": "prepositional", "под": "instrumenta
           "над": "instrumental", "за": "instrumental", "перед": "instrumental",
           "между": "instrumental", "около": "genitive", "возле": "genitive",
           "внутри": "genitive", "напротив": "genitive", "посреди": "genitive"}
+# what a thing is of or for, and whom it came from («Фильм о войне», «Письмо от Ани»)
+_TIES = {"о": "prepositional", "про": "accusative", "от": "genitive", "из": "genitive",
+         "для": "genitive", "без": "genitive"}
 _BESIDE = {"с": "instrumental", "от": "genitive"}  # «рядом с домом», «далеко от дома»
-_SPELLED = {"во": "в", "со": "с", "подо": "под", "надо": "над", "передо": "перед"}
+_SPELLED = {"об": "о", "обо": "о", "ото": "от", "изо": "из", "во": "в", "со": "с", "подо": "под", "надо": "над", "передо": "перед"}
 _HERE = frozenset({"здесь", "тут", "там"})
 _ORDER = frozenset({"теперь", "тогда", "сначала", "сперва", "потом"})
 _DAY = frozenset({"сейчас", "сегодня", "вчера", "завтра", "позавчера", "послезавтра"})
@@ -101,6 +104,7 @@ class _Told:
     when: ConceptArgument | None = None
     at: ConceptArgument | None = None
     whom: ConceptArgument | None = None
+    tie: ConceptArgument | None = None
     each: ConceptArgument | None = None  # «по 4 конфеты»
     be: ConceptLexeme | None = None
     none: bool = False  # «нет», «не было»: the thing stands in the form that says it is not
@@ -203,6 +207,18 @@ def _place(line: _Line, i: int):
     return None
 
 
+def _tied(line: _Line, i: int):
+    """«о войне», «для мамы», «из чего» → (argument, next)."""
+    prep = _SPELLED.get(line.word(i), line.word(i))
+    asked = line.reading(i + 1, lambda r: r.lemma in {"кто", "что"} and r.case == _TIES[prep])
+    found = (ConceptArgument(ConceptLexeme(
+        asked.lemma, line.word(i + 1), "pronoun", (("case", _TIES[prep]),)),
+        grammatical_case=_TIES[prep]), i + 2) if asked is not None and line.asked else (
+            line.thing(i + 1, _TIES[prep]))
+    return None if found is None or found[0].head.lemma in _NOTHING and not line.asked else (
+        replace(found[0], preposition=prep), found[1])
+
+
 def _being(line: _Clause) -> ClauseThought | None:
     if (thought := _pieces(line)) is None:
         line.whose = False
@@ -275,6 +291,14 @@ def _pieces(line: _Clause) -> ClauseThought | None:
                 told.focus = "topic"
             i = found[1]
             continue
+        if _SPELLED.get(word, word) in _TIES and own_word_enabled() and (
+                found := _tied(line, i)) is not None and (told.thing is not None or (
+                    line.asked and i == 0 and found[0].head.lemma in {"кто", "что"})):
+            if not told.put("tie", found[0]):
+                return None
+            told.focus = "topic" if i == 0 else told.focus
+            i = found[1]
+            continue
         if word == "по" and told.thing is not None and numbered(told.thing) and (
                 found := _how_many(line, i + 1, False)) is not None:
             told.put("each", replace(found[0], preposition="по"))
@@ -327,7 +351,11 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
     if thing is not None and numbered(thing) and (thing.head.lemma in _UNITS) != (
             told.whom is not None):
         return None  # («у него 5 лет»: a time, no thing of his; «Оле 5 лет» is her age)
-    about = [a for a in (told.where, told.when, told.at, told.whom) if a is not None]
+    if told.tie is not None and (told.at or told.where or told.whom or state or told.negated or (
+            thing.head.part_of_speech != "noun"
+            or dict(thing.head.features).get("animacy") == "animate")):
+        return None  # (a thing alone is told of so, and by nothing else)
+    about = [a for a in (told.where, told.when, told.at, told.whom, told.tie) if a is not None]
     bare = not about and thing is not None and told.focus is None and (
         told.be is not None and thing.head.part_of_speech == "noun"
         and dict(thing.head.features).get("animacy") == "inanimate"
@@ -365,7 +393,7 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
         be = replace(be, features=(("tense", "present"),))
     pieces = [("subject", thing), ("indirect_object", told.whom), (_STATE, state),
               ("topic", told.at), ("location", told.where), ("manner", told.when),
-              ("topic", told.each)]
+              ("topic", told.each), ("topic", told.tie)]
     thought = line.told(be, [SemanticDependency(role, a) for role, a in pieces if a is not None],
                         told.negated)
     if told.when is not None and told.when.head.lemma in _AHEAD and told.be is None:
@@ -603,6 +631,12 @@ def state_alone(text: str, perspective: str = "user") -> tuple[ClauseThought, ..
 
 # --- said ------------------------------------------------------------------------------------
 
+def tied(thought: ClauseThought) -> bool:
+    """Of what, for whom, from whom a thing is («Фильм о войне»)."""
+    return any(d.role == "topic" and d.argument.preposition in _TIES
+               for d in thought.dependencies)
+
+
 def whether(thought: ClauseThought) -> str | None:
     """A yes/no question about what is, as the part of another thought («дома ли Петя», «было ли
     вчера жарко»), or ``None`` when it is none or no words are found."""
@@ -610,9 +644,9 @@ def whether(thought: ClauseThought) -> str | None:
         return None
     held = {d.role for d in thought.dependencies}
     be = dict(thought.predicate.features).get("tense", "present") != "present" or (
-        "topic" in held or thought.predicate.surface == "есть")
+        "topic" in held and not tied(thought) or thought.predicate.surface == "есть")
     # what is asked about is said first: that it is, how it is, where, else when
-    first = "be" if be else next(r for r in (_STATE, "location", "manner") if r in held or (
+    first = "topic" if tied(thought) else "be" if be else next(r for r in (_STATE, "location", "manner") if r in held or (
         r == "location"))
     return said(replace(thought, focus_role=first), "ли")
 
@@ -645,7 +679,11 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
         return None
     held = {d.role: d.argument for d in thought.dependencies}
     thing, state, at = held.get("subject"), held.get(_STATE), held.get("topic")
-    if at is not None and at.preposition != "у" or state is not None and (
+    tie = at is not None and at.preposition in _TIES
+    if tie and (set(roles) != {"subject", "topic"} or thought.negated or (
+            dict(thought.predicate.features).get("tense", "present") != "present")):
+        return None
+    if at is not None and at.preposition != "у" and not tie or state is not None and (
             state.head.part_of_speech != "adverb" or thing is not None) or (
             thing is not None and held.get("indirect_object") is not None and not numbered(
                 thing)) or (
@@ -660,7 +698,7 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
 
     tense = dict(thought.predicate.features).get("tense", "present")
     asks_thing = thing is not None and thing.head.lemma in {"кто", "что"}
-    there = at is not None or only or thought.predicate.surface in {"есть", "нет"} and (
+    there = at is not None and not tie or only or thought.predicate.surface in {"есть", "нет"} and (
         thing is not None and "location" in held)  # «в холодильнике есть молоко»
     lacks = thought.negated and there and not asks_thing  # «у Глеба нет машины»
     be = {"present": "нет" if lacks else "есть" if thought.predicate.surface == "есть" else "",
@@ -688,8 +726,8 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     first = thought.focus_role
     if state is not None:
         order = ["manner", "location", "indirect_object", "be", _STATE]
-    elif only:
-        order = ["subject", "be"]
+    elif only or tie:
+        order = ["subject", "be", "topic"]
     elif "indirect_object" in held:
         order = ["indirect_object", "manner", "be", "subject"]  # «Тебе 25 лет»
     elif there:
@@ -699,7 +737,7 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
             "subject", "be", "manner"]
     if first in order:
         order = [first, *(r for r in order if r != first)]
-        if at is not None and first == "subject":
+        if at is not None and not tie and first == "subject":
             order = ["subject", "be", "topic", "location", "manner"]
     found = [words[r] for r in order if words.get(r)]
     return " ".join([*found[:1], *([after_first] if after_first else []), *found[1:]])

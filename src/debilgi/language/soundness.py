@@ -200,6 +200,15 @@ def _small_beside_a_name(line: str, name, word: str) -> bool:
                 name.surface.capitalize(), word.casefold()))
 
 
+def _small_word(line: str, word) -> bool:
+    """«красная» written small is first of all how a thing is, though a place is called so."""
+    from debilgi.config import own_word_enabled
+
+    first = _readings(word)[0]
+    return own_word_enabled() and first.is_known and not first.grammemes & _NAMES and (
+        re.search(rf"(?<!\w){re.escape(word.surface.casefold())}(?!\w)", line) is not None)
+
+
 def _twin(argument) -> bool:
     """A thing whose form for who does is its form for what is done to."""
     both = {"nominative", "accusative"}
@@ -1532,7 +1541,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
                         e.startswith(TOLD_TOGETHER) for e in thought.evidence):
                 yield f"past_a_comma:{role}"  # «не соблюдались нормы, непорядок»
     told = roles.get("predicate_complement")
-    if told is not None and _named(told.head) and _named(subject.head) and not any(
+    if told is not None and _named(told.head) and _named(subject.head) and not (
+            _small_word(structure.text, told.head)) and not any(
             m.lemma in _EVERY for m in subject.modifiers) and any(
             t.surface.casefold() == subject.head.surface.casefold()
             and after.surface.casefold() == told.head.surface.casefold()
