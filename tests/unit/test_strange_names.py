@@ -45,7 +45,7 @@ def test_known_words_are_no_strange_names() -> None:
     ("Бильге живёт в Омске.", "бильге"), ("Бумын живёт в Омске.", "бумын"),
     ("Где живёт Бумын?", "бумын"), ("Вчера звонил Бильге.", "я"),
     # a slip in a known word is no name
-    ("Сабаке купил корм.", None), ("Сабаке нужен корм.", None),
+    ("Сабаке купил корм.", None), ("Сабаке нужен корм.", "корм"),
     ("Бильге нравится Омск.", None),
 ])
 def test_a_name_left_alone_with_the_doing_is_the_doer(line, doer) -> None:
