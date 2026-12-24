@@ -609,6 +609,8 @@ def _gender_told(thought, thing=None) -> set[str]:
 def of_its_gender(thought):
     """«Мурка серая», «Мурка кошка», «Мурка уснула»: of a word nobody knows the form alone may tell
     a he as well as a she, and what agrees with it in the line tells which."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
     at = next((i for i, d in enumerate(thought.dependencies) if d.role == "subject"), None)
     if at is None:
         return thought
@@ -617,7 +619,7 @@ def of_its_gender(thought):
     if thing.head.part_of_speech != "noun" or own.get("number") == "plural":
         return thought
     reads = _readings(thing.head)
-    if any(r.is_known for r in reads):
+    if DEFAULT_MORPHOLOGY.knows(thing.head.surface):  # (one a person taught it still may be a she)
         return thought
     told = _gender_told(thought, thing)
     if len(told) != 1 or own.get("gender") in told or not any(

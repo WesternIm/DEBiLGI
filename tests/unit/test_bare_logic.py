@@ -12,7 +12,7 @@ from debilgi.config import THOUGHT_FLAGS
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.own_talk import knowing
 from debilgi.language.productive_nlg import realize_thought
-from debilgi.language.semantic_graph import hedged, moves_on_records, read_thoughts
+from debilgi.language.semantic_graph import conditional, hedged, moves_on_records, read_thoughts
 
 BENCH = Path(__file__).resolve().parents[2] / "scripts" / "offline" / "logic_bench.py"
 
@@ -111,3 +111,21 @@ def test_the_words_of_the_bench_are_new_and_its_judge_is_strict() -> None:
     assert bench.judged("Я не знаю.", "не знаю") == "right"
     assert bench.judged("Глеб не спит.", "не знаю") == "wrong"
     assert bench.judged(None, "да") == "unknown"
+
+
+@pytest.mark.parametrize("line, gender", [("Мурка серая.", "feminine"), ("Мурка серый.", "masculine")])
+def test_a_name_taught_still_takes_the_gender_told_of_it(line, gender):
+    with knowing(("Мурка спит.",)):
+        (thought,) = read_thoughts(line, perspective="other")
+    who = next(d.argument.head for d in thought.dependencies if d.role == "subject")
+    assert dict(who.features)["gender"] == gender
+
+
+@pytest.mark.parametrize("word", ["iPhone", "5000", "kvass"])
+def test_only_words_in_ones_own_letters_take_ones_own_ends(word):
+    assert not (DEFAULT_MORPHOLOGY.inflect(word, case="genitive", number="singular") or "").endswith(
+        "а")
+
+
+def test_to_be_free_to_do_either_is_no_condition():
+    assert not any(conditional(t) for t in read_thoughts("Маша может петь или читать."))

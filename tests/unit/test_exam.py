@@ -104,11 +104,20 @@ def test_answered(told, asked, words):
     ("Паша купил велосипед.", "За сколько купил велосипед Паша?"),
     ("Дождя не было.", "Был снег?"),
     ("Кошке 3 года.", "Сколько лет собаке?"),
-    # it is slower than the plane, so it is not the fastest of all
-    ("Поезд быстрее автобуса, но медленнее самолёта.", "Что быстрее всего?"),
 ])
 def test_not_made_up(told, asked):
     assert answers(told, asked) == []
+
+
+def test_slower_than_the_plane_is_not_the_fastest_of_all(monkeypatch):
+    told = tuple(read_thoughts("Поезд быстрее автобуса, но медленнее самолёта."))
+    asked = read_thoughts("Что быстрее всего?")[0]
+    monkeypatch.setenv("DEBILGI_THOUGHT_ASKING", "0")
+    assert {kind for kind, _ in moves_on_records(asked, told)} == {"unknown"}
+    monkeypatch.setenv("DEBILGI_THOUGHT_ASKING", "1")  # (slower is faster from the other end)
+    ((kind, plane),) = moves_on_records(asked, told)
+    assert kind == "guess"  # of those that were told of
+    assert [d.argument.head.lemma for d in plane.dependencies if d.role == "subject"] == ["самолёт"]
 
 
 @pytest.mark.parametrize("line, whole", [

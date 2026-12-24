@@ -731,6 +731,7 @@ def _with_commas(text):
         text, StructuredUtterance) else put
 
 
+_TO_WHOM: ContextVar[str] = ContextVar("said_to_whom", default="")
 _STRICTLY: ContextVar[bool] = ContextVar("read_strictly", default=False)
 
 
@@ -756,6 +757,16 @@ def read_thoughts(
     from debilgi.config import thought_loose_enabled
 
     freely = freely and not _STRICTLY.get() and thought_loose_enabled()
+    if freely and isinstance(text, str) and (to := _TO_SOMEONE.match(text)) and (
+            _TO_WHOM.get() != to[1]):
+        # («@ann последнее явление», «@ann добрый день»: said to them, and not who they are)
+        token = _TO_WHOM.set(to[1])
+        try:
+            found = read_thoughts(text, perspective=perspective, heard=heard, before=before)
+        finally:
+            _TO_WHOM.reset(token)
+        return read_thoughts(to[2], perspective=perspective, heard=heard, before=before) if any(
+            t.predicate_class == "copular" for t in found) else found
     if freely and not isinstance(text, StructuredUtterance):
         from debilgi.language import writing
 
@@ -774,8 +785,12 @@ def read_thoughts(
             text, read) or read(text)
     finally:
         _STRICTLY.reset(strictly)
-    return found or freely and _read_turn(
+    found = found or freely and _read_turn(
         text, perspective=perspective, heard=heard, before=before, freely=True) or ()
+    return found
+
+
+_TO_SOMEONE = re.compile(r"((?:RT\s+)?@[\w.\-]+)[:,]?\s+(?![-–—=])(\S.*)", re.S)
 
 
 def _either_or(text: str, perspective: str) -> tuple[str, ...]:

@@ -146,6 +146,7 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
 _DECLINED_LIKE = ("волк", "знак", "слон", "стол", "врач", "нож",
                   "собака", "книга", "корова", "монета", "груша")
 _VOWELS = "аеёиоуыэюяьъй"
+_OWN_LETTERS = re.compile(r"[а-яё-]+", re.I)
 
 
 def _class(letter: str) -> str:
@@ -415,9 +416,14 @@ class RussianMorphology:
         """A word no dictionary has as a thing: by what the guesser says of its end, and by how
         words everybody knows change («балпыху» goes as «рыбу» does, or as «столу»)."""
         # (whose name it may be, the guesser tells by the end alone: «шмарник» is no surname yet)
+        if not _OWN_LETTERS.fullmatch(word):
+            return ()
+        # (one that ends as «собака» does is a «she», until something tells otherwise)
         found = {(r.lemma, r.case, r.number, r.animacy): replace(
             r, grammemes=r.grammemes - {"Name", "Surn", "Patr", "Geox", "Orgn"})
-                 for r in self._parse_word(word, corrected=False) if r.part_of_speech == "noun"}
+                 for r in sorted(self._parse_word(word, corrected=False), key=lambda r: (
+                     r.gender == "feminine")) if r.part_of_speech == "noun" and (
+                         r.gender != "neuter" or r.lemma[-1:] not in {"а", "я"})}
         for like in _DECLINED_LIKE:
             stem = like[:-1] if like[-1] == "а" else like
             for form in self._analyzer.parse(like)[0].lexeme:
@@ -1075,7 +1081,8 @@ class RussianMorphology:
         from debilgi.config import thought_loose_enabled
 
         if not thought_loose_enabled() or not set(features) <= {"case", "number"} or (
-                len(word) < 4) or self._analyzer.word_is_known(word) or any(
+                len(word) < 4) or not _OWN_LETTERS.fullmatch(word) or (
+                self._analyzer.word_is_known(word)) or any(
                 r.normal_form == word and str(r.tag.POS) == "NOUN" for r in readings):
             return None
         stem = word[:-1] if word[-1] == "а" else word
