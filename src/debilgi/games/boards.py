@@ -72,6 +72,13 @@ class Rows:
     def lands(self, state, move):
         return self.where[self._cell(state[0], move)]
 
+    def stands(self, state):
+        return {place: whose for place, whose in self.places(state).items() if whose is not None}
+
+    def without(self, state, place):
+        board, _last, who = self.lay(state, place, None)
+        return board, -1, who  # nobody has just moved
+
 
 class Heaps:
     """Nim: any number from one heap; who takes the last one wins."""

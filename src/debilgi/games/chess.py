@@ -172,6 +172,18 @@ class Chess:
             return (1, kind), (1, (kind, 110 - at + 2 * (at % 10)))
         return (0, kind), (0, (kind, at))
 
+    def stands(self, state: Position) -> dict[int, int]:
+        return {at: int(piece.islower()) for at, piece in enumerate(state.board)
+                if piece.isalpha()}
+
+    def without(self, state: Position, at: int) -> Position | None:
+        if state.board[at] in "Kk":
+            return None
+        # (with a piece gone, the one who has just moved may stand in check: no such position is)
+        other = state._replace(board=state.board[:at] + "." + state.board[at + 1:], castles="",
+                               passed=0, quiet=0, before=())
+        return None if self._checked(other._replace(turn=1 - state.turn)) else other
+
     def _checked(self, state: Position) -> bool:
         return _hit(state.board, state.board.index("Kk"[state.turn]), 1 - state.turn)
 
