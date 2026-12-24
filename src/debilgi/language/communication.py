@@ -480,7 +480,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
             targets = {lemma for role, lemma in roles if role in {"subject", "direct_object"}}
             qualities = {lemma for role, lemma in roles if role == "predicate_complement"}
             if (subjects.intersection(qualities) and not subjects.intersection(targets)
-                    and not filled):
+                    # («Кто такой Барсик?» — «Твоего кота зовут Барсик.»: a name is no quality)
+                    and claim.predicate.lemma != "называться" and not filled):
                 issues.append("question_subject_became_property")
     return tuple(dict.fromkeys(issues))
 

@@ -2785,8 +2785,10 @@ class DialogueStructureLearning:
             return None
         goal = reader_goal(context.structure)
         if asked == own_word.SURE:
-            question = read_thoughts(context.written_prompt or context.prompt,
-                                     perspective="user")[0]
+            # («Точно?» holds no thought of its own: it asks what «Ты уверен?» does)
+            question = next((t for line in (context.written_prompt or context.prompt, "Ты уверен?")
+                             for t in read_thoughts(line, perspective="user")
+                             if own_word.holds_a_thought(t) or line == "Ты уверен?"), None)
             sure = own_word.is_sure(way, "guess" in claim["evidence"],
                                     await self.reasoning_record(event))
             thought = replace(question, clause_kind="statement", negated=not sure,
