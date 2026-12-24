@@ -41,6 +41,7 @@ _EXPRESSION = re.compile(rf"(?<![\w.,])(\(?\s*[−-]?\d{_SIGNS}*[\d)])\s*[.!]?\s
 _WORKED = re.compile(r"[\d)]\s*[+*/:×·÷^−–-]\s*[(\d]")
 _LONE_MINUS = re.compile(r"\d+\s*[-–−]\s*\d+")
 _DOER = "doer"
+_OF_THEM = frozenset({"все", "некоторые", "ни", "каждый", "каждая", "только", "многие"})
 _POINTS = frozenset({"этот", "тот", "такой"})
 _NAMED = frozenset({"nominative", "accusative"})
 _SAY = frozenset({"noun", "numeral", "number"})
@@ -246,6 +247,8 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
     if found is None and not options:
         return None
     question, answer, is_open = found or (last if last.endswith("?") else None, None, True)
+    if answer is not None and "?" in last and not _who_is_who(_words(last), answer.line):
+        answer = None
     if not options and answer is None and question in {None, last}:
         return None  # (a question in form as it stands: nothing is added to it)
     return Asked(last, question, " ".join(before), options, answer, is_open or bool(options),
@@ -539,11 +542,20 @@ def _fits(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | No
 
 def _said_so(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | None:
     """«Гавана столица Кубы?»: the very same was told."""
+    whole = asked
     asked = _content(asked, known)
     return next((Told(line, line) for line in reversed(list(told)) if len(asked) > 1 and _left(
         asked, _content(_words(line), known), frozenset()) == []
         and _same_whose(asked, _words(line), _plain)
-        and not _speaks_of_us(_words(line))), None)
+        and not _speaks_of_us(_words(line)) and _who_is_who(whole, line)), None)
+
+
+def _who_is_who(asked: Sequence[str], line: str) -> bool:
+    """«Все звери коты?» is not told by «Все коты звери»: of whom it is said counts."""
+    if any(map(_question_word, asked)) or not any(w.casefold() in _OF_THEM for w in asked):
+        return True
+    return [_plain(w) for w in asked if w.isalpha()] == [
+        _plain(w) for w in _words(line) if w.isalpha()]
 
 
 def _goes_further(asked: Sequence[str], told: Iterable[str], known: Lesson,

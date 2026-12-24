@@ -336,6 +336,24 @@ def _offered_question(structure) -> ClauseThought | None:
                    evidence=tuple(e for e in one.evidence if e != "alternative"))
 
 
+def _whether_it_is(context: ReplyContext) -> ClauseThought | None:
+    """«Рома врач?»: whether one is that; the word order of asking takes the place of a verb."""
+    from debilgi.config import thought_asking_enabled
+    from debilgi.language.semantic_graph import _ME, _YOU, _about, read_thoughts
+
+    if not thought_asking_enabled():
+        return None
+    asked = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    if len(asked) != 1 or asked[0].clause_kind != "question" or asked[0].negated or (
+            asked[0].predicate_class != "copular") or asked[0].focus_role is not None or (
+            "guess" in asked[0].evidence) or _about(asked[0], _ME) or _about(asked[0], _YOU) or {
+            d.role for d in asked[0].dependencies} != {"subject", "predicate_complement"} or any(
+            d.argument.head.part_of_speech not in {"noun", "adjective"}
+            for d in asked[0].dependencies):
+        return None
+    return asked[0]
+
+
 def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     """Bind an epistemic assertion to the unfilled query, without asserting its body."""
     from debilgi.language.semantic_graph import parse_proposition
@@ -480,7 +498,8 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     from debilgi.language.semantic_graph import asked_price
 
     if (being := asked_whole(context) or asked_of_order(context) or asked_price(context) or (
-            _whether_nobodys(context) if not goal.question_word else None)) is not None:
+            _whether_nobodys(context) or _whether_it_is(context)
+            if not goal.question_word else None)) is not None:
         # (being) «Петя дома?», «Кому скучно?»: understood whole, and retold so
         question, read_whole = replace(being, evidence=(*being.evidence, "read_whole")), True
     condition = None

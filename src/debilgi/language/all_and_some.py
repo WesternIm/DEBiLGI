@@ -42,6 +42,9 @@ class _Claim:
     fact: ClauseThought | None = None
     sure: bool = True
 
+    def negates(self) -> bool:
+        return not self.holds
+
 
 def _role(thought: ClauseThought, role: str) -> ConceptArgument | None:
     return next((d.argument for d in thought.dependencies if d.role == role), None)
@@ -196,6 +199,32 @@ def asked_of(question: ClauseThought) -> bool:
         asked.how != "one" and asked.sure)
 
 
+def _quality(thought: ClauseThought) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    said = _role(thought, "predicate_complement")
+    return said is not None and any(r.part_of_speech in {"adjective", "participle"} for r in (
+        DEFAULT_MORPHOLOGY.parse_word(said.head.surface.casefold())[:3]))
+
+
+def leaves_open(question: ClauseThought, instead: ClauseThought, told) -> bool:
+    """«Боб слон?», told that he is a beast and that all elephants are: he may be one. (Told that
+    he is a parrot, and nothing of parrots and crows, he is no crow.)"""
+    asked, other = _claim(question), _claim(instead)
+    if asked is None or other is None or {asked.how, other.how} != {"one"} or other.negates() or (
+            asked.is_[0] != "is"):
+        return False
+    if len({_quality(t) for t in (question, instead)}) == 2:
+        return True  # («Боб рыжий?», told that he is a cat: a cat may be ginger, and not)
+    under, more = {asked.is_}, True
+    claims = [c for f in told if f.clause_kind == "statement" and (c := _claim(f)) is not None]
+    while more:
+        more = {c.is_ for c in claims if c.how == "all" and c.has <= under} - under
+        under |= more
+    return other.is_ in under or any(c.how == "some" and {*c.has, c.is_} == {asked.is_, other.is_}
+                                     for c in claims)
+
+
 def _said(question: ClauseThought, asked: _Claim, so: bool) -> ClauseThought:
     """What is so, said as people say it: «Все коты звери?» when not so is «Некоторые коты не
     звери»."""
@@ -253,4 +282,4 @@ def as_told(text: str) -> str:
     return " ".join(("Некоторые", *words[:at], "не", *words[at:])) if len(words) > at else text
 
 
-__all__ = ["RULE", "as_told", "asked_of", "decided"]
+__all__ = ["RULE", "as_told", "asked_of", "decided", "leaves_open"]

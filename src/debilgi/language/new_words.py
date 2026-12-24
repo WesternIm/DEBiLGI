@@ -27,6 +27,8 @@ from debilgi.language.productive_nlg import ClauseThought
 
 _MOST = 3  # so many new words in a line are still tried
 _WAYS = 12
+_HOW_MANY = re.compile(r"\b(?:все|всех|некоторые|некоторых|каждый|каждая|любой|любая)\b")
+_OF_MANY = {"весь", "некоторый", "многие"}
 _SPEAKERS = {"я", "ты", "мы", "вы"}  # (kept in the hearer's view: «я» is no word of the thought)
 
 
@@ -94,7 +96,16 @@ def _ends(thoughts: tuple[ClauseThought, ...], text: str, words: list[str]) -> t
                 w for t in thoughts for w in t.predicate.surface.casefold().split()}
     at = [{d.role: line.find(d.argument.head.surface.casefold()) for d in t.dependencies}
           for t in thoughts]
-    return _loose_ends(thoughts, text) + sum(w not in held for w in words), any(
+    # («Все рираки бафоны»: with «все» unsaid, one is told of by name)
+    every = [w for w in _HOW_MANY.findall(line) if w not in held]
+    # («Все лонмыны тунбуки»: of many, so neither word is the one that names a single one)
+    alone = sum(d.argument.head.surface.casefold() == d.argument.head.lemma
+                and d.argument.head.lemma in words for t in thoughts
+                if t.predicate_class == "copular" and any(
+                    m.lemma in _OF_MANY for d in t.dependencies if d.role == "subject"
+                    for m in d.argument.modifiers) for d in t.dependencies)
+    return _loose_ends(thoughts, text) + sum(
+        w not in held for w in words) + len(every) + alone, any(
         0 <= one.get("direct_object", -1) < one.get("subject", -1) for one in at)
 
 

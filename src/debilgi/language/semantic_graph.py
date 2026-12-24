@@ -755,7 +755,7 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
-    from debilgi.config import thought_loose_enabled
+    from debilgi.config import thought_asking_enabled, thought_loose_enabled
 
     freely = freely and not _STRICTLY.get() and thought_loose_enabled()
     if freely and isinstance(text, str) and (to := _TO_SOMEONE.match(text)) and (
@@ -772,6 +772,10 @@ def read_thoughts(
         from debilgi.language import writing
 
         text, written = writing.names_as_words(writing.plain(text))
+        if thought_asking_enabled():
+            from debilgi.language.all_and_some import as_told
+
+            text = as_told(text)  # («Не все птицы летают»: some do not)
         if written:  # («Meg@Tr0n»: one name, and kept as it was written)
             return _named_as_written(read_thoughts(
                 text, perspective=perspective, heard=heard, before=before), written)
@@ -940,7 +944,7 @@ def _named_as_written(thoughts, written: dict[str, str]) -> tuple[ClauseThought,
         for d in t.dependencies)) for t in thoughts)
 
 
-_KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
+_KINDS = re.compile(r"\s*(?:(все|некоторые|многие)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
                     r"([а-яё]+)\s*([.!?]*)\s*", re.IGNORECASE)
 
 
@@ -960,7 +964,7 @@ def _kinds_of_kinds(text, perspective: str) -> tuple[ClauseThought, ...]:
         for w in (one, what)]
     if not all(kinds) or not (dash or this or every and kinds[0] & kinds[1]):
         return ()
-    found = _read_full(f"Все {one.lower()} — {'не ' if no else ''}{what}{end}",
+    found = _read_full(f"{(every or 'все').capitalize()} {one.lower()} — {'не ' if no else ''}{what}{end}",
                        perspective=perspective, heard=(), before=())
     return found if every else tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
         d.argument, modifiers=tuple(m for m in d.argument.modifiers if m.lemma != "весь")))
@@ -3797,6 +3801,8 @@ def _moves_on_records(
         moves = [("conflict", replace(a, evidence=(*a.evidence, "conflict")))
                  for a, _ in answers.values()]
         return (*moves, *dict.fromkeys(m for _, used in answers.values() for m in steps(used)))
+    if of_a_sort:  # («Некоторые соседы не волки?»: that some are says nothing of the others)
+        answers = {k: v for k, v in answers.items() if v[0].negated == question.negated}
     if answers:
         answer, used = next(iter(answers.values()))
         return ("answer", _but_if(answer, used, with_held)), *steps(used)
@@ -3808,6 +3814,10 @@ def _moves_on_records(
             f"answer_on:{proposition_key(f)!r}" for f in c[1]} <= follows_from]
     if of_a_sort:
         corrections = []  # («Все врачи повары?», by «Все врачи коты»: that is not known by it)
+    if corrections and thought_asking_enabled():
+        from debilgi.language.all_and_some import leaves_open
+
+        corrections = [c for c in corrections if not leaves_open(question, c[0], with_held)]
     if corrections:
         answer, used = corrections[0]
         if any(_guessed(f) for f in used):
