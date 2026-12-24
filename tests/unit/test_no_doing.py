@@ -77,3 +77,8 @@ def test_it_is_said_in_the_form_of_its_thing(line, said):
 
 def test_what_is_needed_with_no_one_agreeing_is_left():
     assert not read_thoughts("Мне нужна билет.", perspective="user")
+
+
+def test_the_more_the_better_asks_nothing():
+    assert not read_thoughts("Чем раньше начнём, тем лучше.", perspective="user")
+    assert read_thoughts("Чем режет мама?", perspective="user")

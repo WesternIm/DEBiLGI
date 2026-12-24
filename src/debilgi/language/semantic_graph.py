@@ -767,6 +767,8 @@ def read_thoughts(
         from debilgi.language.productive_nlg import of_what_or_why
 
         line = text.text if isinstance(text, StructuredUtterance) else text
+        if by_means.the_more(line):  # («Чем раньше начнём, тем лучше»: asks nothing, tells of no one)
+            return ()
         found = purpose.fetched(tuple(map(of_what_or_why, found)))
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
