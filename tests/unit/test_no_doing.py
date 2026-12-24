@@ -83,3 +83,9 @@ def test_the_more_the_better_names_no_tool():
     assert not [d for t in read_thoughts("Чем раньше начнём, тем лучше.", perspective="user")
                 for d in t.dependencies if d.role == "instrumental"]
     assert read_thoughts("Чем режет мама?", perspective="user")
+
+
+def test_what_is_asked_beside_the_more_is_kept():
+    heard = read_thoughts("Чем больше масса, тем больше сила. От чего зависит сила?", perspective="user")
+    assert any(d.argument.preposition == "от" for t in heard if t.speech_act == "question"
+               for d in t.dependencies)
