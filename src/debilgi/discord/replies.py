@@ -19,7 +19,7 @@ from debilgi.cognition.affect import AffectRepository
 from debilgi.cognition.core_repository import CognitiveRepository
 from debilgi.cognition.dialogue_tasks import DialogueTaskRepository, task_candidate_metadata
 from debilgi.cognition.models import ActionIntent, ActionType
-from debilgi.config import thought_roles_enabled
+from debilgi.config import own_word_enabled, thought_roles_enabled
 from debilgi.dataset.self_dataset import SelfDatasetRepository
 from debilgi.events.models import Event
 from debilgi.experience.consolidation import ExperienceConsolidator
@@ -1146,7 +1146,7 @@ class SafeMentionReplyService:
         """(``DEBILGI_THOUGHT_RECORD``) each statement of the agent's said as its record with that
         verb bears it out: carefully where people put it right more often than not, plainly
         where its guesses held more often than not (``fillers.with_record``)."""
-        from debilgi.config import own_word_enabled, thought_record_enabled
+        from debilgi.config import thought_record_enabled
         from debilgi.language.own_word import as_sure, way_of
 
         if self._semantic_assimilation is None:
@@ -1428,6 +1428,9 @@ class SafeMentionReplyService:
                 )
             ):
                 planning = replace(planning, proposals=held_position)
+            elif own_word_enabled() and any(
+                    p.operation == "infer_on_records" for p in planning.proposals):
+                pass  # what was told answers it, and may have been told otherwise since
             elif (opined := await self._opinion_plans(event, context, planning)):
                 # A view of its own (4.45) next to the honest limit, which stays if it loses —
                 # but not once the stance is held: it has said what it thinks, "I do not know"
@@ -2010,7 +2013,6 @@ class SafeMentionReplyService:
                 "response_options": context.response_options,
             },
         )
-        from debilgi.config import own_word_enabled
         from debilgi.language.own_word import way_of
         from debilgi.language.word_relations import observe_word_relations
 
@@ -2133,7 +2135,8 @@ class SafeMentionReplyService:
                                 if not message.knowledge_limit
                                 # (own word) an answer on what was told goes by what was told
                                 and not (own_word_enabled() and (
-                                    way_of(message.claim.evidence)
+                                    way_of(message.claim.evidence, (
+                                        p.kind for p in proposal.premises))
                                     or proposal.operation == "explain_delivered_basis"))
                                 and any(
                                     (edge.governor, edge.dependent, edge.relation)

@@ -53,3 +53,22 @@ def test_a_name_left_alone_with_the_doing_is_the_doer(line, doer) -> None:
 
     assert [d.argument.head.lemma for t in read_thoughts(line, perspective="other")
             for d in t.dependencies if d.role == "subject"] == ([doer] if doer else [])
+
+
+@pytest.mark.parametrize("line, who, what", [
+    ("Акела волк.", "акела", "волк"), ("Балу медведь.", "балу", "медведь"),
+    ("Шерхан тигр.", "шерхан", "тигр"), ("Каа змея.", "каа", "змея"),
+    ("Акела серый?", "акела", "серый"), ("Кто Акела?", "акела", "кто"),
+    ("Петра брат.", None, None), ("Делу время.", None, None),
+])
+def test_who_someone_is_names_them(monkeypatch, line, who, what) -> None:
+    """A word that only a dictionary holds («Акел», the town of «Шерхан») is no word people say."""
+    from debilgi.language import heard_forms
+    from debilgi.language.heard_forms import HeardForms
+    from debilgi.language.semantic_graph import read_thoughts
+
+    book = HeardForms(said={"петр": 45, "дело": 90, "бал": 4, "волк": 30})
+    monkeypatch.setattr(heard_forms, "heard", lambda: book)
+    told = read_thoughts(line, perspective="user")
+    assert [{d.role: d.argument.head.lemma for d in t.dependencies} for t in told] == (
+        [{"subject": who, "predicate_complement": what}] if who else [])

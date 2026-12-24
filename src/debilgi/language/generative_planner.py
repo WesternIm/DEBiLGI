@@ -2565,6 +2565,20 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                  alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
+    from debilgi.config import own_word_enabled
+    from debilgi.language.own_word import not_worth_saying, only_no
+
+    only_denied = {at for at, text in context.own_lines if only_no(text)} if (
+        own_word_enabled()) else set()
+    if said_no := [t for r, t in held if (r.told_last or (r.source_event_id,))[0] in only_denied]:
+        # (own word) «Нет.» to what followed from other words of theirs: they do not go together,
+        # and which of them is not so is for the person to tell
+        kept = [(r, t) for r, t in held if t not in said_no]
+        still = moves_on_records(asked[0], tuple(t for _, t in kept), rules=rules, single=single)[0]
+        if still[0] == "answer" and "rule:applied" in still[1].evidence and (denied := next((
+                t for t in said_no if proposition_key(t, signed=False) == proposition_key(
+                    still[1], signed=False) and t.negated != still[1].negated), None)):
+            return _does_not_go(denied, still[1], kept, goal)
     if counting:
         from debilgi.reckoning.asked import changed_since, unheard
 
@@ -2593,9 +2607,6 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         said = _said_as_theirs(asked[0], held, kind, moves, goal)
         if said is not None:
             return (said,)
-    from debilgi.config import own_word_enabled
-    from debilgi.language.own_word import not_worth_saying
-
     if kind in {"answer", "guess"} and own_word_enabled() and not_worth_saying(
             thought, context.reasoning_record):
         return ()  # (own word) such answers were mostly wrong with this person
@@ -2635,6 +2646,32 @@ def _both_said(known, theirs, held, goal) -> DerivedPlan:
                     recalled=replace(theirs, clause_kind="statement"),
                     follow_up=replace(known, clause_kind="statement")),
         "tell_held_thought", premises, goal.question_word)
+
+
+def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
+    """«Ты говоришь, что Рекс не зверь. Все волки звери.»"""
+    from debilgi.language.semantic_graph import proposition_key
+
+    used = {e[len("answer_on:"):] for e in follows.evidence if e.startswith("answer_on:")}
+    on = [(r, t) for r, t in held if repr(proposition_key(t)) in used]
+    whose = {d.argument.head.lemma for d in follows.dependencies if d.role == "subject"}
+    general = next((t for _, t in on if not whose & {
+        d.argument.head.lemma for d in t.dependencies if d.role == "subject"}), None)
+    if general is None:
+        return ()
+    says = ClauseThought(
+        ConceptLexeme("говорить", "говоришь", "verb", (
+            ("number", "singular"), ("person", "second"), ("tense", "present"))),
+        (SemanticDependency("subject", ConceptArgument(ConceptLexeme("ты", "ты", "pronoun", (
+            ("case", "nominative"), ("number", "singular"), ("person", "second"))),
+            grammatical_case="nominative")),),
+        confidence=0.86, clause_kind="statement", evidence=(
+            "told_as_theirs", "answer_on:" + repr(proposition_key(denied))))
+    return (DerivedPlan(
+        MessagePlan(goal, says, recalled=replace(denied, clause_kind="statement", evidence=()),
+                    follow_up=replace(general, clause_kind="statement")),
+        "tell_held_thought", tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(
+            t, evidence=(r.source_event_id,))) for r, t in on), goal.question_word),)
 
 
 def _felt_on_records(asked, held, weights):
