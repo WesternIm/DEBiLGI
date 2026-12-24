@@ -2667,7 +2667,7 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     own = [text for _, text in context.own_lines]
     said = recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
         asked) or abilities.answered(asked, context.dialogue_messages) or (
-            _in_shares(asked, own)) or ledgers.answered(asked, own, _unsure_word(context))
+            _in_shares(asked, own)) or _on_the_grid(asked, own) or ledgers.answered(asked, own, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
@@ -2683,6 +2683,16 @@ def _in_shares(asked: str, before: list[str]) -> str | None:
     from debilgi.reckoning import shares
 
     return shares.answered(asked, before)
+
+
+def _on_the_grid(asked: str, before: list[str]) -> str | None:
+    from debilgi.config import thought_scene_enabled
+
+    if not thought_scene_enabled():
+        return None
+    from debilgi.reckoning import grid
+
+    return grid.answered(asked, before)
 
 
 def _unsure_word(context: ReplyContext) -> str:
