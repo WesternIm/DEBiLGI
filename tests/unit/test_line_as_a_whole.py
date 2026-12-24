@@ -208,5 +208,6 @@ def test_the_speakers_own_words_are_checked_as_they_were_said():
     "Оля копали колодец.",                      # the doing is of many, the doer is one
     "Подожди, Петя.",                           # asked to do, not told
 ])
-def test_no_fact_is_made_of_what_the_line_does_not_tell(line):
+def test_no_fact_is_made_of_what_the_line_does_not_tell(line, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_LOOSE", "0")  # (there it may be a guess)
     assert not [r for r in extract_meanings(line, "e", perspective="user") if r.kind == "fact"]

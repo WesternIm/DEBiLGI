@@ -63,7 +63,8 @@ def test_an_unknown_name_in_front_does_the_doing(heard):
     assert places("Зуга взял ключ.")[0][1]["subject"] == "зуга"
 
 
-def test_a_thing_told_of_apart_is_kept(heard):
+def test_a_thing_told_of_apart_is_kept(heard, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_LOOSE", "0")
     assert places("Книгу, которую нашёл в шкафу, читал.")[0][1]["direct_object"] == "книгу"
     assert places("Книгу, которые нашёл в шкафу, читал.") == []
 

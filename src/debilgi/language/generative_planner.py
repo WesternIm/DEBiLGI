@@ -2603,15 +2603,25 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     asked = context.written_prompt or context.prompt
     # (what signs leave open, or what an ability gives of the numbers shown, where that is asked)
     # (with what the person, or the developers, wrote before, where the turn asks for that)
-    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()),
-                            *(text for _, text in context.own_lines))) or answered(
-        asked) or abilities.answered(asked, context.dialogue_messages) or ledgers.answered(
-            asked, [text for _, text in context.own_lines], _unsure_word(context))
+    own = [text for _, text in context.own_lines]
+    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
+        asked) or abilities.answered(asked, context.dialogue_messages) or (
+            _in_shares(asked, own)) or ledgers.answered(asked, own, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
+def _in_shares(asked: str, before: list[str]) -> str | None:
+    from debilgi.config import thought_shares_enabled
+
+    if not thought_shares_enabled():
+        return None
+    from debilgi.reckoning import shares
+
+    return shares.answered(asked, before)
 
 
 def _unsure_word(context: ReplyContext) -> str:

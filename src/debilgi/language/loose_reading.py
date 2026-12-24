@@ -198,8 +198,12 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
     if (book := _book()) is None or "?" in line or "," in line:
         return ()
     # (what is written as a name is left as it is written)
-    words = [w.group().casefold() if w.group()[:1].isupper() else _put_right(w.group())
-             for w in _WORD.finditer(line)]
+    said = [w.group() for w in _WORD.finditer(line)]
+    words = [w.casefold() if w[:1].isupper() else _put_right(w) for w in said]
+    slips = sum(w != s.casefold().replace("ё", "е") and w != s.casefold()
+                for w, s in zip(words, said, strict=True))
+    if 2 * slips > len(words):
+        return ()  # («фепы мируют дрюки»: words that nobody knows are sooner new than wrong)
     if words and words[0] in _TIES:
         words = words[1:]  # («а кот рыба съел»: it only ties the line to what was said)
     if not 1 < len(words) <= _MOST or any(ch.isdigit() for ch in line):
@@ -229,6 +233,14 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
     if doing is None or doing.person in {"first", "second"} and not any(
             r.person == doing.person for i in things for r in _nouns(words[i])):
         return ()  # («смотрите афтер-шоу» is no one's doing told of)
+    if doing.number == "plural" and doing.tense != "past" or doing.number == "plural" and any(
+            {r.case for r in _nouns(words[i])} == {"accusative"} or _nouns(words[i])[0].case == (
+                "accusative") for i in things if i not in little):
+        if not any(r.number == "plural" and r.case == "nominative" for i in things
+                   for r in _nouns(words[i])) and any(
+                i not in little and all(r.case != "nominative" for r in _nouns(words[i]))
+                for i in things):
+            return ()  # («Меня зовут Олег», «Оля копали колодец»: they do it, whoever they are)
     ranked = sorted(_ways(book, words, doings[0], doing, things, little), reverse=True,
                     key=lambda way: way[0])
     if not ranked:
