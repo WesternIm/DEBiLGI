@@ -28,8 +28,15 @@ _NAMES = ("Антон", "Богдан", "Степан", "Тимур", "Русл�
 
 def _made_up(rng: random.Random, end: str) -> str:
     """A word that nobody has said, easy to say: «бурлак», «шмитоха»."""
-    part = lambda: rng.choice("бвгдзклмнпрстфш") + rng.choice("аиоуы")  # noqa: E731
-    return part() + rng.choice(("р", "л", "м", "н", "")) + part() + end
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    def part() -> str:
+        return rng.choice("бвгдзклмнпрстфш") + rng.choice("аиоуы")
+
+    while DEFAULT_MORPHOLOGY.knows(
+            word := part() + rng.choice(("р", "л", "м", "н", "")) + part() + end):
+        pass
+    return word
 
 
 def forms(word: str) -> dict[str, str]:

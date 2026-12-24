@@ -98,3 +98,9 @@ def test_off_only_whole_numbers(monkeypatch) -> None:
     assert asking._in_numbers("Решите уравнение 3x = 12", ())
     monkeypatch.setenv("DEBILGI_THOUGHT_SHARES", "0")
     assert not asking._in_numbers("Решите уравнение 3x = 12", ())
+
+
+def test_a_percent_is_told_only_where_one_is_asked_for() -> None:
+    told = ["В минуте 60 секунд.", "В часе 60 минут."]
+    assert shares.answered("Сколько секунд в минуте?", told) is None
+    assert "%" in shares.answered("Сколько процентов составляет 12 от 48?")

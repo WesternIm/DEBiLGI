@@ -5808,7 +5808,19 @@ def extract_meanings(
 
     if (put := without_accents(text)) != text:
         structure, text = None, put
-    from debilgi.config import thought_parts_enabled, thought_scales_enabled
+    from debilgi.config import (
+        thought_loose_enabled,
+        thought_parts_enabled,
+        thought_scales_enabled,
+    )
+    if thought_loose_enabled():
+        from debilgi.language import new_words
+        from debilgi.language.own_talk import taking
+
+        if taken := new_words.meant(text, lambda line: read_thoughts(
+                line, perspective=perspective, freely=False)):
+            with taking(taken):
+                return extract_meanings(text, source_event_id, perspective=perspective)
     from debilgi.language.being import state_alone
     from debilgi.language.left_out import SAID_THROUGH
     from debilgi.language.unread_parts import kept_whole, sentences_of

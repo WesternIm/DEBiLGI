@@ -370,7 +370,9 @@ def _set_before_a_thing(readings, alternatives, large) -> None:
                  and a.features().get("case") == "genitive"]
         if by_thing is None or not whose or any(
                 "COMP" in a.grammemes for a in alternatives[i]) or i + 1 not in large and (
-                after.part_of_speech != "noun" or max(a.score for a in whose) < 0.5):
+                # («дома» is also «at home», but not behind «позади»)
+                after.part_of_speech != "adverb" and (
+                    after.part_of_speech != "noun" or max(a.score for a in whose) < 0.5)):
             continue
         readings[i], readings[i + 1] = by_thing, whose[0]
 

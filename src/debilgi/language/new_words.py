@@ -14,9 +14,9 @@ import itertools
 import re
 from collections.abc import Callable
 
-from debilgi.language.function_words import service_word_reason
+from debilgi.language.grammar import role
 from debilgi.language.own_talk import (
-
+    is_taking,
     may_be_of,
     new_words,
     taking,
@@ -31,27 +31,42 @@ _SPEAKERS = {"я", "ты", "мы", "вы"}  # (kept in the hearer's view: «я»
 def read(text: str, reader: Callable[[str], tuple[ClauseThought, ...]]
          ) -> tuple[ClauseThought, ...]:
     """What the line says when each new word in it is taken for one word, always the same."""
+    return _tried(text, reader)[1]
+
+
+def meant(text: str, reader: Callable[[str], tuple[ClauseThought, ...]]) -> dict[str, str]:
+    """What each new word of the line is taken for, where the line is better read so."""
+    return _tried(text, reader)[0]
+
+
+def _tried(text: str, reader) -> tuple[dict[str, str], tuple[ClauseThought, ...]]:
     new = new_words(text)
     words = sorted(w for w in new if " " not in w)
-    if not 0 < len(words) <= _MOST:
-        return ()
+    if not 0 < len(words) <= _MOST or is_taking():
+        return {}, ()
     counted = {w.rpartition(" ")[2]: may_be_of(w) for w in new if " " in w}
     may = [_likely(word, counted.get(word)) for word in words]
     if not all(may):
-        return ()
+        return {}, ()
     ways = sorted(itertools.product(*may), key=lambda way: sum(at for at, _ in way))[:_WAYS]
+    # (written large inside the line: someone's name)
+    named = {w for w in words if re.search(rf"[^\W\d_][^.!?…]*\b{w.capitalize()}\b", text)}
     usual = reader(text)  # as the guess at each word alone has it
     found = []
     for way in ways:
-        with taking(dict(zip(words, (lemma for _, lemma in way), strict=True))):
+        taken = {word: lemma.capitalize() if word in named else lemma
+                 for word, (_, lemma) in zip(words, way, strict=True)}
+        with taking(taken):
             if thoughts := reader(text):
-                found.append((_loose_ends(thoughts, text), sum(at for at, _ in way), thoughts))
+                found.append((_loose_ends(thoughts, text), sum(at for at, _ in way), thoughts,
+                              taken))
     if not found:
-        return usual
-    loose, _, thoughts = min(found, key=lambda one: one[:2])
+        return {}, usual
+    loose, _, thoughts, taken = min(found, key=lambda one: one[:2])
     if usual:
-        return thoughts if loose < _loose_ends(usual, text) else usual
-    return () if loose else thoughts
+        # (as good, it is taken all the same: the word is then one word in every line)
+        return (taken, thoughts) if loose <= _loose_ends(usual, text) else ({}, usual)
+    return ({}, ()) if loose else (taken, thoughts)
 
 def _likely(word: str, counted: tuple[str, ...] | None) -> list[tuple[int, str]]:
     """What it may be a form of, the likeliest first: what most of the forms heard may be of, then
@@ -68,16 +83,19 @@ def _loose_ends(thoughts: tuple[ClauseThought, ...], text: str) -> int:
         who = [d.argument.head for d in thought.dependencies if d.role == "subject"]
         loose += not (_SPEAKERS & {t.casefold() for t in text.split()}) and (
             not who or who[0].surface.casefold() not in text.casefold())
+        loose += any(d.role == "comparison" and not d.argument.preposition and (
+            d.argument.grammatical_case or dict(d.argument.head.features).get("case")
+        ) != "genitive" for d in thought.dependencies)  # («выше Болгума»: of «Болгум»)
         loose += "indirect_object" in roles and "direct_object" not in roles
         loose += thought.predicate.surface.casefold() not in text.casefold() and (
             thought.predicate_class != "copular")
         if thought.predicate_class == "copular":  # («@ann спасибо роднулька»: and who thanks?)
             held = {w for d in thought.dependencies for a in (
                 d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)
-                    for w in (a.surface.casefold(), a.lemma)}
-            loose += any(len(w) > 3 and w not in held and not service_word_reason(w)
-                         and w != thought.predicate.surface.casefold()
+                    for w in (*a.surface.casefold().split(), a.lemma)}
+            loose += any(len(w) > 3 and w not in held and role(w) not in {
+                "preposition", "conjunction"} and w != thought.predicate.surface.casefold()
                          for w in re.findall(r"[а-яё]+", text.casefold()))
     return loose
 
-__all__ = ["read"]
+__all__ = ["meant", "read"]

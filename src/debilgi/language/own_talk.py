@@ -89,7 +89,8 @@ def told_of() -> frozenset[str]:
 
 @contextmanager
 def taking(words: dict[str, str]) -> Iterator[None]:
-    """What is read inside takes each of these new words for a form of the one given with it."""
+    """What is read inside takes each of these new words for a form of the one given with it;
+    one given with a capital is a name."""
     token = _TAKEN.set(tuple(sorted(words.items())))
     try:
         yield
@@ -97,8 +98,12 @@ def taking(words: dict[str, str]) -> Iterator[None]:
         _TAKEN.reset(token)
 
 
+def is_taking() -> bool:
+    return bool(_TAKEN.get())
+
+
 def taken_for(word: str) -> str | None:
-    return next((lemma for one, lemma in _TAKEN.get() if one == word), None)
+    return next((lemma for one, lemma in _TAKEN.get() if one == word.casefold()), None)
 
 
 @lru_cache(maxsize=4096)

@@ -1553,8 +1553,8 @@ class PropositionMemory:
             return
         from debilgi.config import (
             own_word_enabled,
-            thought_beliefs_enabled,
             thought_being_enabled,
+            thought_beliefs_enabled,
             thought_parts_enabled,
         )
         from debilgi.language.semantic_graph import as_written
