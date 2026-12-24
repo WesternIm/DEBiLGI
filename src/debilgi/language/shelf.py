@@ -29,6 +29,7 @@ from pathlib import Path
 
 from debilgi.config import _ON, THOUGHT_FLAGS
 from debilgi.language.line_core import WRITTEN_AS_NAME
+from debilgi.language.parted import taken_apart
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, identity_graph
 
 logger = logging.getLogger(__name__)
@@ -279,7 +280,8 @@ def read(path: Path) -> dict:
         sentence = _SHORT.sub(lambda m: "" if m[1] in known else m[0], sentence)
         if (pair := named_alike(sentence)) is not None:
             names.append([identity_graph(a) for a in pair])
-        for at, thought in enumerate(understood(sentence)):
+        for at, thought in enumerate(
+                understood(sentence) or taken_apart(sentence, understood)):
             thoughts.append({"id": f"book:{path.stem}:{number}.{at}", "said": sentence,
                              "thought": identity_graph(replace(thought, evidence=()))})
     return {"thoughts": thoughts, "names": names, "of": len(told)}
