@@ -5,7 +5,8 @@
 FILE is in the SQuAD form (articles, paragraphs, questions with the words of the answer). Each text
 is told to the bot in talk, a sentence to a line, and then each question is asked. An answer is
 right when it holds the words asked for (or most of them), silent when the bot says nothing or that
-it does not know, and wrong otherwise. The file is an exam: nothing of it goes into code, books or
+it does not know, and wrong otherwise. A line of the text shown as it was written is counted apart:
+the place may be the right one or not, and nothing is claimed either way. The file is an exam: nothing of it goes into code, books or
 lessons.
 """
 
@@ -37,6 +38,7 @@ def lemmas(text: str) -> list[str]:
 def judged(reply: str | None, golds: list[str], question: str) -> str:
     if not reply or re.search(r"(?i)\bне знаю\b", reply) or reply.rstrip().endswith("?"):
         return "молчит"
+    shown = re.fullmatch(r"[^«]{0,20}«.+»\.?", reply, re.S) is not None
     said = Counter(lemmas(reply))
     asked = Counter(lemmas(question))
     for gold in golds:
@@ -44,8 +46,8 @@ def judged(reply: str | None, golds: list[str], question: str) -> str:
             lemmas(gold))
         new = want - asked or want  # (the words of the question alone answer nothing)
         if sum((said & new).values()) >= 0.6 * sum(new.values()):
-            return "верно"
-    return "неверно"
+            return "показал где" if shown else "верно"
+    return "показал не то" if shown else "неверно"
 
 
 async def exam(texts, into: Path) -> list[dict]:
@@ -83,8 +85,8 @@ def main() -> None:
     if chosen.out:
         chosen.out.write_text(json.dumps(done, ensure_ascii=False, indent=1), "utf-8")
     counts = Counter(d["so"] for d in done)
-    print(f"вопросов {len(done)}: верно {counts['верно']}, неверно {counts['неверно']}, "
-          f"молчит {counts['молчит']}")
+    print(f"вопросов {len(done)}: " + ", ".join(f"{so} {counts[so]}" for so in (
+        "верно", "неверно", "показал где", "показал не то", "молчит")))
 
 
 if __name__ == "__main__":

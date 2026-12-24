@@ -1,0 +1,223 @@
+"""Where it was told: a line not understood whole can still be shown (``DEBILGI_THOUGHT_LOOSE``).
+
+A question to a long text is mostly about one place in it, and the rare words of the question stand
+there: words everyone says all the time tell nothing, a word hardly ever said tells almost by
+itself. How rare a word is comes from the talk the book of forms was counted on, and from the text
+itself. A word counts in any of its forms, and one grown from the same root counts for less. What
+stands in the line before counts for half, for the line may speak of it by «он» or not at all.
+
+Nothing is claimed to be understood here: the place is found, or none is clear.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from collections.abc import Sequence
+from functools import lru_cache
+
+_WORD = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+(?:-[^\W\d_]+)*")
+_ROOT = 5  # so many letters shared from the start, and most of the word, make one root
+_KIN = 0.6
+_BEFORE = 0.5
+COVER, LEAD = 0.4, 0.2  # on texts others wrote questions to: right about 14 times of 15
+_MOST = 120  # so many of the sentences told last are looked through
+
+
+@lru_cache(maxsize=65536)
+def _lemma(word: str) -> tuple[str, bool]:
+    """(its main form, whether it is a word with a thing of its own to say)"""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    r = DEFAULT_MORPHOLOGY.best(word)
+    if r is None:
+        return word, len(word) > 1
+    small = r.part_of_speech in {"pronoun", "preposition", "conjunction", "particle",
+                                 "interjection"} or any(
+        g in r.grammemes for g in ("Apro", "PRED", "NPRO", "Ques"))
+    return r.lemma, not small
+
+
+def words_of(line: str) -> list[str]:
+    """What a line speaks of, each word in its main form."""
+    joined = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}(?!\d))", "", line.casefold())
+    return [lemma for word in _WORD.findall(joined)
+            for lemma, tells in [_lemma(word)] if tells]
+
+
+def _rare(word: str, lines: Sequence[Counter]) -> float:
+    """How much a word tells of the place: by how seldom people say it, and how few of the
+    lines here have it."""
+    from debilgi.language.heard_forms import heard
+
+    book = heard()
+    said = book.said.get(word, 0) if book is not None else 0
+    of = max(book.lines, 1) if book is not None else 1
+    here = sum(word in line for line in lines)
+    return min(math.log((of + 1) / (said + 0.5)), 12.0) / 12.0 + math.log(
+        (len(lines) + 1) / (here + 0.5)) / math.log(len(lines) + 2)
+
+
+def _in_it(word: str, line: Counter) -> float:
+    if word in line:
+        return 1.0
+    if len(word) < _ROOT or word[0].isdigit():
+        return 0.0
+    for other in line:
+        same = 0
+        for a, b in zip(word, other, strict=False):
+            if a != b:
+                break
+            same += 1
+        if same >= _ROOT and same >= 0.6 * max(len(word), len(other)):
+            return _KIN
+    return 0.0
+
+
+def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None:
+    """(which line, how much of the question stands in it, how far ahead of the next one)."""
+    asked = list(dict.fromkeys(words_of(question)))
+    told = [Counter(words_of(line)) for line in lines]
+    if len(asked) < 2 or not told:
+        return None
+    worth = {word: _rare(word, told) for word in asked}
+    if not (whole := sum(worth.values())):
+        return None
+    marks = []
+    for at, line in enumerate(told):
+        before = told[at - 1] if at else Counter()
+        marks.append(sum(worth[word] * max(_in_it(word, line), _BEFORE * _in_it(word, before))
+                         for word in asked) / whole)
+    at = max(range(len(marks)), key=marks.__getitem__)
+    if not any(_in_it(word, told[at]) for word in asked):
+        return None
+    next_one = max((m for i, m in enumerate(marks) if i != at), default=0.0)
+    return at, marks[at], marks[at] - next_one
+
+
+def place(question: str, texts: Sequence[str]) -> str | None:
+    """The one sentence told before where the question is clearly about, if it was not understood
+    whole: what was, is answered or not known by what it says."""
+    from debilgi.language.unread_parts import sentences_of
+
+    lines = [one for text in texts for one in sentences_of(text) if one and "?" not in one][-_MOST:]
+    found = best(question, lines)
+    if found is None or found[1] < COVER or found[2] < LEAD or understood(lines[found[0]]):
+        return None
+    return lines[found[0]]
+
+
+_AMOUNT = re.compile(r"(?<![\w.,])\d+(?:[ \u00a0]\d{3}(?!\d))*(?:[.,]\d+)?%?(?![\w%])")
+_SPOKEN = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+_BESIDE = 3  # so many words may stand between an amount and what it is of
+
+
+def piece(question: str, line: str) -> str | None:
+    """What of the found place was asked for, where the question tells what kind of thing it is:
+    how many of something, or when."""
+    from debilgi.language.time_spans import asked_time, of_the_kind, time_spans
+
+    low = question.casefold()
+    if (when := asked_time(question)) or re.match(r"(?:[а-яё]+\s+)?когда\b", low):
+        spans = [line[a:b].strip(" ,") for a, b in time_spans(line)]
+        fit = [s for s in spans if not when or of_the_kind(when[1], s)]
+        if len(set(map(str.casefold, fit))) != 1:
+            return None
+        # (another number there may be a year as well: «(1288)», «1970-х годах»)
+        rest = line.replace(fit[0], " ")
+        return None if re.search(r"(?<!\d)\d{4}(?!\d)|\d+-[а-я]", rest) or re.search(
+            rf"{re.escape(fit[0])}-\w", line) or re.search(r"(?i)\bлет$", fit[0]) else fit[0]
+    if (many := re.search(r"\bскольк\w*\s+(.+)", low)) is None:
+        return _name(question, line)
+    of = words_of(many[1])[:3]
+    asked = set(words_of(question))
+    amounts = []
+    for m in _AMOUNT.finditer(line):
+        after = _SPOKEN.findall(re.split(r"[(;:.]", line[m.end():])[0])[:_BESIDE + 1]
+        told = [_lemma(w.casefold())[0] for w in after]
+        amounts.append((m.group(), after, told))
+    amounts += [(w, _SPOKEN.findall(line[m.end():])[:_BESIDE + 1], [
+        _lemma(o.casefold())[0] for o in _SPOKEN.findall(line[m.end():])[:_BESIDE + 1]])
+        for m in _SPOKEN.finditer(line) for w in [m.group()] if _counts(w)]
+    fit = [(n, after, told) for n, after, told in amounts if of and of[0] in told]
+    if len(fit) != 1 or n_in(fit[0][0], question):
+        return None
+    number, after, told = fit[0]
+    upto = told.index(next(w for w in reversed(of) if w in told and w in asked)) + 1
+    return " ".join((number, *after[:upto]))
+
+
+_CAPITAL = re.compile(r"(?:(?<![^\W\d_])[А-ЯЁA-Z][\w’'-]*\.?)(?:\s+(?:де|фон|ван|да|ди|дю|аль|the|of)?\s*"
+                      r"[А-ЯЁA-Z][\w’'-]*\.?)*")
+
+
+def _name(question: str, line: str) -> str | None:
+    """«Кто …?», «В каком городе …?»: the one name in the place the question has not said."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    low = question.casefold()
+    who = re.match(r"(?:\w+\s+)?(?:кто|кого|кому|кем)\b", low)
+    where = re.match(r"(?:где|куда|откуда|(?:в|из|на)\s+как\w+\s+\w+)\b", low)
+    if not who and not where:
+        return None
+    asked = set(words_of(question))
+    found = {}
+    for m in _CAPITAL.finditer(line):
+        words = [w for w in _SPOKEN.findall(m.group())]
+        first = not line[:m.start()].strip(' "«—-(')
+        if not words:
+            continue
+        reads = [DEFAULT_MORPHOLOGY.best(w.casefold()) for w in words]
+        grams = [set(r.grammemes) if r is not None else set() for r in reads]
+        if len(words) == 1 and not grams[0] & {"Name", "Surn", "Patr", "Geox", "Orgn"} and (
+                first or reads[0] is not None and reads[0].is_known):
+            continue  # («в Битве», and how any line begins)
+        lemmas = {_lemma(w.casefold())[0] for w in words}
+        if lemmas & asked or any(_in_it(x, Counter(asked)) for x in lemmas):
+            continue
+        place = any("Geox" in g for g in grams)
+        man = any(g & {"Name", "Surn", "Patr"} for g in grams) and not place
+        before = re.search(r"(?i)(?<!\w)(в|во|из|на|под|около|возле|у)\s+$", line[:m.start()])
+        if who and (place or before and before[1].casefold() in {"в", "во", "на"}) or (
+                where and (man or not before)):
+            continue
+        said, end = m.group(), m.end()
+        while said[-1] != "." and reads[-1] is not None and (
+                reads[-1].part_of_speech == "adjective") and (
+                more := re.match(r"\s+([^\W\d_]+)", line[end:])):
+            # («в Каракитайское ханство»: the name goes on in small letters)
+            said, end = said + more.group(), end + more.end()
+            reads.append(DEFAULT_MORPHOLOGY.best(more[1].casefold()))
+        found[frozenset(lemmas)] = (f"{before[1].casefold()} " if where else "") + (
+            said if len(words[-1]) < 3 else said.rstrip("."))
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def n_in(number: str, question: str) -> bool:
+    return number in question
+
+
+@lru_cache(maxsize=8192)
+def _counts(word: str) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    r = DEFAULT_MORPHOLOGY.best(word.casefold())
+    return r is not None and "NUMR" in r.grammemes
+
+
+def understood(line: str) -> bool:
+    """Whether every word with something to say has its place in what was read."""
+    from debilgi.language.run_together import _words_in
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.language.soundness import sound
+
+    thoughts = sound(read_thoughts(line, perspective="user"), line)
+    if not thoughts or any(d.role == "unread" for t in thoughts for d in t.dependencies):
+        return False
+    held = set(_words_in(thoughts))
+    held |= {lemma for word in held for lemma in words_of(word)}
+    return all(word in held for word in words_of(line))
+
+
+__all__ = ["best", "place", "understood", "words_of"]

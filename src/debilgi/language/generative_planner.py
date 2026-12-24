@@ -2000,7 +2000,31 @@ def plan_from_evidence(
             known := _plan_on_records(replace(context, claim_result=None), goal)):
         # (whatever else the question looked like, what was told here answers it)
         return PlanningResult(planned.objective, known, known[0].premises, ())
+    if asks and thought_asking_enabled() and _wants_a_number(context):
+        # («Сколько стран содержат …?» is not answered by «Амазония содержит …»)
+        planned = replace(planned, proposals=tuple(
+            p for p in planned.proposals if p.operation != "retrieve_proposition"
+            or _tells_a_number(p.plan.claim)))
+    if asks and not any(p.plan.status == "inform" for p in planned.proposals) and (
+            shown := _plan_shown(context, goal)):
+        objective = planned.objective if planned.objective.kind in {"slot", "polar"} else replace(
+            planned.objective, kind="slot")
+        return PlanningResult(objective, shown, shown[0].premises, ())
     return planned
+
+
+def _wants_a_number(context: ReplyContext) -> bool:
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.reckoning.asked import asks_how_many
+
+    asked = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    return len(asked) == 1 and asked[0].clause_kind == "question" and asks_how_many(asked[0])
+
+
+def _tells_a_number(claim: ClauseThought) -> bool:
+    return any(w.part_of_speech == "number" or w.surface[:1].isdigit() or dict(
+        w.features).get("count") for d in claim.dependencies
+        for w in (d.argument.head, *d.argument.modifiers))
 
 
 def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
@@ -3068,6 +3092,35 @@ def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
                     follow_up=replace(general, clause_kind="statement")),
         "tell_held_thought", tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(
             t, evidence=(r.source_event_id,))) for r, t in on), goal.question_word),)
+
+
+def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_LOOSE``) «Ты писал: «…».»: nothing understood answers, but the place in
+    what they told where this stands is clear, and it is shown as it was written."""
+    from debilgi.config import thought_loose_enabled
+    from debilgi.language import pointed
+
+    asked = (context.written_prompt or context.prompt).strip()
+    if not thought_loose_enabled() or not asked.endswith("?") or (
+            context.claim_result is not None and context.claim_result.status == "Known"):
+        return ()
+    line = pointed.place(asked, [text for _, text in context.own_lines])
+    if line is None:
+        return ()
+    at = next((event for event, text in context.own_lines if line in text), "told")
+    from debilgi.reckoning.written import as_answer
+
+    def told(text: str) -> ClauseThought:
+        return replace(as_answer(text), confidence=0.7, evidence=("shown", at))
+
+    claim = told(f"Ты написал «{line.strip().rstrip('.!…')}».")
+    plan = MessagePlan(goal, claim)
+    if (piece := pointed.piece(asked, line)) is not None:
+        # («Наверное, в 1968 году. Ты написал «…».»)
+        plan = MessagePlan(goal, told(f"{_unsure_word(context).capitalize()}, {piece}."),
+                           follow_up=claim)
+    return (DerivedPlan(plan, "show_place", (SemanticEvidence(
+        at, "told_line", line, claim),), goal.question_word),)
 
 
 def _cannot_be(asked, held, goal) -> tuple[DerivedPlan, ...]:

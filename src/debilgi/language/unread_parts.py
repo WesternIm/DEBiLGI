@@ -43,7 +43,8 @@ _NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
 _SENTENCE = re.compile(
     r"(?:(?<=[!?…])|(?<=[^\W\d_]{2}[.])|(?<=[^\W_]\s\d[.])|(?<=[^\W_]\s\d\d[.])"
     r"|(?<=[^\W_]\s\d{4}[.]))\s+(?!(?<=\d[.]\s)\d)"  # «5. 45» is one number
-    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])")  # «… 2026 г. Оплата …»
+    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])"  # «… 2026 г. Оплата …»
+    r"|(?:(?<=[)»”\"][.])|(?<=г[.][.]))\s+(?=[«А-ЯЁA-Z])")  # «… (1288). Регион …»
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
                     "participle", "adverb"})
