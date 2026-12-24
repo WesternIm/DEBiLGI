@@ -731,6 +731,9 @@ def _with_commas(text):
         text, StructuredUtterance) else put
 
 
+_STRICTLY: ContextVar[bool] = ContextVar("read_strictly", default=False)
+
+
 def read_thoughts(
     text: str | StructuredUtterance, *, perspective: str = "user",
     heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
@@ -750,19 +753,29 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    from debilgi.config import thought_loose_enabled
+
+    freely = freely and not _STRICTLY.get() and thought_loose_enabled()
+    if freely and not isinstance(text, StructuredUtterance):
+        from debilgi.language import writing
+
+        text, written = writing.names_as_words(writing.plain(text))
+        if written:  # («Meg@Tr0n»: one name, and kept as it was written)
+            return _named_as_written(read_thoughts(
+                text, perspective=perspective, heard=heard, before=before), written)
+    # (what is told by no guess about any piece of the line goes before what a guess is part of)
+    strictly = _STRICTLY.set(True)
+    try:
+        found = _read_turn(text, perspective=perspective, heard=heard, before=before, freely=False)
+    finally:
+        _STRICTLY.reset(strictly)
+    return found or freely and _read_turn(
+        text, perspective=perspective, heard=heard, before=before, freely=True) or ()
+
+
+def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[ClauseThought, ...]:
     from debilgi.config import own_word_enabled
 
-    written: dict[str, str] = {}
-    if not isinstance(text, StructuredUtterance) and freely:
-        from debilgi.config import thought_loose_enabled
-
-        if thought_loose_enabled():
-            from debilgi.language import writing
-
-            text, written = writing.names_as_words(writing.plain(text))
-            if written:  # («Meg@Tr0n»: one name, and kept as it was written)
-                return _named_as_written(read_thoughts(
-                    text, perspective=perspective, heard=heard, before=before), written)
     text = _apart(text)
     if own_word_enabled():  # («Тимур уехал, чтобы учиться»: read by itself, the end would be lost)
         from debilgi.language import purpose
@@ -796,21 +809,17 @@ def read_thoughts(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
         found = as_written(found, line)
     if not found and freely and not isinstance(text, StructuredUtterance) and not before:
-        from debilgi.config import thought_loose_enabled
+        from debilgi.language import as_usual, deeds, loose_reading, parted, writing
 
-        if thought_loose_enabled():
-            from debilgi.language import as_usual, deeds, loose_reading, parted
+        def plain(put: str) -> tuple[ClauseThought, ...]:
+            return read_thoughts(put, perspective=perspective, freely=False)
 
-            def plain(put: str) -> tuple[ClauseThought, ...]:
-                return read_thoughts(put, perspective=perspective, freely=False)
-
-            # («Кит, самое большое животное, живёт в море»: read around what is put in; «кот
-            # рыба съел»: its signs weighed, and kept as a guess)
-            found = deeds.read(text, plain) or parted.of_a_line(
-                text, plain) or as_usual.read(
-                text, plain) or loose_reading.read(text, plain) or tuple(
-                replace(t, evidence=(*t.evidence, "guess", loose_reading.LOOSE))
-                for t in writing.read_right(text, plain))
+        # («Кит, самое большое животное, живёт в море»: read around what is put in; «кот рыба
+        # съел»: its signs weighed, and kept as a guess)
+        found = deeds.read(text, plain) or parted.of_a_line(text, plain) or as_usual.read(
+            text, plain) or loose_reading.read(text, plain) or tuple(
+            replace(t, evidence=(*t.evidence, "guess", loose_reading.LOOSE))
+            for t in writing.read_right(text, plain))
     return found
 
 
