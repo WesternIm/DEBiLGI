@@ -608,17 +608,51 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         dependencies=tuple(d for d in assertion.dependencies if d.role == "subject"),
         evidence=(query.exclude_event_id,),
     )
+    from debilgi.config import own_word_enabled
+
+    maybe = _what_may_have_brought(context, question) if own_word_enabled() and (
+        question.focus_role == "cause") else None
     return DerivedPlan(
         MessagePlan(
             goal,
             assertion,
             knowledge_limit=KnowledgeLimit(query, question, goal.question_word),
             condition=condition,
+            follow_up=maybe,
         ),
         "express_query_unknown",
         (),
         goal.question_word,
     )
+
+
+def _what_may_have_brought(context, question: ClauseThought) -> ClauseThought | None:
+    """«Телефон упал. Телефон не работает.»: asked why, what came before may be asked of."""
+    from debilgi.language import because
+
+    lines = {at: n for n, (at, _) in enumerate(context.own_lines)}
+    facts = sorted((((lines.get((r.told_last or (r.source_event_id,))[0], -1),
+                      r.told_last[1] if r.told_last else 0, n), t)
+                    for n, (r, t) in enumerate((r, t) for r in context.meaning_records
+                                               if r.kind == "fact" for t in r.conclusions)),
+                   key=lambda one: one[0])
+    causes, denied = ([(cause, effect) for r in context.meaning_records if r.kind == kind
+                       for cause in r.premises for effect in r.conclusions]
+                      for kind in ("cause", because.NOT))
+    found = because.hunch(question, [t for _, t in facts], causes, denied)
+    if found is None:
+        return None
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.language.unread_parts import sentences_of
+
+    # how they told it («Телефон упал.»), for it to be the cause when they say yes
+    line = next((s for _, text in reversed(context.own_lines) for s in sentences_of(text)
+                 if "?" not in s and [t.predicate.lemma for t in read_thoughts(
+                     s, perspective="user")] == [found.predicate.lemma]
+                 and because.of(found) & because.words_of(s)), "")
+    if not line:
+        return None
+    return because.asks(found, line)
 
 
 def decide_response_mode(context, planning, hypotheses=(), **options):

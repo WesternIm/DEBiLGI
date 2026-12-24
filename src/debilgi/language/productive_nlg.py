@@ -540,8 +540,15 @@ def realize_thought(
         from debilgi.language.measured import say_measured
 
         return say_measured(thought, lambda t: realize_thought(t, patterns, limit=limit))
-    from debilgi.language import purpose
+    from debilgi.language import because, purpose
 
+    if (cause := because.bare(thought)) is not None:
+        from debilgi.language.semantic_graph import called
+
+        first = cause.dependencies[0].argument if cause.dependencies else None
+        return tuple(replace(s, text=because.said(s.text, first is not None and s.text.startswith(
+            first.head.surface[:1].upper()) and called(first.head)))
+            for s in realize_thought(cause, patterns, limit=limit))
     if (whole := purpose.said(thought, lambda t: realize_thought(t, patterns, limit=limit))
             ) is not None:
         return whole

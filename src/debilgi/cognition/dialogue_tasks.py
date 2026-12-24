@@ -541,8 +541,11 @@ def evaluate_task_progress(
     metadata = metadata or {}
     if _verified_content_question(metadata):
         return TaskProgress(0.58, ("requests_verification_of_proved_content",))
+    from debilgi.language import because
     from debilgi.language.dialogue_learning import ellipsis_variable, observed_reaction_binding
 
+    if metadata.get("reader_checked") and because.asked_in(metadata):
+        return TaskProgress(0.7, ("asks_whether_what_came_before_was_the_cause",))
     if observed_reaction_binding(str(metadata.get("focused_request", "")), text, metadata):
         return TaskProgress(1.0, ("observed_reaction_fulfills_current_social_act",))
     plan = metadata.get("message_plan") or {}
