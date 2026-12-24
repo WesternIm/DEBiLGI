@@ -496,6 +496,8 @@ _SPOKEN_OF = frozenset({"subject", "direct_object", "indirect_object", "topic"})
 def who_it_was(line: str, thoughts) -> tuple:
     """«Петя дома. Потом он ушёл.»: who «он» is was named before, in the same message. It is put in
     where one alone can be meant; where two can, it stays open."""
+    from debilgi.language.why_so import meant as by_cause
+
     thoughts, told = tuple(thoughts), []
     if len(thoughts) < 2 or not WHO_BEFORE.search(line):
         return thoughts
@@ -529,6 +531,10 @@ def who_it_was(line: str, thoughts) -> tuple:
             if d.role == "subject" and thought.predicate.lemma != "быть" and len(someone) == 1 and (
                     all(one is None for k, one in meant.items() if k not in someone)):
                 meant = {someone[0]: meant[someone[0]]}
+            if len(meant) > 1 and d.role == "subject" and (one := by_cause(told[-1], thought, [
+                    a.argument for a in told[-1].dependencies
+                    if a.argument.head.lemma in meant])) is not None:
+                meant = {one.head.lemma: one}  # («… не влез в шкаф, потому что он большой»)
             if len(meant) != 1 or None in meant.values():
                 places.append(d)
                 continue

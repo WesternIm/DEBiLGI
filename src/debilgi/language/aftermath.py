@@ -508,7 +508,10 @@ def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
         if case == "nominative" and serves_as_heard(word, case, number):
             return replace(word, features=tuple(sorted(
                 {**dict(word.features), "case": case}.items())))
-        said = DEFAULT_MORPHOLOGY.inflect(word.lemma, case=case, number=number)
+        said = DEFAULT_MORPHOLOGY.inflect(
+            word.lemma, case=case, number=number, **(
+                {"gender": of["gender"]} if word is not thing.head and number == "singular"
+                and of.get("gender") else {}))
         if case == "prepositional" and preposition in {"в", "во", "на"}:  # «в саду», not «в саде»
             other = DEFAULT_MORPHOLOGY.inflect(word.lemma, case="dative", number=number)
             may = [r for r in DEFAULT_MORPHOLOGY.parse_word(other or "") if r.lemma == word.lemma]

@@ -92,7 +92,7 @@ def stand_of(thought: ClauseThought) -> tuple[Stand, ConceptArgument, ConceptArg
         word, role = f"{had['manner'].head.lemma} {other.preposition}", "location"
     else:
         return None
-    if not word or one.head.lemma == other.head.lemma:
+    if not word or _name(one) == _name(other):
         return None
     case = other.grammatical_case or dict(other.head.features).get("case")
     if role == "location" and case == "accusative":
