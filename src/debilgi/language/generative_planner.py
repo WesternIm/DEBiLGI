@@ -2534,17 +2534,6 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             asked[0], held = called, [(r, shelf.under_one_name(t)) for r, t in held]
     if not held and not known_too and not read_too:
         return ()
-    if own_word_enabled() and (turned := _the_other_way(asked[0])) is not None:
-        every = tuple(t for _, t in held) + tuple(
-            t for r in (*known_too, *read_too) for t in r.conclusions)
-        first, other = (moves_on_records(q, every)[0] for q in (asked[0], turned))
-        what = next(d.argument.head.lemma for d in turned.dependencies if d.role == "direct_object")
-        if first[0] != "answer" == other[0]:
-            asked[0] = by_name = turned
-        if asked[0] is turned or first[0] == "answer" and any(
-                d.role == "direct_object" and d.argument.head.lemma == what
-                for d in first[1].dependencies):
-            goal = replace(goal, subject=(), known_roles=())  # (it was taken the first way)
     if offered:
         return _either_on_records(asked, [*held, *(
             (r, t) for r in (*known_too, *read_too) for t in r.conclusions)], goal)
@@ -2652,6 +2641,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
             r.source_event_id,)))
         for r, t in held if repr(proposition_key(t)) in used)
+    if own_word_enabled() and asked[0].focus_role in {"subject", "direct_object"}:
+        was, now = ({d.role: d.argument.head.lemma for d in t.dependencies}
+                    for t in (asked[0], thought))
+        if was.get("subject") and was.get("subject") == now.get("direct_object"):
+            # «Что поддерживает горение?»: it was asked what keeps it up, not what it keeps up
+            goal = replace(goal, subject=(), known_roles=())
     return (DerivedPlan(MessagePlan(goal, replace(
         shelf.as_asked(thought, by_name), clause_kind="statement")),
         "infer_on_records", premises, goal.question_word),)
@@ -2672,28 +2667,6 @@ def _both_said(known, theirs, held, goal) -> DerivedPlan:
                     recalled=replace(theirs, clause_kind="statement"),
                     follow_up=replace(known, clause_kind="statement")),
         "tell_held_thought", premises, goal.question_word)
-
-
-def _the_other_way(asked):
-    """«Что поддерживает горение?» asks what it keeps up as well as what keeps it up: the question
-    the other way round, where its form tells neither."""
-    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-
-    places = {d.role: d.argument for d in asked.dependencies}
-    who, what = places.get("subject"), places.get("direct_object")
-    if asked.focus_role != "direct_object" or None in {who, what} or what.head.lemma != "что" or (
-            who.modifiers and who.modifiers[0].part_of_speech == "pronoun"):
-        return None
-    now = dict(who.head.features)
-    if now.get("animacy") == "animate" or now.get("number") != "singular" or not any(
-            r.lemma == who.head.lemma and r.case == "accusative"
-            for r in DEFAULT_MORPHOLOGY.parse_word(who.head.surface)):
-        return None
-    return replace(asked, focus_role="subject", dependencies=tuple(
-        replace(d, argument=replace(
-            {"subject": what, "direct_object": who}[d.role], grammatical_case={
-                "subject": "nominative", "direct_object": "accusative"}[d.role]))
-        if d.role in {"subject", "direct_object"} else d for d in asked.dependencies))
 
 
 def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
