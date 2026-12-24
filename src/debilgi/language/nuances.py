@@ -341,6 +341,26 @@ def what_would_tell(one: ConceptArgument, kind: str,
                        is_so.dependencies[0], role="subject", argument=one), place))
 
 
+def of_the_others(question: ClauseThought,
+                  known: Iterable[ClauseThought]) -> list[ClauseThought]:
+    """The question put of the others called so: «Волки играют в футбол?» of «наша группа», who
+    call themselves wolves. Not the other way round: what was told of wolves may be of beasts."""
+    known = list(known)
+    one, _ = _parts(question)
+    if one is None or question.focus_role == "subject":
+        return []
+    found = []
+    for call in known:
+        called = _parts(call)[1].get("instrumental")
+        if called is None or not _goes_by(call, called.head.lemma):
+            continue
+        if one.head.lemma == called.head.lemma and not one.postmodifiers:
+            found.append(replace(question, dependencies=tuple(
+                replace(d, argument=_parts(call)[0]) if d.role == "subject" else d
+                for d in question.dependencies)))
+    return found
+
+
 def made_out(question: ClauseThought, known: Iterable[ClauseThought]) -> tuple | None:
     """Asked whether one is what the first sense of a word goes with: that they are of the others
     called so, where what else is told of them goes with those; and the records behind it."""

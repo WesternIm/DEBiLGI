@@ -2419,6 +2419,19 @@ def _of_others_too(question: ClauseThought, known) -> bool:
         who(answer_thought(c, known.query)) != who(question) for c in known.claims)
 
 
+def _of_the_others(question: ClauseThought, held, single) -> ClauseThought | None:
+    """(own word) «Волки играют в футбол?»: what was told of the others called so, of them."""
+    from debilgi.language.nuances import as_yours, of_the_others
+    from debilgi.language.semantic_graph import moves_on_records
+
+    facts = tuple(t for _, t in held)
+    for other in of_the_others(question, facts):
+        (way, told), *_ = moves_on_records(other, facts, single=single)
+        if way == "answer" and "correction" not in told.evidence:
+            return replace(as_yours(told), clause_kind="statement")
+    return None
+
+
 def _names_one(question: ClauseThought, answer: ClauseThought) -> bool:
     """«Кто тигр?» — «Оля тигр», and not what tigers are."""
     asked, given = ({d.role: d.argument.head.lemma for d in t.dependencies}
@@ -2641,7 +2654,10 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 "reckoned" not in thought.evidence and changed_since(
                     asked[0], [t for _, t in held])):
             return ()  # a part of the story went past: what is left of it gives a wrong number
-    if known and "outlived" not in thought.evidence and not (kind == "answer" and (
+    others = _of_the_others(asked[0], held, single) if (
+        own_word_enabled() and not counting) else None
+    if known and others is None and "outlived" not in thought.evidence and not (
+            kind == "answer" and (
             conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
@@ -2682,6 +2698,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             # («Костя зверь?») a word of his goes with the ones called lions, not with lions
             kind, thought = "guess", replace(found[0], evidence=tuple(
                 "answer_on:" + repr(proposition_key(t)) for t in found[1]) + ("guess",))
+    if others is not None and nuance is None:
+        if kind == "answer" and "correction" not in thought.evidence:
+            nuance = others
+        else:
+            kind, thought = "answer", others
+            goal = replace(goal, subject=(), known_roles=())
     if own_word_enabled() and kind == "answer" and "correction" in thought.evidence:
         from debilgi.language.nuances import rather
 
