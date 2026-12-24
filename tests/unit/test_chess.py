@@ -116,3 +116,11 @@ def test_it_beats_one_who_goes_anyhow(mind) -> None:
             state = game.after(state, mind.think(game, state, 60).move if game.turn(state) == me
                                else dice.choice(game.moves(state)))
         assert end[me] == 1.0
+
+
+@pytest.mark.parametrize("fen", [
+    "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1",  # the rook could take the king at once
+    "8/8/8/8/8/8/8/4R1K1 w - - 0 1"])
+def test_a_position_that_cannot_be_is_refused(fen) -> None:
+    with pytest.raises(ValueError, match="king"):
+        Chess(fen).start()

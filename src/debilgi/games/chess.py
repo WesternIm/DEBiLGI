@@ -39,8 +39,13 @@ def position(fen: str) -> Position:
     """A position from how chess players write it down."""
     rows, turn, castles, passed, *rest = fen.split()
     at = 0 if passed == "-" else 21 + "abcdefgh".index(passed[0]) + 10 * (8 - int(passed[1]))
-    return Position(_read(rows), int(turn == "b"), castles.replace("-", ""), at,
-                    int(rest[0]) if rest else 0, ())
+    state = Position(_read(rows), int(turn == "b"), castles.replace("-", ""), at,
+                     int(rest[0]) if rest else 0, ())
+    if any(state.board.count(king) != 1 for king in "Kk"):
+        raise ValueError(f"each side has one king: {fen}")
+    if _hit(state.board, state.board.index("kK"[state.turn]), state.turn):
+        raise ValueError(f"no such position is: the king could be taken now: {fen}")
+    return state
 
 
 def square(at: int) -> str:
@@ -171,6 +176,18 @@ class Chess:
         if kind == piece:
             return (1, kind), (1, (kind, 110 - at + 2 * (at % 10)))
         return (0, kind), (0, (kind, at))
+
+    def stands(self, state: Position) -> dict[int, int]:
+        return {at: int(piece.islower()) for at, piece in enumerate(state.board)
+                if piece.isalpha()}
+
+    def without(self, state: Position, at: int) -> Position | None:
+        if state.board[at] in "Kk":
+            return None
+        # (with a piece gone, the one who has just moved may stand in check: no such position is)
+        other = state._replace(board=state.board[:at] + "." + state.board[at + 1:], castles="",
+                               passed=0, quiet=0, before=())
+        return None if self._checked(other._replace(turn=1 - state.turn)) else other
 
     def _checked(self, state: Position) -> bool:
         return _hit(state.board, state.board.index("Kk"[state.turn]), 1 - state.turn)
