@@ -428,6 +428,14 @@ def thought_shares_enabled() -> bool:
         "DEBILGI_THOUGHT_SHARES", "").strip().lower() in _ON
 
 
+def thought_scene_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SCENE=1``: what is told of where things are is one scene, and what
+    follows from it answers («Ключ в сумке. Сумка в шкафу.» → «Ключ в шкафу»;
+    ``language/stands.py``). Off: each line answers by itself."""
+    return thought_apply_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_SCENE", "").strip().lower() in _ON
+
+
 def thought_tongues_enabled() -> bool:
     """``DEBILGI_THOUGHT_TONGUES=1``: a line in another language there is a lesson of
     (``books/book.tongues.tsv``) is read into the same thought as a Russian one
@@ -644,7 +652,7 @@ THOUGHT_FLAGS = (
     "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS", "HEARD", "HOLDING", "IMAGE",
     "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
     "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
-    "RULES", "SAME_LINE", "SATIATION", "SCALES", "SELF", "SENSES", "SHARES", "SPEECH",
+    "RULES", "SAME_LINE", "SATIATION", "SCALES", "SCENE", "SELF", "SENSES", "SHARES", "SPEECH",
     "SURPRISE", "TAUGHT", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
@@ -673,6 +681,7 @@ THOUGHT_NEEDS = {
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
+    "SCENE": ("LANGUAGE", "INFERENCE", "APPLY"),
     "SHARES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
     "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
     "TONGUES": ("LANGUAGE", "LOOSE"),

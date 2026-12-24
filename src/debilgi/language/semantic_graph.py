@@ -3691,6 +3691,14 @@ def _moves_on_records(
             from debilgi.language.being import standing_places
 
             facts = standing_places(facts)  # a thing is where it was told to be last
+        from debilgi.language import stands as scene
+
+        seen = scene.seen_in(question, facts, told)
+        if seen.clash is not None:
+            return (("cannot_be", replace(question, evidence=(
+                "cannot_be", *seen.clash.evidence))),)
+        facts = (*(f for f in facts if not any(f is g for g in seen.gone)), *seen.facts)
+        outlived = (*outlived, *(f for f in seen.gone if _answered_by(question, f) is not None))
 
     def search(facts):
         answers: dict = {}

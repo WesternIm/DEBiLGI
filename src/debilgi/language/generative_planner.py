@@ -2067,14 +2067,16 @@ def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
 
 def _is_no_more(context: ReplyContext, line: str) -> bool:
     """Whether what a told line says is so no longer after what was told since."""
+    from debilgi.language import stands
     from debilgi.language.aftermath import lived_through
     from debilgi.language.semantic_graph import standing_facts
 
     records = [r for r in context.meaning_records if r.kind == "fact"]
     told = tuple(t for r in sorted(records, key=lambda r: _told_order(
         (r.told_last or (r.source_event_id,))[0])) for t in r.conclusions)
-    were, are = ({proposition_key(t) for t in standing_facts(facts)}
-                 for facts in (told, lived_through(told)))
+    since = lived_through(told)
+    were, are = ({proposition_key(t) for t in standing_facts(facts)} for facts in (told, since))
+    are -= {proposition_key(t) for t in stands.so_no_more(since)}
     at = {event for event, text in context.own_lines if line in text}
     return any(k in were and k not in are for r in records if r.source_event_id in at
                for k in map(proposition_key, r.conclusions))
@@ -2561,7 +2563,7 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
     if not thought_apply_enabled() or known is None or known.status != "Known" or not all(
             c.thought.predicate.lemma == "быть" for c in known.claims):
         return context
-    from debilgi.language import what_kind
+    from debilgi.language import stands, what_kind
     from debilgi.language.aftermath import lived_through
     from debilgi.language.canonical_claims import Unknown
     from debilgi.language.semantic_graph import read_thoughts
@@ -2580,8 +2582,9 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
                           (item[0].told_last or (0, 0))[1])))
     if _more_was_told(context, told):
         return replace(context, claim_result=Unknown(known.query, reports=known.reports))
-    were, are = ({proposition_key(t) for t in standing_facts(facts)}
-                 for facts in (told, lived_through(told)))
+    since = lived_through(told)
+    were, are = ({proposition_key(t) for t in standing_facts(facts)} for facts in (told, since))
+    are -= {proposition_key(t) for t in stands.so_no_more(since)}
     stand = tuple(c for c in known.claims if (k := proposition_key(c.thought)) not in were
                   or k in are)
     if len(stand) == len(known.claims):
