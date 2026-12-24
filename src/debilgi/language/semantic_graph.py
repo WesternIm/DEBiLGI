@@ -790,7 +790,8 @@ def read_thoughts(
             return rearranged.each_quality(line, read) or read(line) or rearranged.read(line, read)
 
         found = freely and _either(text, read) or freely and _of_new_words(
-            text, read) or (in_any_order(text) if freely else read(text))
+            text, read) or (in_any_order(text) if freely else read(text)) or (
+            freely and _of_a_namesake(text, in_any_order))
     finally:
         _STRICTLY.reset(strictly)
     found = found or freely and _read_turn(
@@ -799,6 +800,33 @@ def read_thoughts(
 
 
 _TO_SOMEONE = re.compile(r"((?:RT\s+)?@[\w.\-]+)[:,]?\s+(?![-–—=])(\S.*)", re.S)
+
+
+def _of_a_namesake(text, read) -> tuple[ClauseThought, ...]:
+    """«Лили белая»: the word is a doing too, and the line says nothing with it; so it is read
+    of someone with a name that is nothing else, and told of the one it names."""
+    if not isinstance(text, str):
+        return ()
+    for word in re.findall(r"\b[А-ЯЁ][а-яё]+\b", text):
+        reads = _morphology().parse_word(word.casefold())
+        name = next((r for r in reads if "Name" in r.grammemes and r.case == "nominative"
+                     and r.number != "plural"), None)
+        if name is None or reads[0].part_of_speech == "noun":
+            continue
+        other = "Олег" if name.gender == "masculine" else "Анна"
+        if other in text:
+            continue
+
+        def its(w, word=word, name=name, other=other):
+            return replace(w, surface=word.casefold(), lemma=name.lemma) if (
+                w.lemma == other.casefold()) else w
+
+        if found := read(re.sub(rf"\b{word}\b", other, text)):
+            return tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
+                d.argument, head=its(d.argument.head), modifiers=tuple(
+                    map(its, d.argument.modifiers)), postmodifiers=tuple(
+                    map(its, d.argument.postmodifiers)))) for d in t.dependencies)) for t in found)
+    return ()
 
 
 def _either_or(text: str, perspective: str) -> tuple[str, ...]:
@@ -3677,8 +3705,26 @@ def _moves_on_records(
     from debilgi.language.what_kind import as_named
 
     question = as_named(question, facts)
+    from debilgi.config import own_word_enabled, thought_asking_enabled, thought_scales_enabled
+
+    def of_all_or_some(ones: bool) -> tuple:
+        from debilgi.language import all_and_some
+
+        if not thought_asking_enabled() or (
+                settled := all_and_some.decided(question, with_held, ones)) is None:
+            return ()
+        so, used = settled
+        return (("guess" if "guess" in so.evidence else "answer", made(
+            so, used, all_and_some.RULE, *so.evidence)), *steps(used))
+
+    if settled := of_all_or_some(False):
+        return settled
+    of_a_sort = False
+    if thought_asking_enabled():
+        from debilgi.language.all_and_some import asked_of
+
+        of_a_sort = asked_of(question)
     answers, corrections, asks = search(facts)
-    from debilgi.config import own_word_enabled, thought_scales_enabled
 
     if thought_scales_enabled():
         from debilgi.language.scales import against_one, follows, standing
@@ -3760,14 +3806,16 @@ def _moves_on_records(
                         if "rule:applied" in g.evidence}
         corrections = [c for c in corrections if not {
             f"answer_on:{proposition_key(f)!r}" for f in c[1]} <= follows_from]
+    if of_a_sort:
+        corrections = []  # («Все врачи повары?», by «Все врачи коты»: that is not known by it)
     if corrections:
         answer, used = corrections[0]
         if any(_guessed(f) for f in used):
             return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
         return ("answer", answer), *steps(used)
-    from debilgi.config import thought_asking_enabled
-
-    if thought_asking_enabled() and thought_apply_enabled() and not applying:
+    if settled := of_all_or_some(True):
+        return settled
+    if thought_asking_enabled() and thought_apply_enabled() and not applying and not of_a_sort:
         from debilgi.language import by_contradiction
 
         def moves(asked: ClauseThought, records) -> tuple:

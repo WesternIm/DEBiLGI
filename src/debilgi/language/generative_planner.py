@@ -2517,9 +2517,19 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
     if not thought_apply_enabled() or known is None or known.status != "Known" or not all(
             c.thought.predicate.lemma == "быть" for c in known.claims):
         return context
+    from debilgi.language import what_kind
     from debilgi.language.aftermath import lived_through
     from debilgi.language.canonical_claims import Unknown
+    from debilgi.language.semantic_graph import read_thoughts
 
+    if (of := next((t for t in read_thoughts(context.written_prompt or context.prompt,
+                                             perspective="user")
+                    if t.clause_kind == "question" and what_kind.asked_of(t)), None)) is not None:
+        # («Какого цвета Бернард?») that he is a swan does not say it
+        those = tuple(c for c in known.claims if what_kind.fits(of, c.thought))
+        if len(those) < len(known.claims):
+            return replace(context, claim_result=replace(known, claims=those) if those else Unknown(
+                known.query, reports=known.reports))
     told = tuple(t for _, t in sorted(
         ((r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions),
         key=lambda item: (_told_order((item[0].told_last or (item[0].source_event_id,))[0]),

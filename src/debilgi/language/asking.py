@@ -374,6 +374,18 @@ def _request(line, rest, words, told, known: Lesson, chosen: bool):
 
 def _plain_question(line, words, told, known: Lesson):
     """A question in form, whose answer stands in a told line no thought was made of."""
+    from debilgi.language import what_kind
+
+    found = _by_its_words(line, words, told, known)
+    kind = what_kind.kind_asked(words)
+    if found is None or found[1] is None or kind is None or any(
+            _lemma(w) == kind or r.lemma in what_kind.qualities_of(kind)
+            for w in _words(found[1].line) for r in _readings(w.casefold())):
+        return found
+    return found[0], None, found[2]  # («Какого цвета Бернард?»: not that he is a swan)
+
+
+def _by_its_words(line, words, told, known: Lesson):
     asked = [w for w in words if not _question_word(w)]
     at = next((i for i, w in enumerate(words) if _question_word(w)), None)
     if at is None or not asked:
