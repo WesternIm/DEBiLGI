@@ -34,7 +34,8 @@ _WHERE = {"в": "prepositional", "на": "prepositional", "под": "instrumenta
 _TIES = {"о": "prepositional", "про": "accusative", "от": "genitive", "из": "genitive",
          "для": "genitive", "без": "genitive"}
 _BESIDE = {"с": "instrumental", "от": "genitive"}  # «рядом с домом», «далеко от дома»
-_SPELLED = {"об": "о", "обо": "о", "ото": "от", "изо": "из", "во": "в", "со": "с", "подо": "под", "надо": "над", "передо": "перед"}
+_SPELLED = {"об": "о", "обо": "о", "ото": "от", "изо": "из",
+            "во": "в", "со": "с", "подо": "под", "надо": "над", "передо": "перед"}
 _HERE = frozenset({"здесь", "тут", "там"})
 _ORDER = frozenset({"теперь", "тогда", "сначала", "сперва", "потом"})
 _DAY = frozenset({"сейчас", "сегодня", "вчера", "завтра", "позавчера", "послезавтра"})
@@ -704,8 +705,8 @@ def whether(thought: ClauseThought) -> str | None:
     be = dict(thought.predicate.features).get("tense", "present") != "present" or (
         "topic" in held and not tied(thought) or thought.predicate.surface == "есть")
     # what is asked about is said first: that it is, how it is, where, else when
-    first = "topic" if tied(thought) else "be" if be else next(r for r in (_STATE, "location", "manner") if r in held or (
-        r == "location"))
+    first = "topic" if tied(thought) else "be" if be else next(
+        r for r in (_STATE, "location", "manner") if r in held or r == "location")
     return said(replace(thought, focus_role=first), "ли")
 
 
