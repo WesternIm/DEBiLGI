@@ -502,7 +502,8 @@ def answer_thought(claim: CanonicalClaim, query: ClaimQuery) -> ClauseThought:
     from debilgi.language.joined import TOLD_AS, TOLD_TOGETHER
 
     together = tuple(e for e in thought.evidence
-                     if e == "guess" or e.startswith(("hedge:", TOLD_TOGETHER, TOLD_AS)))
+                     if e in {"guess", "told_long_ago"} or e.startswith(
+                         ("hedge:", TOLD_TOGETHER, TOLD_AS)))
     return replace(
         thought,
         confidence=claim.confidence,

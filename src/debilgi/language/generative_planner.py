@@ -2614,6 +2614,14 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         felt = _felt_on_records(asked[0], held, context.word_weights)
         if felt is not None:
             kind, thought = "guess", felt
+    if own_word_enabled() and not counting and (
+            kind not in {"answer", "guess"} or "correction" in thought.evidence):
+        from debilgi.language.supposing import suppose
+
+        if (found := suppose(asked[0], [t for _, t in held])) is not None:
+            kind, thought = "guess", replace(found.thought, evidence=(
+                *found.thought.evidence, *("answer_on:" + repr(proposition_key(t))
+                                           for t in found.like)))
     from debilgi.config import thought_speech_enabled
 
     if thought_speech_enabled() and (kind in {"held", "unknown"} or kind == "answer" and any(

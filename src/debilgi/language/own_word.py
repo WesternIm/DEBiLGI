@@ -61,8 +61,8 @@ def way_of(evidence: Iterable[str], grounds: Iterable[str] = ()) -> str | None:
         return kept  # said more or less surely than such answers are, it came the same way
     if {"rule:applied", "guess"} <= set(marks):
         return FOLLOWS  # so it mostly goes: where one went, there one is
-    for way, mark in ((CARRIED, "carried_from:"), (FELT, "felt_from:"), (RECKONED, "reckoned"),
-                      (RECKONED, "written:"),
+    for way, mark in ((SUPPOSED, "supposed_from:"), (CARRIED, "carried_from:"),
+                      (FELT, "felt_from:"), (RECKONED, "reckoned"), (RECKONED, "written:"),
                       (RULE, "rule:applied"), (TOLD, "answer_on:"),
                       (TOLD, "premise:")):
         if any(m.startswith(mark) if mark.endswith(":") else m == mark for m in marks):
@@ -112,7 +112,8 @@ def is_sure(way: str, guess: bool, record) -> bool:
     right, wrong, _ = dict(record).get(way, (0, 0, 0))
     trust = (right + 1) / (right + wrong + 2)
     if guess:
-        return right + wrong >= 8 and trust >= 0.85
+        # (what is only supposed is never said for a fact, however often it came so)
+        return way != SUPPOSED and right + wrong >= 8 and trust >= 0.85
     return right + wrong < 3 or trust >= 0.7
 
 

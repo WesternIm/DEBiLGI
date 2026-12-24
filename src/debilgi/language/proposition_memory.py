@@ -2809,7 +2809,8 @@ class PropositionMemory:
                         # «Петя спит», told yesterday of one person, not of a kind: nobody
                         # showed how long it holds, so that it still does is a guess, and is
                         # said as one
-                        thought = replace(thought, evidence=(*thought.evidence, "guess"))
+                        thought = replace(thought, evidence=(
+                            *thought.evidence, "guess", "told_long_ago"))
             evidence = await self._database.fetchall(
                 "SELECT DISTINCT source_event_id FROM meaning_evidence WHERE claim_id = ? "
                 "ORDER BY source_event_id",

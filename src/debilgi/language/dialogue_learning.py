@@ -3015,8 +3015,12 @@ class DialogueStructureLearning:
             return ()
         key = meaning_key(asked)
         held = []
-        history = await own_turn_history(
+        from debilgi.language import own_word
+
+        # (supposing) what was only supposed is no position: it is made anew, or not at all
+        history = [item for item in await own_turn_history(
             self._database, event.guild_id, event.actor_id, event.utc_timestamp)
+            if own_word.way_of((item["claim"] or {}).get("evidence") or ()) != own_word.SUPPOSED]
         for item in history:
             try:
                 if item["claim"] and meaning_key(thought_from_data(item["claim"])) == key:
