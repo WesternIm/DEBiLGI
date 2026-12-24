@@ -2010,7 +2010,9 @@ def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
                 return said(f"{option.mark} {option.text}", found.premises if found else ())
         if (option := _that_is_so(context)) is not None:
             return said(f"{option.mark} {option.text}")
-    if found is None and asked.told is not None and not _is_no_more(context, asked.told.line):
+    if asked.told is not None and not any(
+            p.plan.status == "inform" and "guess" not in p.plan.claim.evidence
+            for p in planned.proposals) and not _is_no_more(context, asked.told.line):
         return said(asked.told.line.strip())
     return planned
 

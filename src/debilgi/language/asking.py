@@ -519,6 +519,9 @@ def _in_place_of_the_asked(words, at: int, told, known: Lesson) -> Told | None:
         return None
     given = _words(found.answer)
     cases = {r.case for r in _readings(words[at].casefold()) if r.case}
+    if not cases and "Apro" not in {g for r in _readings(words[at].casefold())
+                                    for g in r.grammemes} and not _tells(words[at], given):
+        return None  # («Рома спит в комнате» does not say when)
     named = next((w for w in given if _is(w, *_SAY) or w[:1].isupper()), None)
     if named is None:
         return None
@@ -531,6 +534,17 @@ def _in_place_of_the_asked(words, at: int, told, known: Lesson) -> Told | None:
     if _plain(words[at]) in {"кто", "что"} and _is(given[0], "preposition"):
         return None
     return found
+
+
+def _tells(asked: str, given: Sequence[str]) -> bool:
+    """Whether what is told is of the kind that «где» or «когда» asks for: a time or a place."""
+    from debilgi.language.time_spans import tells_time
+
+    when = any(tells_time(w.casefold()) for w in given)
+    if asked.casefold() == "когда":
+        return when
+    return asked.casefold() in {"где", "куда", "откуда"} and not when and (
+        _is(given[0], "preposition", "adverb"))
 
 
 def _unfinished(words: Sequence[str], answer: Told, known: Lesson) -> bool:

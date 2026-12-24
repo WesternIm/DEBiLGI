@@ -425,11 +425,13 @@ def _analyze_structure(
                     thing.features().get("case") == "nominative"
                     or thing.lemma in {"что", "кто"}):
                 # («Берёза ниже», «Что выше?»: with nothing after it, it tells what one is like)
-                readings[index] = next((a for a in sentence.alternatives[index]
-                                        if "COMP" in a.grammemes and any(
-                                            r.part_of_speech == "adjective" for r in
-                                            DEFAULT_MORPHOLOGY.parse_word(a.lemma)[:1])), how)
-                continue
+                more = next((a for a in sentence.alternatives[index]
+                             if "COMP" in a.grammemes and any(
+                                 r.part_of_speech == "adjective" for r in
+                                 DEFAULT_MORPHOLOGY.parse_word(a.lemma)[:1])), None)
+                if more is not None:
+                    readings[index] = more
+                    continue
             if thing is None or how is None or thing.part_of_speech != "noun" or after not in {
                     ".", "!", "?", ","} or how.part_of_speech != "adverb" or thing.features().get(
                     "gender") != "neuter" or thing.features().get("case") != "nominative":

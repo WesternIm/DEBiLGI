@@ -783,6 +783,14 @@ def read_thoughts(
         ) or told_what(line, perspective) or asked_what(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
         found = as_written(found, line)
+    if not found and not isinstance(text, StructuredUtterance) and not before:
+        from debilgi.config import thought_loose_enabled
+
+        if thought_loose_enabled():  # («кот рыба съел»: weighed, and kept as a guess)
+            from debilgi.language import loose_reading
+
+            found = loose_reading.read(text, lambda put: _read_full(
+                put, perspective=perspective, heard=(), before=()))
     return found
 
 
