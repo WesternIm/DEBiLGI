@@ -1490,7 +1490,7 @@ def _reading(
 
 
 # («DLL», «Windows», «iPhone» in a Russian line)
-_FOREIGN_RE = re.compile(r"[a-z][a-z0-9'’-]*", re.IGNORECASE)
+_FOREIGN_RE = re.compile(r"[a-z][a-z0-9'’-]+", re.IGNORECASE)  # (the «D» of «:D» is no word)
 
 
 def _foreign_enabled() -> bool:

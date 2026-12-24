@@ -790,11 +790,18 @@ _FOREIGN = re.compile(r"(?<![^\W_])[A-Za-z][A-Za-z0-9]*(?![^\W_])")
 _SHORT_NAME = re.compile(r"(?<![^\W_])[А-ЯЁ]{2,6}(?![^\W_])")
 
 
+def _is_short(word: str) -> bool:
+    """«ОЗУ», «ВОЗ» are short names; «ПОРНО», «ОН» are only cried out."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    reads = DEFAULT_MORPHOLOGY.parse_word(word.casefold())
+    return any("Abbr" in r.grammemes for r in reads) or not any(r.is_known for r in reads)
+
+
 def as_written(thoughts, line: str) -> tuple[ClauseThought, ...]:
     """«iPhone», «DLL», «ОЗУ» keep the letters they were written in."""
     written = {w.casefold(): w for w in _FOREIGN.findall(line)}
-    if not line.isupper():
-        written.update((w.casefold(), w) for w in _SHORT_NAME.findall(line))
+    written.update((w.casefold(), w) for w in _SHORT_NAME.findall(line) if _is_short(w))
     if not written:
         return tuple(thoughts)
 

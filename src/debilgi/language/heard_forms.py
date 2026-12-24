@@ -651,6 +651,30 @@ def said_aside(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
     return frozenset(found)
 
 
+def foreign_aside(lines: Sequence[Sequence[str]]) -> frozenset[str]:
+    """Words in other letters that name nothing («xd», «lol»): said at an end of a line, and hardly
+    ever behind a word that asks for a thing («в steam», «на youtube»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    met, ends, governed = Counter(), Counter(), Counter()
+    for line in lines:
+        words = [w for w in line if w[0].isalpha()]
+        if all(w.isascii() for w in words):
+            continue
+        for i, word in enumerate(words):
+            if word.isascii() and len(word) > 1:
+                met[word] += 1
+                ends[word] += i in {0, len(words) - 1}
+                if i and any(r.part_of_speech == "preposition"
+                             for r in DEFAULT_MORPHOLOGY.parse_word(words[i - 1])[:1]):
+                    governed[word] += 1
+    return frozenset(w for w, n in met.items() if n >= _FEW_FOREIGN
+                     and governed[w] * 50 < n and ends[w] >= _SET_OFF * n)
+
+
+_FEW_FOREIGN = 5
+
+
 _BESIDE_QUALITY = 0.17
 
 
@@ -722,7 +746,8 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
                       frozenset(w for w in words if not sorts[w][1]),
                       frozenset(w for w in words if sorts[w][1]),
                       said_alone(lines, {w for w in words if sorts[w][1]}),
-                      said_aside(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
+                      said_aside(lines, {w for w in words if sorts[w][1]}) | foreign_aside(lines),
+                      chain, len(lines),
                       datetime.now(UTC).isoformat(),
                       said_of_quality(lines, {w for w in words if sorts[w][1]}),
                       *counts(lines, met), learn_no_ones(lines),

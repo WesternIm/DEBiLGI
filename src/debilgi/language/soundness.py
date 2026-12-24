@@ -929,7 +929,11 @@ def _by_saying(thought, tokens, structure, start: int, names):
             not told.modifiers and dict(subject.head.features).get("animacy") != "animate"
             and not (dict(told.head.features).get("animacy") == "animate" and (
                 _small_beside_a_name(structure.text, subject.head, told.head.surface)))) and (
-                thought.clause_kind != "question" or len(tokens) > 3):
+                thought.clause_kind != "question" or len(tokens) > 3) and not (
+                # («Барсик рыжий»: like that, though «рыжий» may be someone too)
+                first is not None and first.part_of_speech == "adjective" and first.score >= 0.5
+                and first.case == "nominative" and first.number == "singular"
+                and first.gender == dict(subject.head.features).get("gender")):
         yield "side_by_side"  # «сим карта в подарок», «понедельник пятница»
     if elided:
         if any(t.part_of_speech == "noun" and "nominative" in _cases(t) and not any(
