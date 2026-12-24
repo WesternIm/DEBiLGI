@@ -3027,6 +3027,48 @@ class PropositionMemory:
             lines.append(_written(turn) or turn.meaning.text)
         return tuple(reversed(lines))
 
+    async def _said_of_answer(self, event: Event) -> tuple[str, object] | None:
+        """(``own_word``) A bare «Нет» right after an answer of the agent's denies just that, and a
+        bare «Да» after its guess tells it: the thought the person told by it."""
+        from debilgi.config import own_word_enabled
+        from debilgi.language import own_word
+
+        text = _written(event) or event.meaning.text
+        if (not own_word_enabled() or event.payload.get("author_is_bot") or event.actor_id is None
+                or event.channel_id is None or not text or len(text.split()) > 2
+                or (so := own_word.yes_or_no(text)) is None):
+            return None
+        now = event.utc_timestamp
+        row = await self._database.fetchone(
+            "SELECT plan_json,selection_json,sent_at,prompt_event_id FROM "
+            "language_meaning_intentions WHERE guild_id=? AND channel_id=? AND user_id=? AND "
+            "response_message_id IS NOT NULL AND sent_at<? AND sent_at>=? "
+            "ORDER BY sent_at DESC LIMIT 1", (
+                event.guild_id, event.channel_id, event.actor_id, now.isoformat(),
+                (now - timedelta(minutes=10)).isoformat()))
+        if row is None or await self._database.fetchone(
+                "SELECT 1 FROM language_discourse_turns WHERE guild_id=? AND channel_id=? AND "
+                "actor_id=? AND observed_at>? AND observed_at<? LIMIT 1", (
+                    event.guild_id, event.channel_id, event.actor_id, row["sent_at"],
+                    now.isoformat())):
+            return None  # it was said of something later
+        claim = json.loads(row["plan_json"]).get("claim") or {}
+        basis = (json.loads(row["selection_json"]) or {}).get("basis") or {}
+        way = own_word.way_of(claim.get("evidence") or (), (
+            p["kind"] for p in basis.get("premises", ())))
+        if basis.get("derivation") == "explain_delivered_basis" or way in {
+                None, own_word.RECKONED}:
+            return None
+        told = thought_from_data(claim)
+        words = [w for d in told.dependencies for w in (d.argument.head, *d.argument.modifiers)]
+        if told.clause_kind != "statement" or so and "guess" not in told.evidence or any(
+                w.part_of_speech == "number" or w.surface.isdigit() for w in words):
+            return None  # («3 яблока осталось» — «Нет»: how many, was not told)
+        asked = row["prompt_event_id"]
+        return asked, replace(told, negated=told.negated if so else not told.negated,
+                                response_polarity=None, focus_role=None, confidence=0.86,
+                                evidence=(asked, event.event_id))
+
     async def _observe_dialogue(self, event: Event) -> None:
         retained = await self._database.fetchone(
             "SELECT 1 FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
@@ -3047,6 +3089,9 @@ class PropositionMemory:
             # (fragments) «Ты замужем?» — «Нет», «Ты откуда?» — «Из Москвы»: a bare answer to
             # the question just put to the speaker, by the agent or by a person, read as the
             # thought it answers
+            question_event_id, thought = found
+            answer_message = str(event.payload.get("content", ""))
+        elif (found := await self._said_of_answer(event)) is not None:
             question_event_id, thought = found
             answer_message = str(event.payload.get("content", ""))
         else:

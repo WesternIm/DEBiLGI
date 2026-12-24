@@ -168,6 +168,12 @@ def thought_self_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def own_word_enabled() -> bool:
+    """The agent looks at its own last word: by which way it came to it, on what it rests and how
+    sure it may be (``DEBILGI_THOUGHT_SURPRISE`` with ``DEBILGI_THOUGHT_PARTS``)."""
+    return thought_surprise_enabled() and thought_parts_enabled()
+
+
 def thought_surprise_enabled() -> bool:
     """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
     person says after it confirms or refutes it, and the agent keeps the record of each way of

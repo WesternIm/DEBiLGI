@@ -229,6 +229,7 @@ def read_whole_question(context) -> ClauseThought | None:
     turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
     agent itself or of what a thing is («Как дела?»): those have their own ways."""
     from debilgi.config import thought_answer_enabled, thought_parts_enabled
+    from debilgi.language.no_doer import nobodys
     from debilgi.language.semantic_graph import called, read_thoughts
 
     text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
@@ -238,6 +239,8 @@ def read_whole_question(context) -> ClauseThought | None:
     if len(asked) != 1 or asked[0].focus_role is None:
         return None
     subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
+    if thought_parts_enabled() and nobodys(asked[0]):
+        return asked[0]  # (parts) with nobody for it: «Кому пришлось уйти?», «Что можно открыть?»
     if subject is not None and subject.lemma == "я" and thought_parts_enabled():
         # (parts) of the agent itself too: «Ты откуда?», «На каком факультете ты учишься?»
         return asked[0]
@@ -256,6 +259,21 @@ def read_whole_question(context) -> ClauseThought | None:
             and asked[0].focus_role != "subject"):
         return None
     return asked[0]
+
+
+def _whether_nobodys(context) -> ClauseThought | None:
+    """(``DEBILGI_THOUGHT_PARTS``) «Можно открыть окно?», «Маше надо идти домой?»: the one doing
+    with nobody for it that a turn asks yes or no of."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.no_doer import nobodys
+    from debilgi.language.semantic_graph import read_thoughts
+
+    text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
+    if not thought_parts_enabled() or not text:
+        return None
+    asked = read_thoughts(text, perspective="user")
+    return asked[0] if len(asked) == 1 and asked[0].clause_kind == "question" and (
+        asked[0].focus_role is None) and nobodys(asked[0]) else None
 
 
 def _tells(structure, goal) -> bool:
@@ -442,11 +460,12 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         # not known is that question, retold as it reads it
         question = whole
     from debilgi.language.being import asked_whole
+    from debilgi.language.no_doer import nobodys
     from debilgi.language.scales import asked_whole as asked_of_order
     from debilgi.language.semantic_graph import asked_price
 
-    if (being := asked_whole(context) or asked_of_order(context) or asked_price(
-            context)) is not None:
+    if (being := asked_whole(context) or asked_of_order(context) or asked_price(context) or (
+            _whether_nobodys(context) if not goal.question_word else None)) is not None:
         # (being) «Петя дома?», «Кому скучно?»: understood whole, and retold so
         question, read_whole = replace(being, evidence=(*being.evidence, "read_whole")), True
     condition = None
@@ -517,7 +536,8 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             (),
             goal.question_word,
         )
-    if question is None or being is None and not (query.predicate or query.arguments):
+    if question is None or being is None and not (
+            query.predicate or query.arguments or read_whole and nobodys(question)):
         return None
     role = query.requested_role or ("direct_object" if query.predicate_parent else None)
     if question.predicate_class == "existential" and goal.question_word == "что":
@@ -2573,6 +2593,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         said = _said_as_theirs(asked[0], held, kind, moves, goal)
         if said is not None:
             return (said,)
+    from debilgi.config import own_word_enabled
+    from debilgi.language.own_word import not_worth_saying
+
+    if kind in {"answer", "guess"} and own_word_enabled() and not_worth_saying(
+            thought, context.reasoning_record):
+        return ()  # (own word) such answers were mostly wrong with this person
     if kind == "guess":
         carried = any(e.startswith("carried_from:") for e in thought.evidence)
         if carried and context.reasoning_record and guess_trust(

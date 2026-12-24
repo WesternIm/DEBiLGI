@@ -1108,10 +1108,11 @@ class ResponseComposer:
                 text = embedded[0].text.rstrip(".?!")
                 if not plan.knowledge_limit.question_word:
                     from debilgi.language.being import whether
+                    from debilgi.language.no_doer import said as nobodys_said
 
                     words = text.split()
                     ordered = _particle_li_order(question, words, nominal_question)
-                    if of_what_is := whether(question):
+                    if of_what_is := whether(question) or nobodys_said(question, whether=True):
                         words = of_what_is.split()
                     elif ordered:
                         words = ordered

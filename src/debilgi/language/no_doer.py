@@ -257,8 +257,9 @@ def nobodys(thought) -> bool:
 _BEFORE, _AFTER = ("cause", "indirect_object", "manner"), ("location", "topic")
 
 
-def said(thought) -> str | None:
-    """The words of a thought of nobody's doing, without the mark that closes them."""
+def said(thought, whether: bool = False) -> str | None:
+    """The words of a thought of nobody's doing, without the mark that closes them. ``whether``: as
+    what is not known («можно ли открыть окно»)."""
     from debilgi.config import thought_parts_enabled
     from debilgi.language.productive_nlg import realize_argument
 
@@ -286,7 +287,9 @@ def said(thought) -> str | None:
              "to do": [to_do[0].argument.head.lemma] if to_do else []}
     order = [*(r for r in _BEFORE if r not in late), "doing", "to do", "direct_object", *late,
              *_AFTER]
-    if (first := thought.focus_role) in parts:
+    if whether:
+        parts["doing"] = [*doing, "ли"]
+    if (first := "doing" if whether else thought.focus_role) in parts:
         order = [first, *(r for r in order if r != first)]
     found = [w for r in order for w in parts.get(r, ())]
     return " ".join(found) if all(found) else None

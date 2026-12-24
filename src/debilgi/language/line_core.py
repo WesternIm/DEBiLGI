@@ -486,6 +486,9 @@ def things_not_names(thought, line: str):
     capitals = any(c.isupper() for c in line)
 
     def told(word, role: str):
+        return thing(the_usual(word), role)
+
+    def thing(word, role: str):
         if word.part_of_speech != "noun" or word.participant_ref or word.entity_kind or (
                 WRITTEN_SMALL in word.features):
             return word
@@ -516,6 +519,31 @@ def things_not_names(thought, line: str):
     return replace(thought, dependencies=tuple(replace(d, argument=replace(
         d.argument, head=told(d.argument.head, d.role), postmodifiers=tuple(
             told(m, "") for m in d.argument.postmodifiers))) for d in thought.dependencies))
+
+
+def the_usual(word):
+    """«В парке»: a form of several words alike likely is of the one people say (``HeardForms``:
+    «парк», and not «парка»)."""
+    from debilgi.language.heard_forms import heard
+
+    book = heard()
+    if book is None or not book.said or word.part_of_speech != "noun" or word.participant_ref or (
+            word.entity_kind):
+        return word
+    own = dict(word.features)
+    reads = [r for r in _readings(word) if r.part_of_speech == "noun" and r.is_known
+             and not r.corrected_form and not r.grammemes & _NAMES]
+    mine = next((r for r in reads if r.lemma == word.lemma), None)
+    if mine is None:
+        return word
+    alike = [r for r in reads if r.lemma != word.lemma and r.score >= mine.score
+             and r.case == own.get("case", r.case) and r.number == own.get("number", r.number)
+             and book.said.get(r.lemma, 0) >= 3 * max(1, book.said.get(word.lemma, 0))]
+    if not alike:
+        return word
+    best = max(alike, key=lambda r: book.said.get(r.lemma, 0))
+    return replace(word, lemma=best.lemma, features=tuple(sorted({
+        **own, **({"gender": best.gender} if best.gender and "gender" in own else {})}.items())))
 
 
 def of_its_gender(thought):

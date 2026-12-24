@@ -184,6 +184,7 @@ class Stories:
     skeleton: Tree | None = None  # «so many of a thing for one of another», whatever the words
     of_each: set[str] = field(default_factory=set)  # «6 рядов по 4»: places that say so
     alike: set[str] = field(default_factory=set)  # «3 груши стоят 6»: doings that say so of each
+    most: set[str] = field(default_factory=set)  # «можно»: asks the most that is not too many
     together: Tree | None = None
     turns: Turns = field(default_factory=Turns)
 
@@ -206,6 +207,7 @@ class Stories:
         self._learn_skeleton()
         self._learn_of_each([c for c in rest if not self._answered(c)])
         self._learn_alike([(*_plainly(*c[:2]), c[2]) for c in cases])
+        self._learn_most([(*_plainly(*c[:2]), c[2]) for c in cases])
         pairs = [c for c in cases if c not in single and len(c[1].holders) == 2]
         if pairs:
             self.together = find([({"one": a, "other": b}, answer) for story, asked, answer in pairs
@@ -331,7 +333,8 @@ class Stories:
     def _learn_of_each(self, cases) -> None:
         """A place in a doing with two amounts («по 4 конфеты») says how many go with one of the
         other, if every case that has it comes out so."""
-        for place in {t.place for story, _, _ in cases for t in story} - {"subject"}:
+        for place in {t.place for story, _, _ in cases for t in story} - {
+                "subject"} - self.of_each:
             held = [c for c in cases if any(t.place == place for t in c[0])]
             self.of_each.add(place)
             if len(held) < 2 or not all(map(self._answered, held)):
@@ -340,11 +343,21 @@ class Stories:
     def _learn_alike(self, cases) -> None:
         """«3 груши стоят 6 рублей», and 5 of them stand to that as each of the 3 does; 3 boys who
         ate 6 apples tell nothing of 5. A doing told in cases that come out so is of the first."""
-        for verb in {t.verb for story, _, _ in cases for t in story}:
+        for verb in {t.verb for story, _, _ in cases for t in story} - self.alike:
             held = [c for c in cases if c[1].verb == verb and self._told_of_so_many(*c[:2])]
             self.alike.add(verb)
             if len(held) < 2 or not all(map(self._answered, held)):
                 self.alike.discard(verb)
+
+    def _learn_most(self, cases) -> None:
+        """«Тетрадь стоит 40. Сколько можно купить на 100?»: nothing comes out even, and the answer
+        was told all the same. A word asks for the most there can be, if every case comes out so."""
+        for verb in {c[1].verb for c in cases} - self.most:
+            held = [c for c in cases if c[1].verb == verb]
+            odd = sum(not self._answered(c) for c in held)
+            self.most.add(verb)
+            if odd < 2 or not all(map(self._answered, held)):
+                self.most.discard(verb)
 
     @staticmethod
     def _told_of_so_many(story, asked: Told) -> tuple[Told, Told] | None:
@@ -360,13 +373,23 @@ class Stories:
                     return told, of[0]
         return None
 
+    def _what_so_many_come_to(self, story, asked: Told) -> tuple[Told, Told] | None:
+        """The same turned round: «3 билета стоят 900. Сколько билетов можно купить на 1500?»."""
+        given = {t.thing for t in story if t.doing == asked.doing and not t.unit}
+        pairs = [(a, b) for a in story for b in story if a.doing == b.doing != asked.doing
+                 and a.verb in self.alike and a.thing == asked.thing and b.thing in given
+                 and not (a.unit or b.unit or a.each or b.each or a.beside or b.beside)
+                 and isinstance(a.many, int) and isinstance(b.many, int)]
+        return pairs[0] if len(pairs) == 1 and asked.thing not in given else None
+
     def _of_each_told(self, story, asked: Told) -> tuple[Told, ...]:
         """The story with what one of them comes to, where one doing tells of several."""
-        if (pair := self._told_of_so_many(story, asked)) is None:
+        pair = self._told_of_so_many(story, asked) or self._what_so_many_come_to(story, asked)
+        if pair is None:
             return story
         count, whole = pair
         turned = self.skeleton and self.turns.solved(self.skeleton, "out", "rate")
-        if asked.verb not in self.alike or not turned or (
+        if whole.verb not in self.alike or not turned or (
                 rate := turned({"count": count.many, "out": whole.many})) is None:
             raise NotTold(name_of(_key(asked)))
         return tuple(replace(whole, many=rate, each=count.thing) if t is whole else t
@@ -788,7 +811,10 @@ class Stories:
             self._effect(p, asked) in (NOW, START) for p, _ in _places(asked))
         if asked.unit and has or having and not has and one.doing != other.doing:
             raise lack
-        value = tree(dict(zip(names, (one.many, other.many), strict=True)))
+        given = dict(zip(names, (one.many, other.many), strict=True))
+        value = tree(given)
+        if value is None and asked.verb in self.most:
+            value = tree.nearest(given)
         if value is None:
             raise CannotBe(name_of(_key(asked)))
         return value
