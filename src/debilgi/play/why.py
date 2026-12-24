@@ -14,6 +14,7 @@ from debilgi.play.mind import Mind, Thought
 from debilgi.play.rules import Rules
 
 _LESS = 0.05    # by so little a move is no better than another
+_MUCH = 0.1     # a lead no bigger than this hangs on nothing one could point at
 _GLANCE = 150   # thoughts to see whether a thing may matter
 _THOUGHTS = 1600  # and to be sure that it does
 
@@ -39,11 +40,24 @@ class Hangs:
 
 
 @dataclass(frozen=True, slots=True)
+class Otherwise:
+    """What would have come of the best of the moves that were worse."""
+
+    move: Hashable
+    reply: Hashable     # what the other would do then
+    worth: float        # what would be left for the one who moved so
+    sure: bool          # whether that is how it ends, and not how it looks
+
+
+@dataclass(frozen=True, slots=True)
 class Why:
     move: Hashable
     ends: float | None              # how it surely ends, when that is known
     only: bool                      # every other move surely loses
     hangs: tuple[Hangs, ...] = ()   # the strongest first; none, and it only seemed better
+    worth: float = 0.0              # what the move was held to bring
+    ahead: float = 0.0              # by how much more than the best of the worse ones
+    otherwise: Otherwise | None = None
 
 
 def worse_than(thought: Thought) -> tuple[Hashable, ...]:
@@ -73,7 +87,10 @@ def why(mind: Mind, game: Laid, state: Hashable, thought: Thought,
         return Why(thought.move, ends, False)
     ahead = better_by(thought, thought.move, than)
     for place, whose in game.stands(state).items():
-        if (other := game.without(state, place)) is None or game.end(other) is not None:
+        if (other := game.without(state, place)) is None:
+            continue
+        if game.end(other) is not None:  # without it there is nothing left to choose
+            found.append(Hangs(place, whose == me, ahead, thought.move))
             continue
         if thought.move not in game.moves(other):
             if whose != me:  # there is no such move without it: it was done to that very thing
@@ -84,7 +101,20 @@ def why(mind: Mind, game: Laid, state: Hashable, thought: Thought,
             found.append(sure)
     rest = [worth for move, worth in thought.others if move != thought.move]
     return Why(thought.move, ends, bool(rest) and max(rest) == 0 and thought.worth > 0,
-               tuple(sorted(found, key=lambda one: -one.less)))
+               tuple(sorted(found, key=lambda one: -one.less)), thought.worth, ahead,
+               _otherwise(mind, game, state, thought, than, thoughts))
+
+
+def _otherwise(mind: Mind, game: Laid, state: Hashable, thought: Thought,
+               than: Iterable[Hashable], thoughts: int) -> Otherwise | None:
+    worths = dict(thought.others)
+    move = max(than, key=lambda one: worths[one])
+    after = game.after(state, move)
+    if game.players != 2 or game.end(after) is not None:
+        return None
+    again = _apart(mind).think(game, after, thoughts)
+    worth = 1 - again.worth
+    return Otherwise(move, again.move, worth, bool(again.certain)) if worth < thought.worth - _LESS / 2 else None
 
 
 def _apart(mind: Mind) -> Mind:
@@ -105,12 +135,18 @@ def in_words(told: Why, called: Callable[[Hashable, bool], str],
         first = "Так я точно выигрываю. "
     else:
         first = ""
-    if not told.hangs:
-        return first or "Ни одна вещь на доске сама этого не решила: по счёту так вышло лучше."
+    other = told.otherwise
+    then = "" if other is None else (
+        f" Если бы я пошёл {goes(other.move)}, ты ответил бы {goes(other.reply)}, и " + (
+            "я бы проиграл." if other.sure and other.worth == 0 else
+            f"мои шансы были бы {round(100 * other.worth)} из 100, а не "
+            f"{round(100 * told.worth)}."))
+    if not told.hangs or told.ends is None and told.ahead < _MUCH:
+        return (first or "Ни одна вещь на доске сама этого не решила: по счёту так вышло "
+                "немного лучше.") + (then if not first else "")
     top = told.hangs[0]
     if top.instead is None:
         return f"{first}Потому что там {called(top.place, top.mine)}."
     others = [h for h in told.hangs[1:3] if h.less > top.less / 2]
     said = f"{first}Из-за вот чего: {', '.join(called(h.place, h.mine) for h in (top, *others))}."
-    return said if top.instead == told.move else (
-        f"{said} Без этого я пошёл бы {goes(top.instead)}.")
+    return said + then

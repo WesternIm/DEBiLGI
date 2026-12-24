@@ -57,3 +57,13 @@ def test_it_is_said_in_words():
     told = why(mind, game, state, mind.think(game, state))
     words = in_words(told, lambda place, mine: f"{'моя' if mine else 'твоя'} {place}", str)
     assert "твоя (0, 0)" in words and "твоя (2, 2)" in words
+
+
+def test_it_tells_what_would_have_come_of_another_move():
+    game, mind = Rows(), Mind(seed=3)
+    state = laid(game, 0, 4, 8)
+    told = why(mind, game, state, mind.think(game, state))
+    assert told.otherwise.sure and told.otherwise.worth == 0
+    assert told.otherwise.move in {2, 6}   # a corner: then the other makes a fork
+    words = in_words(told, lambda place, mine: str(place), str)
+    assert f"Если бы я пошёл {told.otherwise.move}" in words and "я бы проиграл" in words
