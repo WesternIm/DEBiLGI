@@ -27,6 +27,7 @@ _ARGUMENT_ROLES = frozenset(
         "indirect_object",
         "predicate_complement",
         "action_complement",
+        "instrumental",
         "manner",
         "cause",
         "location",
@@ -42,6 +43,7 @@ _CORE_ROLE_ORDER = (
     "direct_object",
     "predicate_complement",
     "action_complement",
+    "instrumental",
     "manner",
     "cause",
     "location",
@@ -839,12 +841,20 @@ def _realize_thought_deterministic(
             "indirect_object",
             "location",
             "topic",
+            "instrumental",
             "manner",
             "comparison",
         )
         if thought.predicate_class == "modal"
         else _CORE_ROLE_ORDER
     )
+    from debilgi.config import own_word_enabled
+
+    if own_word_enabled() and thought.predicate_class == "copular" and {
+            "manner", "predicate_complement"} <= present_roles:
+        # «Петя теперь врач», «Волки иногда добрые»: before what is told of them
+        base_order = tuple(r for role in base_order if role != "manner" for r in (
+            ("manner", role) if role == "predicate_complement" else (role,)))
     if first:
         base_order = (first, *(role for role in base_order if role != first))
     default = tuple(role for role in base_order if role in present_roles)

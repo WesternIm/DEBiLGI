@@ -164,12 +164,8 @@ _CALL = frozenset({"называть", "звать"})  # «Они зовут с�
 
 def _goes_by(thought: ClauseThought, kind: str) -> bool:
     """«Наша группа называет себя волками»"""
-    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-
-    called = _parts(thought)[1].get("unread")
-    return thought.predicate.lemma in _CALL and called is not None and any(
-        r.lemma == kind and r.case == "instrumental" for w in called.head.surface.split()
-        for r in DEFAULT_MORPHOLOGY.parse_word(w))
+    called = _parts(thought)[1].get("instrumental")
+    return thought.predicate.lemma in _CALL and called is not None and called.head.lemma == kind
 
 
 def other_senses(kind: str, known: Iterable[ClauseThought]) -> tuple[set[str], bool]:
@@ -343,6 +339,26 @@ def what_would_tell(one: ConceptArgument, kind: str,
     return replace(is_so, clause_kind="question", focus_role=None, evidence=(), negated=False,
                    response_polarity=None, dependencies=(replace(
                        is_so.dependencies[0], role="subject", argument=one), place))
+
+
+def of_the_others(question: ClauseThought,
+                  known: Iterable[ClauseThought]) -> list[ClauseThought]:
+    """The question put of the others called so: «Волки играют в футбол?» of «наша группа», who
+    call themselves wolves. Not the other way round: what was told of wolves may be of beasts."""
+    known = list(known)
+    one, _ = _parts(question)
+    if one is None or question.focus_role == "subject":
+        return []
+    found = []
+    for call in known:
+        called = _parts(call)[1].get("instrumental")
+        if called is None or not _goes_by(call, called.head.lemma):
+            continue
+        if one.head.lemma == called.head.lemma and not one.postmodifiers:
+            found.append(replace(question, dependencies=tuple(
+                replace(d, argument=_parts(call)[0]) if d.role == "subject" else d
+                for d in question.dependencies)))
+    return found
 
 
 def made_out(question: ClauseThought, known: Iterable[ClauseThought]) -> tuple | None:

@@ -24,6 +24,7 @@ _POINTS_BACK = frozenset({"это", "так", "то"})
 SURE, WHY = "sure", "why"
 
 ASKED = "asked"  # not an answer: the question it put after one
+UNKNOWN = "unknown"  # nor this: what it said it does not know
 TOLD, RULE, FOLLOWS, CARRIED, FELT, RECKONED, SUPPOSED = (
     "told", "rule", "follows", "carried", "felt", "reckoned", "supposed")
 
@@ -87,6 +88,9 @@ def asked_of_it(text: str) -> str | None:
     from debilgi.language.heard_forms import heard
     from debilgi.language.semantic_graph import read_thoughts
 
+    if text.strip().endswith("?") and len(text.split()) <= 2 and yes_or_no(
+            text.replace("?", "")) and not text.casefold().startswith(("да", "ага", "угу")):
+        return SURE  # «Точно?», «А правда?»
     book = heard()
     if book is None or not book.holding or "?" not in text:
         return None

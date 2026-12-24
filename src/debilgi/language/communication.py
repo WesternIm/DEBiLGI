@@ -468,7 +468,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
         if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:
                 if (role, lemma) not in roles and any(
-                    other != role and value == lemma for other, value in roles
+                    # («Что мама режет ножом?»: with what she does it is no other place for it)
+                    other not in {role, "instrumental"} and value == lemma for other, value in roles
                 ):
                     issues.append("question_argument_changed_role")
         if goal.predicate in {None, "быть"}:
@@ -479,7 +480,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
             targets = {lemma for role, lemma in roles if role in {"subject", "direct_object"}}
             qualities = {lemma for role, lemma in roles if role == "predicate_complement"}
             if (subjects.intersection(qualities) and not subjects.intersection(targets)
-                    and not filled):
+                    # («Кто такой Барсик?» — «Твоего кота зовут Барсик.»: a name is no quality)
+                    and claim.predicate.lemma != "называться" and not filled):
                 issues.append("question_subject_became_property")
     return tuple(dict.fromkeys(issues))
 

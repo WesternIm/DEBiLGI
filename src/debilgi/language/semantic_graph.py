@@ -274,7 +274,7 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
     """
     clause = structure.clauses[0]
     index = clause.question_target_index
-    from debilgi.config import thought_whole_line_enabled
+    from debilgi.config import own_word_enabled, thought_whole_line_enabled
 
     if index is None or len(clause.subject_indices) != 1:
         return None
@@ -306,6 +306,14 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
     held = {asked.index, subject.index} | ({after.index} if after is not None and (
         after.part_of_speech == "adjective") else set())
     held |= chain
+    like = []  # (own word) «Что такое чёрная дыра?», «Кто такие белые медведи?»
+    if own_word_enabled():
+        at = subject.index - 1
+        while at > asked.index and at not in held and structure.tokens[
+                at].part_of_speech == "adjective":
+            like.insert(0, _lexeme(structure.tokens[at], perspective, True))
+            held.add(at)
+            at -= 1
     # every other word only opens or links the line («а», «привет»): «кто ты по профессии» or
     # «что за работа» carry more than this reading keeps
     if any(t.index not in held and t.part_of_speech not in {"conjunction", "particle",
@@ -329,7 +337,7 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
         ConceptLexeme("быть", "быть", "verb", (("tense", tense),)),
         (
             SemanticDependency("subject", ConceptArgument(
-                _lexeme(subject, perspective, True), grammatical_case="nominative",
+                _lexeme(subject, perspective, True), tuple(like), grammatical_case="nominative",
                 postmodifiers=_possessor_lexemes(structure.tokens, owned, subject.index))),
             SemanticDependency("predicate_complement", ConceptArgument(
                 ConceptLexeme(asked.lemma, asked.lemma, "pronoun",
@@ -745,7 +753,15 @@ def read_thoughts(
     if not found and (put := _without_slips(text)) is not text:
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
-    return found or _kinds_of_kinds(text, perspective)
+    from debilgi.config import own_word_enabled
+
+    if own_word_enabled():
+        from debilgi.language import by_means
+
+        line = text.text if isinstance(text, StructuredUtterance) else text
+        found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
+    return found
 
 
 _KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
@@ -2452,7 +2468,8 @@ def _told_more(asked: SemanticDependency, held: ConceptArgument) -> bool:
     from debilgi.config import thought_parts_enabled
 
     thing = asked.argument
-    return thought_parts_enabled() and asked.role in {"direct_object", "indirect_object"} and (
+    return thought_parts_enabled() and asked.role in {
+        "direct_object", "indirect_object", "instrumental"} and (
         not thing.modifiers and not thing.postmodifiers and thing.head.part_of_speech == "noun"
         and (thing.head.lemma, thing.preposition) == (held.head.lemma, held.preposition)
         and bool(held.modifiers or held.postmodifiers))

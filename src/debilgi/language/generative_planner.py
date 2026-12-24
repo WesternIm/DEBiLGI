@@ -228,7 +228,7 @@ def read_whole_question(context) -> ClauseThought | None:
     откуда он?», «Где живёт Петя?»), and which part is asked. None when the flag is off, when the
     turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
     agent itself or of what a thing is («Как дела?»): those have their own ways."""
-    from debilgi.config import thought_answer_enabled, thought_parts_enabled
+    from debilgi.config import own_word_enabled, thought_answer_enabled, thought_parts_enabled
     from debilgi.language.no_doer import nobodys
     from debilgi.language.semantic_graph import called, read_thoughts
 
@@ -252,6 +252,15 @@ def read_whole_question(context) -> ClauseThought | None:
                     for d in asked[0].dependencies)):
         # (parts) which one of its kind: «Какое у тебя хобби?», «Какие планы на вечер?»
         return asked[0]
+    if own_word_enabled() and subject is not None and subject.part_of_speech == "noun" and (
+            asked[0].predicate_class == "copular" and any(
+                d.role == asked[0].focus_role == "predicate_complement" and any(
+                    m.lemma == "такой" for m in d.argument.postmodifiers)
+                for d in asked[0].dependencies)):
+        return asked[0]  # (own word) «Что такое соль?»: «Я не знаю, что такое соль»
+    if own_word_enabled() and subject is not None and subject.part_of_speech == "noun" and (
+            asked[0].predicate.lemma == "называться"):
+        return asked[0]  # («Как зовут кота?», «Как называется этот город?»)
     if subject is None or subject.lemma == "я" or not (
             subject.part_of_speech == "pronoun" or called(subject)
             # («как происходит передача тепла?»: a thing that does something is asked of whole)
@@ -2419,6 +2428,19 @@ def _of_others_too(question: ClauseThought, known) -> bool:
         who(answer_thought(c, known.query)) != who(question) for c in known.claims)
 
 
+def _of_the_others(question: ClauseThought, held, single) -> ClauseThought | None:
+    """(own word) «Волки играют в футбол?»: what was told of the others called so, of them."""
+    from debilgi.language.nuances import as_yours, of_the_others
+    from debilgi.language.semantic_graph import moves_on_records
+
+    facts = tuple(t for _, t in held)
+    for other in of_the_others(question, facts):
+        (way, told), *_ = moves_on_records(other, facts, single=single)
+        if way == "answer" and "correction" not in told.evidence:
+            return replace(as_yours(told), clause_kind="statement")
+    return None
+
+
 def _names_one(question: ClauseThought, answer: ClauseThought) -> bool:
     """«Кто тигр?» — «Оля тигр», and not what tigers are."""
     asked, given = ({d.role: d.argument.head.lemma for d in t.dependencies}
@@ -2641,7 +2663,10 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 "reckoned" not in thought.evidence and changed_since(
                     asked[0], [t for _, t in held])):
             return ()  # a part of the story went past: what is left of it gives a wrong number
-    if known and "outlived" not in thought.evidence and not (kind == "answer" and (
+    others = _of_the_others(asked[0], held, single) if (
+        own_word_enabled() and not counting) else None
+    if known and others is None and "outlived" not in thought.evidence and not (
+            kind == "answer" and (
             conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
@@ -2682,6 +2707,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             # («Костя зверь?») a word of his goes with the ones called lions, not with lions
             kind, thought = "guess", replace(found[0], evidence=tuple(
                 "answer_on:" + repr(proposition_key(t)) for t in found[1]) + ("guess",))
+    if others is not None and nuance is None:
+        if kind == "answer" and "correction" not in thought.evidence:
+            nuance = others
+        else:
+            kind, thought = "answer", others
+            goal = replace(goal, subject=(), known_roles=())
     if own_word_enabled() and kind == "answer" and "correction" in thought.evidence:
         from debilgi.language.nuances import rather
 
