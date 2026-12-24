@@ -128,3 +128,11 @@ def test_what_they_are_is_read(line, who, what):
 @pytest.mark.parametrize("line", ["Крылья птицы.", "Утки птицы.", "Вася Орёл."])
 def test_whose_they_are_and_whole_names_tell_no_kind(line):
     assert _read(line) == []
+
+
+def test_who_is_one_is_not_what_they_are():
+    from debilgi.language.generative_planner import _names_one
+
+    question, = _read("Кто тигр?")
+    what, who = _read("Все тигры звери.", "Оля тигр.")
+    assert _names_one(question, who) and not _names_one(question, what)
