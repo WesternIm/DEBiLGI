@@ -58,13 +58,14 @@ def answer(question, *lines):
 
 def test_an_unknown_word_is_the_subject_its_verb_agrees_with(flags):
     (glow,) = read("Зурбы светятся")
-    assert roles(glow) == {"subject": "зурба"}
+    assert roles(glow) in ({"subject": "зурба"}, {"subject": "зурб"})  # («зурбы» is of either)
     (eat,) = read("Глимы едят камни")
     assert roles(eat) == {"subject": "глим", "direct_object": "камень"}
     assert answer("кто светится?", "Зурбы светятся") == "answer"
 
 
-def test_off_the_unknown_word_is_not_read(base):
+def test_off_the_unknown_word_is_not_read(base, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_LOOSE", "0")
     assert read("Зурбы светятся") == ()
 
 

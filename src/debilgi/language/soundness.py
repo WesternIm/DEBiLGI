@@ -25,16 +25,59 @@ _BEING = frozenset({"быть"})
 _ASKED = frozenset({"кто", "что"})
 _OPENING = frozenset({"что", "чтобы", "если", "когда", "пока", "хотя"})
 _BREAKS = frozenset({",", ";", ":", "-", "–", "—", "(", ")"})
+_SO_MANY = frozenset({"несколько", "много", "мало", "немало", "немного", "столько", "сколько"})
 _WORDS = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 
 
 def sound(thoughts, text: str, seen_from=None) -> tuple:
     """Those thoughts of a line that nothing in it speaks against. ``seen_from`` turns a thought
     kept in the hearer's view back to the words of the line («я живу» is kept as «ты живёшь»)."""
-    thoughts = tuple(settled(t) for t in thoughts)
+    thoughts = tuple(_whose_or_how_many(settled(t), text) for t in thoughts)
     faced = tuple(map(seen_from, thoughts)) if seen_from is not None else thoughts
     return tuple(_none_of(t, text) for t, said in zip(thoughts, faced, strict=True)
                  if not any(doubts(said, text, faced)))
+
+
+def _whose_or_how_many(thought, text: str):
+    """«сообщает служба нижней палаты», «стоит несколько сложных задач»: what stands in the
+    genitive right after a thing is that thing's, and after a word for how many it is so many of
+    them; no doing is done to it."""
+    from debilgi.config import thought_loose_enabled
+
+    done = _roles(thought).get("direct_object")
+    if done is None or thought.negated or done.preposition or done.head.part_of_speech != "noun" or (
+            not thought_loose_enabled()):
+        return thought
+    cases = set.intersection(_cases(done.head), *(_cases(m) for m in done.modifiers if _cases(m)))
+    if "accusative" in cases or "genitive" not in cases or any(
+            m.part_of_speech == "number" for m in done.modifiers):
+        return thought
+    words = _WORDS.findall(text.casefold())
+    own = {m.surface.casefold() for m in done.modifiers}
+    at = words.index(w) if (w := done.head.surface.casefold()) in words else 0
+    before = at - 1
+    while before >= 0 and words[before] in own:
+        before -= 1
+    if before < 0:
+        return thought
+    readings = DEFAULT_MORPHOLOGY.parse_word(words[before])
+    left = tuple(d for d in thought.dependencies if d.argument is not done)
+    if words[before] in _SO_MANY:
+        from debilgi.language.productive_nlg import ConceptLexeme, SemanticDependency
+
+        many = replace(done, grammatical_case="nominative", modifiers=(
+            ConceptLexeme(words[before], words[before], "number"), *done.modifiers))
+        role = "direct_object" if "subject" in _roles(thought) else "subject"
+        return replace(thought, dependencies=(SemanticDependency(role, many), *(
+            d for d in left if d.argument.head.surface.casefold() != words[before])))
+    if not any(r.part_of_speech == "noun" for r in readings) or not left:
+        return thought
+    whose = replace(done.head, part_of_speech="as_said", surface=" ".join(
+        w.surface for w in (*done.modifiers, done.head, *done.postmodifiers)))
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=replace(d.argument, postmodifiers=(
+            *d.argument.postmodifiers, whose)))
+        if d.argument.head.surface.casefold() == words[before] else d for d in left))
 
 
 def _none_of(thought, text: str):

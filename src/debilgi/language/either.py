@@ -61,8 +61,8 @@ def _large(half: str) -> str:
 def _apart_in_one(one: ClauseThought, two: ClauseThought, whole: bool) -> bool:
     """The two say the same but for one piece; or each is a clause of its own."""
     if one.clause_kind != "statement" or two.clause_kind != "statement" or (
-            one.negated or two.negated):
-        return False
+            one.negated or two.negated) or "modal" in {one.predicate_class, two.predicate_class}:
+        return False  # («ты можешь петь или читать»: they are free to, the one or the other)
     if whole:
         return True
     if one.predicate.lemma != two.predicate.lemma:

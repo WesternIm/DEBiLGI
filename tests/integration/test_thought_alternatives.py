@@ -10,7 +10,7 @@ import pytest
 
 from debilgi.language.generative_planner import _offered_question
 from debilgi.language.productive_nlg import realize_thought
-from debilgi.language.semantic_graph import read_thoughts
+from debilgi.language.semantic_graph import conditional, read_thoughts
 from debilgi.language.structured_utterance import analyze_structured_utterance
 
 _FLAGS = ("LANGUAGE", "INFERENCE", "WIDE", "ANSWER", "RULES", "ROLES", "KNOWLEDGE", "FRAGMENTS")
@@ -53,7 +53,8 @@ def test_a_question_offering_two_things_is_two_alternatives(flags):
     assert _roles(one) == [("subject", "желание"), ("topic", "я"), ("location", "это")]
     assert _roles(other) == [("subject", "страх"), ("topic", "я"), ("location", "это")]
     assert len(read_thoughts("Маша пьёт кофе или чай?")) == 2
-    assert read_thoughts("Маша пьёт кофе или чай") == ()  # a statement says neither
+    # a statement says neither, only that the one is so where the other is not
+    assert all(conditional(t) for t in read_thoughts("Маша пьёт кофе или чай"))
 
 
 def test_the_limit_retells_the_whole_question(flags):

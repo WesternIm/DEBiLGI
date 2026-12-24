@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable
 
 from debilgi.language.grammar import role
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.own_talk import (
     is_taking,
     may_be_of,
@@ -27,6 +28,7 @@ from debilgi.language.productive_nlg import ClauseThought
 _MOST = 3  # so many new words in a line are still tried
 _WAYS = 12
 _SPEAKERS = {"я", "ты", "мы", "вы"}  # (kept in the hearer's view: «я» is no word of the thought)
+
 
 def read(text: str, reader: Callable[[str], tuple[ClauseThought, ...]]
          ) -> tuple[ClauseThought, ...]:
@@ -41,8 +43,11 @@ def meant(text: str, reader: Callable[[str], tuple[ClauseThought, ...]]) -> dict
 
 def _tried(text: str, reader) -> tuple[dict[str, str], tuple[ClauseThought, ...]]:
     new = new_words(text)
-    words = sorted(w for w in new if " " not in w)
-    if not 0 < len(words) <= _MOST or is_taking():
+    words = sorted(w for w in new if " " not in w and not _slip(w))
+    # (a bit too short to tell anything by its end leaves the line unknown: «Сейлор мун»)
+    short = re.findall(r"\b[а-яё]{2,3}\b", text.casefold())
+    if not 0 < len(words) <= _MOST or is_taking() or not all(
+            map(DEFAULT_MORPHOLOGY.knows, short)):
         return {}, ()
     counted = {w.rpartition(" ")[2]: may_be_of(w) for w in new if " " in w}
     may = [_likely(word, counted.get(word)) for word in words]
@@ -58,15 +63,40 @@ def _tried(text: str, reader) -> tuple[dict[str, str], tuple[ClauseThought, ...]
                  for word, (_, lemma) in zip(words, way, strict=True)}
         with taking(taken):
             if thoughts := reader(text):
-                found.append((_loose_ends(thoughts, text), sum(at for at, _ in way), thoughts,
+                found.append((_ends(thoughts, text, words), sum(at for at, _ in way), thoughts,
                               taken))
     if not found:
         return {}, usual
     loose, _, thoughts, taken = min(found, key=lambda one: one[:2])
     if usual:
         # (as good, it is taken all the same: the word is then one word in every line)
-        return (taken, thoughts) if loose <= _loose_ends(usual, text) else ({}, usual)
-    return ({}, ()) if loose else (taken, thoughts)
+        its = _ends(usual, text, words)
+        return (taken, thoughts) if loose <= its else ({}, usual)
+    return ({}, ()) if loose[0] else (taken, thoughts)
+
+
+def _slip(word: str) -> bool:
+    """«пошол»: a slip away from a word people use, and that one is no thing."""
+    from debilgi.language.loose_reading import _put_right
+
+    meant = _put_right(word)
+    return meant != word and not any(
+        r.part_of_speech == "noun" for r in DEFAULT_MORPHOLOGY.parse_word(meant))
+
+
+def _ends(thoughts: tuple[ClauseThought, ...], text: str, words: list[str]) -> tuple[int, bool]:
+    """What does not hold together, the new words left out of it too; then whether what it is done
+    to stands before who does it («Зуга взял ключ» is told of Зуга, and not of a key)."""
+    line = text.casefold()
+    held = {w for t in thoughts for d in t.dependencies for a in (
+        d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)
+            for w in a.surface.casefold().split()} | {
+                w for t in thoughts for w in t.predicate.surface.casefold().split()}
+    at = [{d.role: line.find(d.argument.head.surface.casefold()) for d in t.dependencies}
+          for t in thoughts]
+    return _loose_ends(thoughts, text) + sum(w not in held for w in words), any(
+        0 <= one.get("direct_object", -1) < one.get("subject", -1) for one in at)
+
 
 def _likely(word: str, counted: tuple[str, ...] | None) -> list[tuple[int, str]]:
     """What it may be a form of, the likeliest first: what most of the forms heard may be of, then
@@ -74,6 +104,7 @@ def _likely(word: str, counted: tuple[str, ...] | None) -> list[tuple[int, str]]
     may = counted or may_be_of(word)
     return list(enumerate(sorted(may, key=lambda lemma: (
         -told_forms(word, lemma), lemma != word, len(lemma), may.index(lemma)))))
+
 
 def _loose_ends(thoughts: tuple[ClauseThought, ...], text: str) -> int:
     """How much of the reading does not hold together as well as it might."""
@@ -89,6 +120,12 @@ def _loose_ends(thoughts: tuple[ClauseThought, ...], text: str) -> int:
         loose += "indirect_object" in roles and "direct_object" not in roles
         loose += thought.predicate.surface.casefold() not in text.casefold() and (
             thought.predicate_class != "copular")
+        # («Сейлор мун»: a whole name, and no one is told to be a Moon)
+        loose += thought.predicate_class == "copular" and any(
+            d.role == "predicate_complement" and (names := [
+                "Name" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(
+                    d.argument.head.surface) if r.case == "nominative"]) and all(names)
+            for d in thought.dependencies)
         if thought.predicate_class == "copular":  # («@ann спасибо роднулька»: and who thanks?)
             held = {w for d in thought.dependencies for a in (
                 d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)
@@ -97,5 +134,6 @@ def _loose_ends(thoughts: tuple[ClauseThought, ...], text: str) -> int:
                 "preposition", "conjunction"} and w != thought.predicate.surface.casefold()
                          for w in re.findall(r"[а-яё]+", text.casefold()))
     return loose
+
 
 __all__ = ["meant", "read"]
