@@ -413,3 +413,28 @@ def test_what_was_bought_for_so_much_is_not_told_of_another_amount():
 
     assert asked_of("Сколько груш купила Оля на 6 рублей?") == ("answer", ["на 6 рублей"])
     assert asked_of("Сколько груш купила Оля на 60 рублей?")[0] == "unknown"
+
+
+@pytest.mark.parametrize("story, question, answer", [
+    ("Тетрадь стоит 40 рублей.", "Сколько тетрадей можно купить на 100 рублей?", 2),
+    ("Тетрадь стоит 40 рублей.", "Сколько тетрадей можно купить на 120 рублей?", 3),
+    ("Билет стоит 300 рублей.", "Сколько билетов можно купить на 200 рублей?", 0),
+    ("3 билета стоят 900 рублей.", "Сколько билетов можно купить на 1500 рублей?", 5),
+    ("3 билета стоят 900 рублей.", "Сколько стоит один билет?", 300),
+])
+def test_the_most_there_can_be(story, question, answer):
+    from debilgi.reckoning.asked import lesson, told_in
+
+    known = lesson()
+    assert known.stories.answer(*told_in(story, question, known.numbers)) == answer
+
+
+def test_what_does_not_come_out_even_is_not_told_of_each():
+    from debilgi.reckoning.asked import lesson, told_in
+    from debilgi.reckoning.stories import CannotBe
+
+    known = lesson()
+    assert known.stories.most == {"можно"}
+    with pytest.raises(CannotBe):
+        known.stories.answer(*told_in(
+            "7 яблок раздали 2 детям поровну.", "Сколько яблок получил каждый?", known.numbers))

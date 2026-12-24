@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+from debilgi.language.applied import _EVERY
 from debilgi.language.joined import TOLD_TOGETHER
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.time_spans import _CALENDAR
@@ -1509,7 +1510,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
                         e.startswith(TOLD_TOGETHER) for e in thought.evidence):
                 yield f"past_a_comma:{role}"  # «не соблюдались нормы, непорядок»
     told = roles.get("predicate_complement")
-    if told is not None and _named(told.head) and _named(subject.head) and any(
+    if told is not None and _named(told.head) and _named(subject.head) and not any(
+            m.lemma in _EVERY for m in subject.modifiers) and any(
             t.surface.casefold() == subject.head.surface.casefold()
             and after.surface.casefold() == told.head.surface.casefold()
             for t, after in zip(tokens, tokens[1:], strict=False)):

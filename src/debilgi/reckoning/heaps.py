@@ -53,6 +53,22 @@ class Way:
             return None
         return (self.quick or self.slow)(a, b)
 
+    def nearest(self, a: int | None, b: int | None) -> int | None:
+        """Where nothing gives just so many when done (100 by forties), the most that is not too
+        many. A way that undoes no other has no such."""
+        if a is None or b is None or self.made != "undone" or (exact := self(a, b)) is not None:
+            return None if a is None or b is None or self.made != "undone" else exact
+        done = [self.of(x, b) for x in (0, 1)]
+        if None in done or not done[0] <= a or done[0] >= done[1]:
+            return None  # it does not grow
+        low, high = 0, 1
+        while self.of(high, b) <= a:
+            low, high = high, high * 2
+        while high - low > 1:
+            half = (low + high) // 2
+            low, high = (half, high) if self.of(half, b) <= a else (low, half)
+        return low
+
 
 def _over(step: Callable[[int], int | None], made: str) -> Way:
     def do(a: int, b: int) -> int | None:
@@ -139,6 +155,11 @@ class Tree:
         if self.way is None:
             return int(self.name) if self.name.isdigit() else given.get(self.name)
         return self.way(self.left(given), self.right(given))
+
+    def nearest(self, given: Mapping[str, int]) -> int | None:
+        """What it gives, or the most that is not too many (``Way.nearest``)."""
+        return self(given) if self.way is None else self.way.nearest(
+            self.left(given), self.right(given))
 
     @property
     def names(self) -> tuple[str, ...]:

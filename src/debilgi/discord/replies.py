@@ -173,6 +173,15 @@ def _asks_of_the_person(plan, event) -> bool:
         for d in question.dependencies)
 
 
+def _whole_reason_asked(plan) -> bool:
+    """(``DEBILGI_THOUGHT_PARTS``) the question was read whole and it is its cause that is not
+    known: that is said as «Кто ушёл?» gets it, instead of nothing («Почему нельзя курить?»)."""
+    from debilgi.config import thought_parts_enabled
+
+    question = getattr(plan.knowledge_limit, "question", None)
+    return thought_parts_enabled() and question is not None and question.focus_role == "cause"
+
+
 def _habit_surprise(proposals) -> tuple:
     """(``DEBILGI_THOUGHT_HABITS``) the surprise of a turn that went against a habit, as a
     state feature: how sure the expectation was."""
@@ -2143,7 +2152,8 @@ class SafeMentionReplyService:
                                     and proposal.plan.status == "express_limit"
                                     and response_requirement(context.prompt) == "explain_reason"
                                     and (_asks_of_the_person(proposal.plan, event)
-                                         or _told_here(proposal.plan, context)))
+                                         or _told_here(proposal.plan, context)
+                                         or _whole_reason_asked(proposal.plan)))
                                 else "review_prior_claim"
                                 if proposal.operation == "verify_reported_position"
                                 and not proposal.premises
