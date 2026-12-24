@@ -1112,12 +1112,12 @@ def _read_whole(text, *, perspective: str, heard, before) -> tuple[ClauseThought
                                  _said_to_speaker, perspective)
     if thoughts and thought_parts_enabled():
         from debilgi.language.left_out import as_told, by_the_same, each_clause, said_through
-        from debilgi.language.line_core import things_not_names
+        from debilgi.language.line_core import of_its_gender, things_not_names
         from debilgi.language.soundness import sound
         from debilgi.language.unread_parts import nothing_lost, of_several, owed
 
         line = text.text if isinstance(text, StructuredUtterance) else text
-        thoughts = tuple(things_not_names(t, line) for t in thoughts
+        thoughts = tuple(of_its_gender(things_not_names(t, line)) for t in thoughts
                          if not _named_before(t, line))
         # what an answer or «а ты?» says is on the record of the turn before, not in its words
         recalled = tuple(t for t in thoughts if any(e.startswith("ellipsis") for e in t.evidence))
