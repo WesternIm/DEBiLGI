@@ -5922,7 +5922,10 @@ def extract_meanings(
                 from debilgi.language.soundness import settled, sound
 
                 thoughts = tuple(map(settled, thoughts))
-                told = {proposition_key(t) for t in kept}
+                told = {proposition_key(t): t for t in kept}
+                # («кот съел рыба»: taken to say so, it is kept as what it was taken for)
+                thoughts = tuple(told[k] if (k := proposition_key(t)) in told and (
+                    "guess" in told[k].evidence) else t for t in thoughts)
                 thoughts = tuple(t for t in thoughts if proposition_key(t) in told or sound(
                     (t,), sentence, turned_thought if perspective == "user" else None))
                 # («…, а Рома купил»: what the first clause says for the second is told too)

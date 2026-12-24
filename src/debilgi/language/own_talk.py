@@ -49,17 +49,20 @@ _ASKING_LINES = 3000  # at most so many lines a night are read for what they ask
 _NOT_SAID = re.compile(r"<[@#:][^>]*>|https?://\S+|```.*?```|`[^`]*`", re.DOTALL)
 
 _SERVER: ContextVar[int | None] = ContextVar("server", default=None)
+# (when the layer was last written, looked up once for what is read together)
+_WRITTEN: ContextVar[dict | None] = ContextVar("written", default=None)
 _TRIED: ContextVar[Layer | None] = ContextVar("tried", default=None)  # one at its exam
 
 
 @contextmanager
 def heard_on(guild_id: int | None) -> Iterator[None]:
     """What is read inside is read as said on this server."""
-    token = _SERVER.set(guild_id)
+    token, once = _SERVER.set(guild_id), _WRITTEN.set({})
     try:
         yield
     finally:
         _SERVER.reset(token)
+        _WRITTEN.reset(once)
 
 
 def enabled() -> bool:
@@ -75,10 +78,15 @@ def voice() -> tuple | None:
     guild_id = _SERVER.get()
     if guild_id is None or not enabled():
         return None
+    if (known := _WRITTEN.get()) is not None and "at" in known:
+        return known["at"]
     try:
-        return int(guild_id), layers_path(guild_id).stat().st_mtime_ns
+        at = int(guild_id), layers_path(guild_id).stat().st_mtime_ns
     except OSError:
-        return None
+        at = None
+    if known is not None:
+        known["at"] = at
+    return at
 
 
 def by_voice(maxsize: int) -> Callable:
@@ -353,6 +361,8 @@ def keep(guild_id: int, new: Layer | None) -> None:
     had = _read(path) or []
     rows = had[1:] if new is None else [new.__dict__, *had][:KEPT_LAYERS]
     _write(path, rows)
+    if (known := _WRITTEN.get()) is not None:
+        known.clear()
 
 
 # --- the exam ---------------------------------------------------------------------------------

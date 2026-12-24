@@ -1988,6 +1988,8 @@ def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
     nothing answers it, the told line that has the answer in it word for word; where there are
     things to choose from, the one of them that it names."""
     from debilgi.language import asking
+    from debilgi.language.loose_reading import LOOSE
+    from debilgi.language.semantic_graph import read_thoughts
     from debilgi.reckoning.written import as_answer
 
     asked, goal = context.asked, reader_goal(context.structure)
@@ -2011,7 +2013,9 @@ def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
         if (option := _that_is_so(context)) is not None:
             return said(f"{option.mark} {option.text}")
     if asked.told is not None and not any(
-            p.plan.status == "inform" and "guess" not in p.plan.claim.evidence
+            p.plan.status == "inform" and ("guess" not in p.plan.claim.evidence or any(
+                # («вася пошёл школа»: what it was taken to say, not the line over again)
+                LOOSE in t.evidence for t in read_thoughts(asked.told.line, perspective="user")))
             for p in planned.proposals) and not _is_no_more(context, asked.told.line):
         return said(asked.told.line.strip())
     return planned
