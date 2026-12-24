@@ -101,6 +101,7 @@ class Clause:
     sure: float = 1.0
     state: bool = False  # the doing is what someone is («ты добрый», «ты добрый человек»)
     kinds: tuple[str, ...] = ()  # of a state: what stands before it («добрый» человек)
+    act: str | None = None  # the concept done, where the same word also names what someone is
 
 
 # --- Russian, the language the agent reads already: its own table of marks -----------------
@@ -483,6 +484,7 @@ class LanguageMarks:
         self.helpers: set[str] = set()  # words of the lesson with no meaning of their own
         self._deeds: set[str] = set()  # the concepts told as a doing
         self._nobody = _NOBODY
+        self._not: _Cues | None = None
         self._denies: set[str] = set()  # the concept that turns a line round («не»)
         self._by_word = False  # it is always a word that turns it
         self._little: set[str] = set()  # the concepts that only help others («не»)
@@ -757,12 +759,14 @@ class LanguageMarks:
                           if label and label[0] in _VERBAL), None)
             inside, end = self._whole_marks(line.tokens, doing, telling.state)
             negation.append((inside, "not" if telling.negated else "yes"))
-            if doing is not None:
-                turned[line.tokens[doing].casefold()].add(telling.negated)
             if telling.tense:
                 time.append((end, telling.tense))
-                if doing is not None:
-                    timed[line.tokens[doing].casefold()].add(telling.tense)
+            # a doing may be told by two words («сатып алды»), and either may be the one read as it
+            for token, label in zip(line.tokens, line.labels, strict=True):
+                if label and label[0] in _VERBAL and not telling.state:  # (a state holds no «not»)
+                    turned[token.casefold()].add(telling.negated)
+                    if telling.tense:
+                        timed[token.casefold()].add(telling.tense)
         self._not, self._time = _Cues(negation), _Cues(time)
         self._turned = {form: next(iter(ways)) for form, ways in turned.items() if len(ways) == 1}
         self._timed = {form: next(iter(times)) for form, times in timed.items() if len(times) == 1}
@@ -842,6 +846,10 @@ class LanguageMarks:
                         (self._takes[deed, role] for deed in deeds), default=0))
                         for role in self.roles_known]
                     share = share / share.sum()
+                if self._only_denies(token):
+                    share = share * [0.0 if role in _VERBAL else 1.0 for role in self.roles_known]
+                    share = share / share.sum() if share.sum() else self._shares(
+                        tokens, index, doings)
                 shares.append(share)
                 result.append(token)
         agreed = self._agreed(shares)
@@ -903,6 +911,12 @@ class LanguageMarks:
             # among the doings alone a shorter beginning is enough («же-ді», «же-йді»)
             concept = self._nearest(word, {form: said for form, said in self.means.items()
                                            if said in self._deeds}, short=True)
+        if concept is None:
+            # a word that asks is short and takes the endings of what it asks for («не», «нені»)
+            asks = {self.means[form] for form in self._asks if form in self.means
+                    and word.startswith(form) and len(word) - len(form) in {1, 2}
+                    and self.forms._ending(word[len(form):])}
+            concept = next(iter(asks)) if len(asks) == 1 else None
         if role == "doing" and concept is not None and concept not in self._deeds:
             deeds = self.senses(word) & self._deeds
             # («sell» is nearer to «seller», but what is done is «sold»)
@@ -964,16 +978,28 @@ class LanguageMarks:
                 r != "doing" or w == doing)):
             return None
         tokens = self.words(line)
-        state = self.concept(doing, "doing") in self.states
+        state, act = self.concept(doing, "doing") in self.states, None
+        if state and any(r in {"what", "to", "from"} for _, r in said):
+            # to be something is done to nothing: «what does mother cook» is no «mother is a cook»
+            acts = self.senses(doing) & self._deeds - self.states
+            act = next(iter(acts)) if len(acts) == 1 else None
+            state = act is None
         inside, end = self._whole_marks(tokens, tokens.index(doing), state)
         said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
-            doing, said, state=state, kinds=kinds,
+            doing, said, state=state, kinds=kinds, act=act,
             # a word matched to «not» itself says it, however few the lines it was met in
-            negated=not self._by_word and self._is_turned(doing, inside) or any(
+            negated=not self._by_word and (
+                self._not.strongest(inside) == "not" if state
+                else self._is_turned(doing, inside)) or any(
                 w != doing and self.concept(w) in self._denies for w in spoken),
             tense=None if state else self._timed.get(doing.casefold()) or self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))
+
+    def _only_denies(self, word: str) -> bool:
+        """Whether a word is there to say «not» and says no more («емессің»)."""
+        return self._not is not None and len(word) > 2 and self._not.cues.get(
+            ("begins", word.casefold()[:4]), (0, ""))[1] == "not" and self.concept(word) is None
 
     def _helping(self, word: str) -> bool:
         """A helper of the lesson, or another form of one («емес», «емессің»)."""
@@ -1082,8 +1108,11 @@ def scene(clause: Clause, lexeme_of, openings: dict[str, str], place=None
         owner, kinds = (), []
     if owner or kinds:
         return None  # a word that belongs to nothing here: the line says more than is read
+    done = lexeme_of(clause.doing, "doing")
+    if clause.act:
+        done = replace(done, lemma=clause.act)
     return ClauseThought(
-        predicate=replace(lexeme_of(clause.doing, "doing"), features=(
+        predicate=replace(done, features=(
             ("tense", clause.tense),) if clause.tense else ()),
         dependencies=tuple(dependencies), negated=clause.negated,
         clause_kind="question" if clause.asking else "statement", focus_role=focus,
