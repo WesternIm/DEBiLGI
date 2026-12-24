@@ -136,6 +136,22 @@ def _ways(doing: ClauseThought) -> list[tuple]:
     return list(dict.fromkeys(ways))
 
 
+def _in_each_form(doing: ClauseThought) -> list[ClauseThought]:
+    """The doing, and as it is when a place whose form is of several cases («зашёл в кафе», «пошла
+    в поле») stands in another of them."""
+    place = _said_of(doing).get("location")
+    if place is None or not place.preposition:
+        return [doing]
+    lemma, own = place.head.lemma, _case(place)
+    others = dict.fromkeys(
+        c for r in DEFAULT_MORPHOLOGY.parse_word(place.head.surface.casefold())
+        if r.lemma == lemma and (c := r.features().get("case")) in {"accusative", "prepositional"}
+        and c != own)
+    return [doing, *(replace(doing, dependencies=tuple(
+        replace(d, argument=replace(place, grammatical_case=case)) if d.role == "location" else d
+        for d in doing.dependencies)) for case in others)]
+
+
 @dataclass(frozen=True)
 class Lesson:
     known: dict  # way of telling → doing → what follows
@@ -147,7 +163,7 @@ class Lesson:
         """What follows of a doing (``None`` in it: nothing does), and whether that is only a
         guess; ``None`` where no such doing was met."""
         guess = None
-        for way in _ways(doing):
+        for way in dict.fromkeys(w for told in _in_each_form(doing) for w in _ways(told)):
             by = self.known.get(way)
             if by is None:
                 continue
@@ -163,6 +179,12 @@ class Lesson:
             if guess is None and (near := _by_use(doing.predicate.lemma, by)) is not None:
                 guess = near
         return None if guess is None else (guess, True)
+
+    def puts(self, verb: str) -> bool:
+        """Whether what it is done to was met to be at the place told with it afterwards."""
+        return any(isinstance(f := by.get(verb), After) and not f.negated and (
+            {p.of for p in f.places} == {"direct_object", "location"})
+                   for by in self.known.values())
 
 
 def _by_use(verb: str, known: dict) -> After | None:
@@ -308,6 +330,16 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
                     d.role in {"condition", "unread"} for d in fact.dependencies)
                 or (found := known.after(fact, alike)) is None and not _done_to(fact, out)):
             continue
+        told = fact
+        if (found is None or found[1]) and known.puts(fact.predicate.lemma) and (
+                (had := _said_of(fact)).keys() >= {"subject", "direct_object"}
+                and "location" not in had):
+            # «Лена оставила книгу»: where it was done is not told, so it was where she was; and
+            # «поставила чашку» leaves it somewhere, but no more with her
+            told, found = _done_here(fact, out, known)
+            if found is None:
+                out = [t for t in out if _whereabouts(t) != had["direct_object"].head.lemma]
+                continue
         after, guess = found or (_NOTHING, True)
         if after is _NOTHING:
             if guess:  # what such a doing leaves is not known: what was so of it may be no more
@@ -333,12 +365,26 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
                 stood = {}
             out += [replace(t, negated=True, evidence=marks) for t in stood.values()
                     if not t.negated]
-        elif (state := _made(after, fact)) is not None:
+        elif (state := _made(after, told)) is not None:
             if not state.negated and (thing := _whereabouts(state)):
                 out = [t for t in out if _whereabouts(t) != thing or t.negated]
             out.append(replace(state, evidence=marks, confidence=fact.confidence))
         out = _with_those_along(out, known, marks)
     return tuple(out)
+
+
+def _done_here(doing: ClauseThought, states, known: Lesson) -> tuple:
+    """The doing with the place its doer is known to be at, and what follows of it so told."""
+    doer = _said_of(doing)["subject"].head.lemma
+    here = next((_parts(t)[1] for t in reversed(states) if _whereabouts(t) == doer
+                 and _tie(t)[0] == "location" and not t.negated), None)
+    if here is None:
+        return doing, None
+    told = replace(doing, dependencies=(*doing.dependencies, SemanticDependency("location", here)))
+    found = known.after(told if here.preposition else replace(told, dependencies=(  # «дома»
+        *doing.dependencies, SemanticDependency("location", replace(
+            here, preposition="в", grammatical_case="prepositional")))))
+    return told, None if found is None or found[1] or found[0] is _NOTHING else (found[0], True)
 
 
 def _done_to(doing: ClauseThought, states) -> bool:
@@ -405,7 +451,8 @@ def _made(after: After, fact: ClauseThought) -> ClauseThought | None:
             places.append(SemanticDependency(place.role, place.word))
             continue
         thing = had.get(place.of)
-        if thing is None or thing.head.part_of_speech not in {"noun", "proper_noun", "pronoun"}:
+        if thing is None or thing.head.part_of_speech not in {
+                "noun", "proper_noun", "pronoun"} and thing.preposition is not None:
             return None
         places.append(SemanticDependency(place.role, _put(thing, place)))
     return replace(after.like, dependencies=tuple(places), negated=after.negated,
@@ -414,6 +461,8 @@ def _made(after: After, fact: ClauseThought) -> ClauseThought | None:
 
 def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
     """The thing in the form of the place it takes («в сад» → «в саду»)."""
+    if thing.head.part_of_speech == "adverb":
+        return thing  # «дома»
     of = dict(thing.head.features)
     number = of.get("number") or "singular"
     case = place.case or "nominative"

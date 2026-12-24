@@ -343,3 +343,98 @@ def test_a_persons_other_lines_are_no_part_of_the_story():
 def test_what_was_done_with_it_since_makes_the_amount_told_unknown(since, changed):
     (question,) = read("Сколько груш у Пети?")
     assert asked.changed_since(question, [*read("У Пети 10 груш."), *read(since)]) is changed
+
+
+@pytest.mark.parametrize("story, question, wanted", [
+    ("Один билет стоит 300 рублей.", "Сколько рублей стоят 3 билета?", "900"),
+    ("Билет стоит 300 рублей.", "Сколько стоят 5 билетов?", "1500"),
+    ("Один ящик весит 12 килограммов.", "Сколько весят 7 ящиков?", "84"),
+    ("В одной коробке 6 яиц.", "Сколько яиц в 4 коробках?", "24"),
+    ("На одной полке 9 книг.", "Сколько книг на шести полках?", "54"),
+    # how many so much is enough for
+    ("Один билет стоит 300 рублей.", "Сколько билетов можно купить на 900 рублей?", "3"),
+    ("Булка стоит 40 рублей.", "Сколько булок можно купить за 200 рублей?", "5"),
+    # so many of them together: one is found first
+    ("3 билета стоят 900 рублей.", "Сколько стоит один билет?", "300"),
+    ("3 билета стоят 900 рублей.", "Сколько стоят 5 билетов?", "1500"),
+    ("В 5 пакетах 40 конфет.", "Сколько конфет в 3 пакетах?", "24"),
+    ("7 тетрадей стоят 420 тенге.", "Сколько стоит одна тетрадь?", "60"),
+    # what another thing costs, or how many someone has, is nothing to it
+    ("Хлеб стоит 200 тенге. Молоко стоит 400 тенге.", "Сколько стоят 3 хлеба?", "600"),
+    ("У Пети 3 билета. Билет стоит 100 рублей.", "Сколько стоят 5 билетов?", "500"),
+    ("Пачка чая стоит 500 тенге.", "Сколько стоят 4 пачки чая?", "2000"),
+    # doings that do not go alike for each, sums that do not come out, other things
+    ("3 мальчика съели 6 яблок.", "Сколько яблок съели 5 мальчиков?", "?"),
+    ("3 мальчика съели 6 яблок.", "Сколько яблок съел один мальчик?", "?"),
+    ("2 кошки спят 5 часов.", "Сколько часов спят 4 кошки?", "?"),
+    ("3 билета стоят 901 рубль.", "Сколько стоят 5 билетов?", "?"),
+    ("Хлеб стоит 200 тенге. Хлеб стоит 300 тенге.", "Сколько стоят 3 хлеба?", "?"),
+    ("Красный шар стоит 20 рублей. Синий шар стоит 30 рублей.", "Сколько стоят 2 шара?", "?"),
+    ("В одной коробке 6 яиц.", "Сколько яиц в 3 корзинах?", "?"),
+])
+def test_what_several_come_to_by_what_one_does(story, question, wanted):
+    assert solve(asked.lesson().stories, story, question) == wanted
+
+
+@pytest.mark.parametrize("line, doer, done_to", [
+    ("3 мальчика съели 6 яблок.", "мальчик", "яблоко"),
+    ("3 яблока весят 900 граммов.", "яблоко", "грамм"),
+    ("Сколько яблок съели 3 мальчика?", "мальчик", "яблоко"),
+    ("Сколько мальчиков съели 6 яблок?", "мальчик", "яблоко"),
+])
+def test_of_two_counted_things_one_does_it(line, doer, done_to):
+    (thought,) = read(line)
+    assert {d.role: d.argument.head.lemma for d in thought.dependencies} == {
+        "subject": doer, "direct_object": done_to}
+
+
+def test_a_form_of_two_verbs_is_the_one_that_tells_so_much():
+    assert [t.predicate.lemma for t in read("3 билета стоят 900 рублей.")] == ["стоить"]
+    assert [t.predicate.lemma for t in read("3 машины стоят во дворе.")] == ["стоять"]
+
+
+@pytest.mark.parametrize("line", [
+    "Сколько груш купила Оля на 60 рублей?", "Сколько билетов можно купить на 900 рублей?"])
+def test_the_other_amount_stays_in_the_question(line):
+    (thought,) = read(line)
+    assert thought.clause_kind == "question" and thought.focus_role == "direct_object"
+    assert [d.argument.head.surface for d in thought.dependencies if d.role == "unread"] == [
+        "на 60 рублей" if "60" in line else "на 900 рублей"]
+
+
+def test_what_was_bought_for_so_much_is_not_told_of_another_amount():
+    from debilgi.language.semantic_graph import moves_on_records
+
+    facts = tuple(read("Оля купила 3 груши на 6 рублей."))
+
+    def asked_of(line):
+        kind, thought = moves_on_records(read(line)[0], facts, single=frozenset())[0]
+        return kind, [d.argument.head.surface for d in thought.dependencies if d.role == "unread"]
+
+    assert asked_of("Сколько груш купила Оля на 6 рублей?") == ("answer", ["на 6 рублей"])
+    assert asked_of("Сколько груш купила Оля на 60 рублей?")[0] == "unknown"
+
+
+@pytest.mark.parametrize("story, question, answer", [
+    ("Тетрадь стоит 40 рублей.", "Сколько тетрадей можно купить на 100 рублей?", 2),
+    ("Тетрадь стоит 40 рублей.", "Сколько тетрадей можно купить на 120 рублей?", 3),
+    ("Билет стоит 300 рублей.", "Сколько билетов можно купить на 200 рублей?", 0),
+    ("3 билета стоят 900 рублей.", "Сколько билетов можно купить на 1500 рублей?", 5),
+    ("3 билета стоят 900 рублей.", "Сколько стоит один билет?", 300),
+])
+def test_the_most_there_can_be(story, question, answer):
+    from debilgi.reckoning.asked import lesson, told_in
+
+    known = lesson()
+    assert known.stories.answer(*told_in(story, question, known.numbers)) == answer
+
+
+def test_what_does_not_come_out_even_is_not_told_of_each():
+    from debilgi.reckoning.asked import lesson, told_in
+    from debilgi.reckoning.stories import CannotBe
+
+    known = lesson()
+    assert known.stories.most == {"можно"}
+    with pytest.raises(CannotBe):
+        known.stories.answer(*told_in(
+            "7 яблок раздали 2 детям поровну.", "Сколько яблок получил каждый?", known.numbers))

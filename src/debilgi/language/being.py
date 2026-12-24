@@ -164,6 +164,21 @@ def _how_many(line: _Line, i: int, asks: bool):
         grammatical_case="nominative"), at + 1 + (of is not None)
 
 
+def _so_many_in(line: _Line, i: int, case: str):
+    """«в 4 коробках», «на двух полках»: a thing with its number, where something is."""
+    from debilgi.config import thought_numbers_enabled
+
+    word = line.word(i)
+    if not thought_numbers_enabled() or not word.isdigit() and line.reading(
+            i, lambda r: "NUMR" in r.grammemes and r.case == case) is None or (
+            found := line.thing(i + 1, case)) is None or dict(
+                found[0].head.features).get("number") != "plural":
+        return None
+    said = line.reading(i, lambda r: "NUMR" in r.grammemes and r.case == case)
+    count = ConceptLexeme(said.lemma if said else word, word, "number")
+    return replace(found[0], modifiers=(count, *found[0].modifiers)), found[1]
+
+
 def _place(line: _Line, i: int):
     """A piece that says where → (argument, next)."""
     from debilgi.language.time_spans import _CALENDAR
@@ -174,7 +189,7 @@ def _place(line: _Line, i: int):
         return _word(word), i + 1
     prep = _SPELLED.get(word, word)
     if prep in _WHERE:
-        found = line.thing(i + 1, _WHERE[prep])
+        found = _so_many_in(line, i + 1, _WHERE[prep]) or line.thing(i + 1, _WHERE[prep])
         if found and found[0].head.lemma not in _CALENDAR | _NOTHING:
             return replace(found[0], preposition=prep), found[1]
         return None
@@ -208,6 +223,8 @@ def _pieces(line: _Clause) -> ClauseThought | None:
              "кому": ("whom", "indirect_object")}
     while i < size:
         word = line.word(i)
+        if (short := line.reading(i, lambda r: r.lemma in _DAY)) is not None:
+            word = short.lemma  # («щас», «седня»)
         if word == "не" and not told.negated:
             told.negated, i = True, i + 1
             continue

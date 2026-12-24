@@ -215,3 +215,33 @@ def test_where_it_lay_once_it_need_not_be_now(story):
 def test_a_plural_of_two_words_is_of_the_one_someone_is_told_to_be():
     assert answer("Все вороны чёрные. Карл — ворон.", "Карл чёрный?") == ("answer", "карл чёрный")
     assert answer("Все вороны чёрные. Карл — ворона.", "Карл чёрный?")[0] == "answer"
+
+
+@pytest.mark.parametrize("story, said", [
+    ("Лена взяла книгу.|Лена пошла в парк.|Лена оставила книгу.|Лена пошла в школу.",
+     "книга в парке"),
+    ("Лена взяла книгу.|Лена пришла домой.|Лена забыла книгу.|Лена пошла в школу.",
+     "книга дома"),
+    ("Лена взяла книгу.|Лена зашла в кафе.|Лена оставила книгу.|Лена вышла из кафе.",
+     "книга в кафе"),
+])
+def test_where_a_doing_was_done_is_where_its_doer_was(story, said):
+    assert answer(story, "Где книга?") == ("guess", said)
+    assert answer(story, "У кого книга?")[0] == "unknown"
+
+
+def test_what_was_put_somewhere_goes_no_further_with_one():
+    story = "Лена взяла чашку.|Лена пошла в сад.|Лена поставила чашку.|Лена пошла в парк."
+    assert answer(story, "Где чашка?")[0] == "unknown"
+    assert answer(story.replace("поставила", "увидела"), "Где Лена?") == (
+        "answer", "лена в парке")
+
+
+@pytest.mark.parametrize("line, gender", [
+    ("Мурка серая.", "feminine"), ("Мурка кошка.", "feminine"), ("Мурка уснула.", "feminine"),
+    ("Мурка серый.", "masculine"), ("Мурка врач.", "masculine"),
+])
+def test_what_agrees_with_an_unknown_name_tells_its_gender(line, gender):
+    (thought,) = read_thoughts(line, perspective="other")
+    of = next(d.argument.head for d in thought.dependencies if d.role == "subject")
+    assert dict(of.features)["gender"] == gender

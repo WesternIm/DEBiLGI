@@ -1531,9 +1531,10 @@ class PropositionMemory:
         canon = await LexiconService.for_meaning(self._database).canonical_lemmas(event.guild_id)
         unique = {}
         if thought_parts_enabled():
-            from debilgi.language.line_core import things_not_names
+            from debilgi.language.line_core import of_its_gender, things_not_names
 
-            thoughts = [things_not_names(t, _written(event) or structure.text) for t in thoughts]
+            thoughts = [of_its_gender(things_not_names(t, _written(event) or structure.text))
+                        for t in thoughts]
         for thought in thoughts:
             # Legacy thoughts already use the reader's grammatical perspective.
             # Bind only explicit participant pronouns; never map an unknown 'ты'
@@ -1589,9 +1590,11 @@ class PropositionMemory:
                     (d.argument for d in thought.dependencies if d.role == "subject"), None
                 )
                 if subject is None and thought_being_enabled():
-                    # (being) no one does «холодно»: it is told of whom or where
+                    # (being) no one does «холодно»: it is told of whom or where, and
+                    # «окно можно открыть» of what may be opened
                     subject = next((d.argument for role in ("indirect_object", "location",
-                                                            "predicate_complement")
+                                                            "predicate_complement",
+                                                            "direct_object")
                                     for d in thought.dependencies if d.role == role), None)
                 if subject is None:
                     continue

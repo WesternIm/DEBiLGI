@@ -522,6 +522,8 @@ def _pieces(text: str, structure):
 
     starts, tokens = _token_starts(structure), structure.tokens
     doings = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    if not doings and sum("INFN" in t.grammemes for t in tokens) == 1:
+        doings = [t for t in tokens if t.part_of_speech == "predicate"]  # «хлеб можно купить»
     # «дверь закрыта ключом», «понятие было введено Петровым»: what was done is the doing
     undergone = [t for t in tokens if "PRTS" in t.grammemes] if not any(
         t.lemma != "быть" for t in doings) else []

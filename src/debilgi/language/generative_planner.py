@@ -229,6 +229,7 @@ def read_whole_question(context) -> ClauseThought | None:
     turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
     agent itself or of what a thing is («Как дела?»): those have their own ways."""
     from debilgi.config import thought_answer_enabled, thought_parts_enabled
+    from debilgi.language.no_doer import nobodys
     from debilgi.language.semantic_graph import called, read_thoughts
 
     text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
@@ -238,6 +239,8 @@ def read_whole_question(context) -> ClauseThought | None:
     if len(asked) != 1 or asked[0].focus_role is None:
         return None
     subject = next((d.argument.head for d in asked[0].dependencies if d.role == "subject"), None)
+    if thought_parts_enabled() and nobodys(asked[0]):
+        return asked[0]  # (parts) with nobody for it: «Кому пришлось уйти?», «Что можно открыть?»
     if subject is not None and subject.lemma == "я" and thought_parts_enabled():
         # (parts) of the agent itself too: «Ты откуда?», «На каком факультете ты учишься?»
         return asked[0]
@@ -256,6 +259,21 @@ def read_whole_question(context) -> ClauseThought | None:
             and asked[0].focus_role != "subject"):
         return None
     return asked[0]
+
+
+def _whether_nobodys(context) -> ClauseThought | None:
+    """(``DEBILGI_THOUGHT_PARTS``) «Можно открыть окно?», «Маше надо идти домой?»: the one doing
+    with nobody for it that a turn asks yes or no of."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.no_doer import nobodys
+    from debilgi.language.semantic_graph import read_thoughts
+
+    text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
+    if not thought_parts_enabled() or not text:
+        return None
+    asked = read_thoughts(text, perspective="user")
+    return asked[0] if len(asked) == 1 and asked[0].clause_kind == "question" and (
+        asked[0].focus_role is None) and nobodys(asked[0]) else None
 
 
 def _tells(structure, goal) -> bool:
@@ -442,11 +460,12 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         # not known is that question, retold as it reads it
         question = whole
     from debilgi.language.being import asked_whole
+    from debilgi.language.no_doer import nobodys
     from debilgi.language.scales import asked_whole as asked_of_order
     from debilgi.language.semantic_graph import asked_price
 
-    if (being := asked_whole(context) or asked_of_order(context) or asked_price(
-            context)) is not None:
+    if (being := asked_whole(context) or asked_of_order(context) or asked_price(context) or (
+            _whether_nobodys(context) if not goal.question_word else None)) is not None:
         # (being) «Петя дома?», «Кому скучно?»: understood whole, and retold so
         question, read_whole = replace(being, evidence=(*being.evidence, "read_whole")), True
     condition = None
@@ -517,7 +536,8 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             (),
             goal.question_word,
         )
-    if question is None or being is None and not (query.predicate or query.arguments):
+    if question is None or being is None and not (
+            query.predicate or query.arguments or read_whole and nobodys(question)):
         return None
     role = query.requested_role or ("direct_object" if query.predicate_parent else None)
     if question.predicate_class == "existential" and goal.question_word == "что":
@@ -537,6 +557,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
             d.role == "predicate_complement" or d.argument.head.lemma == wh.lemma
             for d in question.dependencies):
         role = "predicate_complement"  # «Кто Роман для Юли?»: who does it is named
+    if not prep and wh is not None:  # («Что нравится Оле?»: it stands in its place already)
+        role = next((d.role for d in question.dependencies
+                     if d.argument.head.lemma == wh.lemma), role)
     if read_whole:
         role = question.focus_role  # the thought reader already holds the asked word in its place
     if goal.question_word and role and not any(d.role == role for d in question.dependencies):
@@ -2408,6 +2431,13 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
 
 
+def _not_the_doer(thought: ClauseThought, who) -> bool:
+    """«Что мне нравится?», «Что у меня болит?»: told of the tea and of the leg, so what is kept
+    of the person themselves does not have it."""
+    return all(d.argument.head.lemma not in who for d in thought.dependencies
+               if d.role == "subject")
+
+
 def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_ANSWER``) A question about someone else answered on what the asker told
     here (``meaning_records``: their own facts in this channel, no one else's), in up to four
@@ -2474,7 +2504,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            counting or thought_being_enabled() and (
+            counting or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)) for t in asked):
         return ()
     held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
@@ -2542,7 +2572,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 "reckoned" not in thought.evidence and changed_since(
                     asked[0], [t for _, t in held])):
             return ()  # a part of the story went past: what is left of it gives a wrong number
-    if known and "outlived" not in thought.evidence and not (kind == "answer" and (conditional(thought) or thought_parts_enabled() and (
+    if known and "outlived" not in thought.evidence and not (kind == "answer" and (
+            conditional(thought) or thought_parts_enabled() and (
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
             or beside(thought) or _says_what_it_is(asked[0], thought)
