@@ -30,7 +30,10 @@ def test_a_reserve_mark_or_a_blocked_question_does_not_inhibit():
     assert inhibiting_forms((said, question), False) == (said,)
 
 
-async def test_a_cheer_after_a_negated_report_is_a_vote_not_a_veto(learned):  # noqa: F811
+async def test_a_cheer_after_a_negated_report_is_a_vote_not_a_veto(
+        learned, monkeypatch, tmp_path):  # noqa: F811
+    # (nothing learned of words yet: the ready book of signs knows «любить»)
+    monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
     _, learning, observe = learned
     for i in range(20):
         await observe(event(1 + i * 2, "я люблю зумбрак"))

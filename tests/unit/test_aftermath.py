@@ -186,8 +186,8 @@ def test_a_new_doing_goes_the_way_of_those_people_use_most_like_it(monkeypatch, 
 
     from debilgi.language.heard_forms import Company, company_path
 
-    assert answer("Лена поехала в парк.", "Где Лена?")[0] == "unknown"  # with no such book
     monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
+    assert answer("Лена поехала в парк.", "Где Лена?")[0] == "unknown"  # with no such book
     words = ("поехала", "уехала", "пошла", "посмотрела", "подумала", "поверила")
     Company(("в",), np.ones(4), np.ones((4, 2)), words, np.array(
         [[1, 0], [.9, .1], [.9, .2], [0, 1], [.1, 1], [0, 1]], dtype=np.float32)).save(

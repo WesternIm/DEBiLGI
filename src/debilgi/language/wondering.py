@@ -187,9 +187,9 @@ def build(talks: Iterable[Iterable[tuple[list, list, list]]]) -> AskedBook:
 
 
 def book_path() -> Path:
-    from debilgi.language.distributional import artifact_dir
+    from debilgi.language.distributional import ready_book
 
-    return artifact_dir() / "book.asks.json"
+    return ready_book("book.asks.json")
 
 
 @lru_cache(maxsize=2)

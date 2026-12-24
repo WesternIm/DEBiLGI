@@ -89,7 +89,10 @@ async def test_unknown_content_does_not_block_witnessed_nonfactual_turn(learned,
 
 
 @pytest.mark.parametrize('text', ['лошара', 'ты дурак', 'ну ты и тупой'])
-async def test_unknown_evaluation_uses_human_tone_without_inventing_an_insult(learned, text):
+async def test_unknown_evaluation_uses_human_tone_without_inventing_an_insult(
+        learned, text, monkeypatch, tmp_path):
+    # (nothing learned of words yet: the ready book of signs knows «дурак»)
+    monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
     _, learning, observe = learned
     for i, prompt in enumerate(('Я полицейский', 'У тебя есть кошка?', 'Я инженер')):
         await observe(event(i * 3 + 1, prompt, actor=3 + i))
