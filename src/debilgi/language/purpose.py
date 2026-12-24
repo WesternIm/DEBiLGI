@@ -79,7 +79,7 @@ def _fetches(thought: ClauseThought) -> ClauseThought:
     to = any(d.role == "location" and d.argument.preposition in {"в", "на"} and _case(
         d.argument) == "accusative" for d in thought.dependencies)
     living = dict(behind[0].argument.head.features).get("animacy") == "animate"
-    if not to and (living or not _goes(thought)):  # («пошёл за Олей»: after her)
+    if not to and (living or not goes(thought)):  # («пошёл за Олей»: after her)
         return thought
     return replace(thought, focus_role=FOR if thought.focus_role == behind[0].role and (
         behind[0].argument.head.lemma in {"что", "кто"}) else thought.focus_role,
@@ -91,7 +91,7 @@ def _case(argument: ConceptArgument) -> str | None:
     return argument.grammatical_case or dict(argument.head.features).get("case")
 
 
-def _goes(thought: ClauseThought) -> bool:
+def goes(thought: ClauseThought) -> bool:
     """Whether the lesson of told cases has this very doing take one somewhere."""
     from debilgi.language.aftermath import lesson
 

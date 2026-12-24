@@ -27,6 +27,8 @@ NOW, START, NOTHING = "now", "start", "nothing"
 _ASKED = "?"
 EACH = "каждый"
 FROM = "from"  # the place in a doing of the one heap it may have been out of
+_OFTEN_ENOUGH = 3
+_TRIED = ((12, 3), (20, 4), (30, 5))  # (had, n) by which two effects are told apart
 _PROBES = (211, 340, 517)  # what a letter may be, to see whether anything hangs on it
 
 
@@ -187,6 +189,9 @@ class Stories:
     most: set[str] = field(default_factory=set)  # «можно»: asks the most that is not too many
     together: Tree | None = None
     turns: Turns = field(default_factory=Turns)
+    # «осталось»: asked with that word there were always fewer than at first, with how many cases
+    fewer: dict[str, int] = field(default_factory=dict)
+    supposed: str | None = None  # the doing whose effect the last answer only supposed
 
     # learning
 
@@ -202,6 +207,7 @@ class Stories:
         cases = [(*_plainly(story, asked), answer) for story, asked, answer in cases]
         single = [c for c in cases if len({who for _, who in c[1].holders}) == 1]
         self._learn_effects(single)
+        self._learn_fewer(single)
         rest = [c for c in single if not self._comes_out(c)]
         self._learn_formulas(rest)
         self._learn_skeleton()
@@ -213,6 +219,29 @@ class Stories:
             self.together = find([({"one": a, "other": b}, answer) for story, asked, answer in pairs
                                   for a, b in [[self._heap_asked(story, replace(
                                       asked, holders=(h,))) for h in asked.holders]]], 2)
+
+    def _learn_fewer(self, cases) -> None:
+        for story, asked, answer in cases:
+            first = next((t.many for t in story if t.thing == asked.thing and not t.unit
+                          and isinstance(t.many, int)), None)
+            if first is None or self.fewer.get(asked.verb) == 0:
+                continue
+            self.fewer[asked.verb] = self.fewer.get(asked.verb, 0) + 1 if answer < first else 0
+
+    def _takes_away(self, story, asked: Told, told: Told, who: str) -> Tree | None:
+        """«Отправил 4 письма. Сколько осталось?»: what the word does nobody told, but asked so,
+        there must be fewer, and nothing else in the story could have made them so."""
+        if self.fewer.get(asked.verb, 0) < _OFTEN_ENOUGH or told.unit or told.lasts or any(
+                t is not told and t.thing == told.thing and self._effect(place, t) not in {
+                    NOW, START, NOTHING} for t in story for place, h in _places(t) if h == who):
+            return None
+        known = {id(e): e for e in self.effects.values() if isinstance(e, Tree)
+                 and set(e.names) == {"had", "n"}}
+        less = {tuple(e({"had": had, "n": n}) for had, n in _TRIED): e
+                for e in known.values()
+                if all((left := e({"had": had, "n": n})) is not None and left < had
+                       for had, n in _TRIED)}
+        return next(iter(less.values())) if len(less) == 1 else None
 
     def _comes_out(self, case) -> bool:
         story, asked, answer = case
@@ -503,6 +532,8 @@ class Stories:
                 if does is None and not touched and told.lasts and told.place == "subject" and (
                         dict((h, p) for p, h in told.holders)[who].startswith("location")):
                     does = START  # («На ветке сидело 8 воробьёв»: so many there were)
+                if does is None and (does := self._takes_away(story, asked, told, who)):
+                    self.supposed = told.verb
                 if does is None:
                     raise NotTold(where)
                 if does == NOTHING:

@@ -102,6 +102,9 @@ class SemanticDependency:
     head: str | None = None
 
 
+NAMES_IT = "names_it"  # what a thing is, told to one who asked «что такое …?»
+
+
 def identity_graph(value) -> dict:
     """``asdict`` as it was before the ``head`` link existed: an unattached dependency
     (``head is None``, every historical thought) has no ``head`` key, so ids and keys hashed
@@ -706,6 +709,8 @@ def _close_sentence(thought: ClauseThought, body: str) -> str:
         body = f"{word}, {body}"
     punctuation = "?" if thought.clause_kind == "question" else "."
     body = body.strip(" .!?…")
+    if re.match(r"[a-z]+[A-Z]", body):
+        return body + punctuation  # («iPhone» is so at the beginning too)
     return body[:1].upper() + body[1:] + punctuation if body else ""
 
 
@@ -889,6 +894,13 @@ def _realize_thought_deterministic(
     if first:
         base_order = (first, *(role for role in base_order if role != first))
     default = tuple(role for role in base_order if role in present_roles)
+    if own_word_enabled() and {"location", "topic"} <= present_roles:
+        # («после записи в общую память»: as it was told, or the second leans on another word)
+        told = iter([d.role for d in thought.dependencies if d.role in {"location", "topic"}
+                     and d.head is None][:2])
+        if len({d.role for d in thought.dependencies if d.role in {"location", "topic"}}) == 2:
+            default = tuple(next(told, role) if role in {"location", "topic"} else role
+                            for role in default)
     if timed:
         default = (*opened, *default)
     orders.append((default, 0.86, "productive_grammar", None))
@@ -1030,6 +1042,8 @@ def _realize_order(
                 and thought.predicate.lemma == "быть"
                 and predicate_features.get("tense", "present") == "present"
             ):
+                if NAMES_IT in thought.evidence and not thought.negated and words:
+                    words.append("это")  # «Поток это часть процесса»
                 continue
             predicate = _realize_predicate(
                 thought.predicate,
@@ -1230,6 +1244,10 @@ def _render_argument(
             and dict(argument.head.features).get("mood") == "infinitive" and _roles()):
         # (roles) an action inside another («бросить курить»): said as it is, unchanged
         return " ".join((argument.preposition or "", argument.head.lemma)).strip()
+    if argument.head.lemma == "какой" and (kind := dict(argument.head.features).get("of_kind")):
+        return DEFAULT_MORPHOLOGY.inflect("какой", case="genitive", number="singular", gender=(
+            DEFAULT_MORPHOLOGY.best(kind).gender)) + " " + DEFAULT_MORPHOLOGY.inflect(
+                kind, case="genitive", number="singular")  # «какого цвета»
     if ("degree", "comparative") in argument.head.features:
         # «старше», «значительно больше»: one form, never «большой»
         return " ".join(m.surface for m in (*argument.modifiers, argument.head)).casefold()
@@ -1329,6 +1347,10 @@ def _render_argument(
             and _thought_content() and not any(
                 r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface))):
         head = argument.head.surface  # no dictionary has it: in the form it was told («логи»)
+    written = argument.head.surface
+    if head.casefold() == written.casefold() and len(written) > 1 and (
+            written.isascii() or written.isupper()):
+        head = written  # «iPhone», «ОЗУ»
     modifier_features = dict(requested)
     for name in ("number", "gender"):
         if head_features.get(name):

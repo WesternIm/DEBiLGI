@@ -209,7 +209,8 @@ def _with_told(own, before, question, name, wanted, known: Signs, both: bool) ->
 
 
 def _is_number(statement: str) -> bool:
-    return re.fullmatch(r"\D*\d+", statement) is not None
+    # (and not «y = x + 3», that ends in one)
+    return re.fullmatch(r"\s*[^\W\d]\w*\s*[^\w\s]\s*\d+\s*", statement) is not None
 
 
 def _statements(lines: Iterable[str], known: Signs) -> list[str]:
