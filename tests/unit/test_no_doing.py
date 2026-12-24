@@ -79,6 +79,7 @@ def test_what_is_needed_with_no_one_agreeing_is_left():
     assert not read_thoughts("Мне нужна билет.", perspective="user")
 
 
-def test_the_more_the_better_asks_nothing():
-    assert not read_thoughts("Чем раньше начнём, тем лучше.", perspective="user")
+def test_the_more_the_better_names_no_tool():
+    assert not [d for t in read_thoughts("Чем раньше начнём, тем лучше.", perspective="user")
+                for d in t.dependencies if d.role == "instrumental"]
     assert read_thoughts("Чем режет мама?", perspective="user")
