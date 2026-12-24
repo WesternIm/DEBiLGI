@@ -805,7 +805,13 @@ def read_thoughts(
         _STRICTLY.reset(strictly)
     found = found or freely and _read_turn(
         text, perspective=perspective, heard=heard, before=before, freely=True) or ()
+    if not found and freely and isinstance(text, str) and (led := _LED_IN.match(text)):
+        # («а что такое любовь?»: the small word only leads in)
+        return read_thoughts(led[1], perspective=perspective, heard=heard, before=before)
     return found
+
+
+_LED_IN = re.compile(r"\s*(?:а|ну|и|так|да|ладно|но),?\s+(\S+\s+\S.*)", re.S | re.I)
 
 
 _TO_SOMEONE = re.compile(r"((?:RT\s+)?@[\w.\-]+)[:,]?\s+(?![-–—=])(\S.*)", re.S)

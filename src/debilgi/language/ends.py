@@ -36,7 +36,7 @@ def _lemmas(line: str) -> list[str]:
     return found
 
 
-def _read(line: str) -> tuple:
+def read_told(line: str) -> tuple:
     """A told line, with a word nobody met before heard as what its place asks for."""
     from debilgi.language import new_words
     from debilgi.language.own_talk import taking
@@ -57,7 +57,7 @@ def _scene(lines: Sequence[str], known) -> tuple[dict[Stand, tuple], list[str], 
     from debilgi.language.unread_parts import sentences_of
 
     facts = tuple(t for line in lines for s in sentences_of(line) if not s.endswith("?")
-                  for t in _read(s)
+                  for t in read_told(s)
                   if t.clause_kind == "statement")
     told, things, _ = stands._told(lived_through(facts), known)
     return known.follows(told), list(things), things
@@ -70,7 +70,7 @@ def _unheard(lines: Sequence[str], ways: set[Way]) -> bool:
 
     words = {w for way in ways for w in way.word.split()}
     return any(not s.endswith("?") and words & set(_lemmas(s)) and not any(
-        stands.stand_of(t) for t in _read(s))
+        stands.stand_of(t) for t in read_told(s))
         for line in lines for s in sentences_of(line))
 
 

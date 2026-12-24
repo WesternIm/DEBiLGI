@@ -2657,23 +2657,31 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 
     if not thought_numbers_enabled():
         return ()
-    from debilgi.language import taught
-    from debilgi.reckoning import abilities, ledgers
-    from debilgi.reckoning.written import answered, as_answer, recalled
+    from debilgi.language import own_trials
+    from debilgi.reckoning.written import as_answer
 
     asked = context.written_prompt or context.prompt
-    # (what signs leave open, or what an ability gives of the numbers shown, where that is asked)
     # (with what the person, or the developers, wrote before, where the turn asks for that)
     own = [text for _, text in context.own_lines]
-    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
-        asked) or abilities.answered(asked, context.dialogue_messages) or (
-            _in_shares(asked, own)) or _on_the_grid(asked, own) or ledgers.answered(
-                asked, own, _unsure_word(context))
+    said = own_trials.answered(asked, _in_signs) or _in_signs(
+        asked, own, context.dialogue_messages, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
+def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное") -> str | None:
+    """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
+    from debilgi.language import taught
+    from debilgi.reckoning import abilities, ledgers
+    from debilgi.reckoning.written import answered, recalled
+
+    return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
+        asked) or abilities.answered(asked, dialogue) or (
+            _in_shares(asked, own)) or _on_the_grid(asked, own) or ledgers.answered(
+                asked, own, hedge)
 
 
 def _in_shares(asked: str, before: list[str]) -> str | None:
