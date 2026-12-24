@@ -745,7 +745,17 @@ class _Order:
 def _same_way(scale: tuple) -> tuple[tuple, int]:
     """«меньше» stands on the scale of «больше», the other way round."""
     way = _WAY.get(scale[1], 1)
-    return ((scale[0], "большой", scale[2]), way) if way < 0 else (scale, way)
+    if way < 0:
+        return (scale[0], "большой", scale[2]), way
+    from debilgi.config import thought_asking_enabled
+
+    if thought_asking_enabled() and scale[1] not in _WAY:
+        from debilgi.language.views import opposite
+
+        # («младше» was shown to be «старше» seen from the other end)
+        if (other := opposite(scale[1])) is not None and other < scale[1]:
+            return (scale[0], other, scale[2]), -1
+    return scale, way
 
 
 def _orders(facts) -> dict:

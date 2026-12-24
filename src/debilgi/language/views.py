@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -32,6 +33,7 @@ ANY = "*"
 _DOES, _DONE, _IS = "does", "done", "is"
 _OF = "of"  # whose someone is: «жена Коли»
 _FEW = 2
+_READING: ContextVar[bool] = ContextVar("reading_the_views", default=False)
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,16 @@ def ties() -> tuple[Tie, ...]:
         return ()
 
 
+def opposite(quality: str) -> str | None:
+    """«высокий» → «низкий»: the quality that was shown to say the same from the other end."""
+    if _READING.get():
+        return None  # (the lesson itself is being read)
+    ends = {("subject", "comparison"), ("comparison", "subject")}
+    return next((tie.other[1] for tie in ties() if tie.one == (_IS, quality)
+                 and tie.other[0] == _IS and {(a.role, b.role) for a, b in tie.places} == ends),
+                None)
+
+
 def lesson_path() -> Path:
     raw = os.environ.get(ENV_LESSON, "").strip()
     return Path(raw) if raw else _ROOT / "scripts" / "offline" / "lessons" / "views.txt"
@@ -110,6 +122,14 @@ def lesson_path() -> Path:
 def _learnt(path: Path, _changed: int) -> tuple[Tie, ...]:
     from debilgi.language.semantic_graph import read_thoughts
 
+    reading = _READING.set(True)
+    try:
+        return _shown(path, read_thoughts)
+    finally:
+        _READING.reset(reading)
+
+
+def _shown(path: Path, read_thoughts) -> tuple[Tie, ...]:
     found: list[Tie] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("#") or line.count("|") != 1:

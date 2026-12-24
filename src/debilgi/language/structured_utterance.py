@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from debilgi.config import own_word_enabled
 from debilgi.language.abbreviations import (
@@ -18,7 +19,7 @@ from debilgi.language.abbreviations import (
 )
 from debilgi.language.addressing import DEFAULT_ADDRESSING
 from debilgi.language.entities import EntityAnalysis, EntityMention
-from debilgi.language.function_words import service_word_reason
+from debilgi.language.function_words import SAYS_WHERE, service_word_reason
 from debilgi.language.grammar import role
 from debilgi.language.lexicon import WordAnalysis
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, MorphologicalReading
@@ -29,9 +30,7 @@ from debilgi.language.tokenizer import normalize_chat_token, normalize_word
 from debilgi.language.valency import predicate_valency
 
 _CLAUSE_END = frozenset(".!?;…")
-_LOCATION_PREPOSITIONS = frozenset(
-    {"в", "во", "на", "над", "под", "за", "около", "возле", "внутри", "между"}
-)
+_LOCATION_PREPOSITIONS = frozenset(SAYS_WHERE) | {"во"}
 _SOURCE_PREPOSITIONS = frozenset({"из", "от", "с", "со"})
 _DESTINATION_PREPOSITIONS = frozenset({"к", "ко", "в", "во", "на"})
 _TOPIC_PREPOSITIONS = frozenset({"о", "об", "обо", "про"})
@@ -360,6 +359,24 @@ def _named_by_a_quality(tokens, readings):
                    grammemes=(one.grammemes - {"ADJF", "Qual"}) | {"NOUN", "Name", "anim"})
 
 
+def _set_before_a_thing(readings, alternatives, large) -> None:
+    """«позади дивана», «внутри коробки»: a word that says where by itself, or by a thing after
+    it in the genitive, is set by the thing when one stands there."""
+    for i, (said, after) in enumerate(pairwise(readings)):
+        if said is None or after is None or said.part_of_speech != "adverb":
+            continue
+        by_thing = next((a for a in alternatives[i] if a.part_of_speech == "preposition"), None)
+        whose = [a for a in alternatives[i + 1] if a.part_of_speech == "noun"
+                 and a.features().get("case") == "genitive"]
+        if by_thing is None or not whose or any(
+                "COMP" in a.grammemes for a in alternatives[i]) or i + 1 not in large and (
+                # («дома» is also «at home», but not behind «позади»)
+                after.part_of_speech != "adverb" and (
+                    after.part_of_speech != "noun" or max(a.score for a in whose) < 0.5)):
+            continue
+        readings[i], readings[i + 1] = by_thing, whose[0]
+
+
 def _analyze_structure(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
@@ -388,6 +405,8 @@ def _analyze_structure(
     if opening and (named := _named_by_a_quality(sentence.tokens, readings)) is not None:
         readings[0] = named
         switched.add(0)
+    if whole:
+        _set_before_a_thing(readings, sentence.alternatives, written)
     verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
     if whole:  # «суп начал остывать»: a doing and what it leads to are no two doings
         verbs = [i for i in verbs if "INFN" not in readings[i].grammemes]

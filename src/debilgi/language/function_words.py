@@ -110,6 +110,13 @@ QUESTION_WORDS = frozenset(
     }
 )
 
+# where a preposition says a thing is, by the case after it (with another case: where it goes)
+SAYS_WHERE = {
+    "в": "prepositional", "на": "prepositional", "под": "instrumental", "над": "instrumental",
+    "за": "instrumental", "перед": "instrumental", "между": "instrumental",
+    **dict.fromkeys(("около", "возле", "внутри", "напротив", "посреди", "посередине", "позади",
+                     "впереди", "сзади", "спереди", "вокруг", "вблизи"), "genitive")}
+
 STRUCTURAL_MODIFIERS = frozenset({"самый", "такой", "весь"})
 
 SERVICE_WORD_LEMMAS = frozenset(

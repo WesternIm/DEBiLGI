@@ -427,7 +427,10 @@ def _bare_name(line: str, words: Sequence[str]) -> bool:
     return "," not in line and len(words) > 1 and all(
         _is(w, "noun", "adjective", "numeral") or not _readings(w.casefold()) for w in words) and (
         not any("Apro" in r.grammemes for w in words for r in _readings(w.casefold())[:1])) and (
-        any(r.case == "nominative" for r in _readings(words[0].casefold())))
+        any(r.case == "nominative" for r in _readings(words[0].casefold()))) and not (
+        # («Дорога мокрая?» asks what it is like)
+        _is(words[-2], "noun") and _is(words[-1], "adjective") and any(
+            r.case == "nominative" for r in _readings(words[-1].casefold())))
 
 
 def _one_of_a_kind(word: str) -> bool:

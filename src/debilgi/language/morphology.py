@@ -142,6 +142,17 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
 }
 
 
+# words everybody knows, one for each common way a thing changes: a new word goes as one of them
+_DECLINED_LIKE = ("волк", "знак", "слон", "стол", "врач", "нож",
+                  "собака", "книга", "корова", "монета", "груша")
+_VOWELS = "аеёиоуыэюяьъй"
+
+
+def _class(letter: str) -> str:
+    """The letters before an end that take the same ends («волки», «собаки», but «слоны»)."""
+    return next((kind for kind in ("гкх", "жшчщ") if letter in kind), "")
+
+
 _HARDLY_SO, _MOSTLY_SO = 0.35, 0.6
 
 
@@ -380,7 +391,47 @@ class RussianMorphology:
         readings = self._parse_word(word)
         if readings and readings[0].corrected_form and not self._is_used(readings[0]):
             readings = self._parse_word(word, corrected=False)
+        if readings and not readings[0].is_known and not readings[0].corrected_form:
+            from debilgi.language.own_talk import is_told, lemma_told, taken_for
+
+            taken = taken_for(said := normalize_word(word))
+            if taken or is_told(said):
+                lemma = taken.casefold() if taken else lemma_told(said)
+                readings = tuple(r for r in self._guessed(said) if lemma in {None, r.lemma})
+                if taken and taken[0].isupper():
+                    readings = tuple(
+                        replace(r, grammemes=r.grammemes | {"Name"}) for r in readings
+                        if r.animacy == "animate" and r.number == "singular") or readings
+                sure = sum(r.score for r in readings) or 1.0
+                return tuple(replace(r, is_known=True, score=r.score / sure) for r in readings)
         return _likelier_doing(readings)
+
+    def guessed_lemmas(self, word: str, form: tuple[str, str] | None = None) -> tuple[str, ...]:
+        """What a word no dictionary has may be a form of; of this case and number, if given."""
+        return tuple(r.lemma for r in self._guessed(word) if form in {None, (r.case, r.number)})
+
+    @by_voice(4096)
+    def _guessed(self, word: str) -> tuple[MorphologicalReading, ...]:
+        """A word no dictionary has as a thing: by what the guesser says of its end, and by how
+        words everybody knows change («балпыху» goes as «рыбу» does, or as «столу»)."""
+        # (whose name it may be, the guesser tells by the end alone: «шмарник» is no surname yet)
+        found = {(r.lemma, r.case, r.number, r.animacy): replace(
+            r, grammemes=r.grammemes - {"Name", "Surn", "Patr", "Geox", "Orgn"})
+                 for r in self._parse_word(word, corrected=False) if r.part_of_speech == "noun"}
+        for like in _DECLINED_LIKE:
+            stem = like[:-1] if like[-1] == "а" else like
+            for form in self._analyzer.parse(like)[0].lexeme:
+                end = form.word[len(stem):]
+                own = word[:len(word) - len(end)]
+                if not form.word.startswith(stem) or not word.endswith(end) or len(own) < 3 or (
+                        own[-1] in _VOWELS or _class(own[-1]) != _class(stem[-1])):
+                    continue
+                for r in self._parse_word(form.word):
+                    if r.part_of_speech == "noun" and r.lemma == like:
+                        lemma = own + like[len(stem):]
+                        found.setdefault((lemma, r.case, r.number, r.animacy), replace(
+                            r, surface_form=word, lemma=lemma, is_known=False, score=0.1))
+        return tuple(found.values())
 
     def slip_of(self, word: str) -> str | None:
         """The word people use that this one, in no dictionary, is one keystroke away from."""
@@ -976,6 +1027,8 @@ class RussianMorphology:
         lemma_readings = tuple(
             reading for reading in readings if reading.normal_form == normalized_word
         )
+        if (like := self._changed_like_known_ones(normalized_word, readings, features)):
+            return like[:1].upper() + like[1:] if word[:1].isupper() else like
         if lemma_readings:
             readings = lemma_readings
         else:
@@ -1016,6 +1069,22 @@ class RussianMorphology:
                     result = result[:1].upper() + result[1:]
                 return result
         return None
+
+    def _changed_like_known_ones(self, word: str, readings, features) -> str | None:
+        """The form of a new thing no guess has as a word of its own («гилнам» as «слон»)."""
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled() or not set(features) <= {"case", "number"} or (
+                len(word) < 4) or self._analyzer.word_is_known(word) or any(
+                r.normal_form == word and str(r.tag.POS) == "NOUN" for r in readings):
+            return None
+        stem = word[:-1] if word[-1] == "а" else word
+        like = next((w for w in _DECLINED_LIKE if (w[-1] == "а") == (word[-1] == "а")
+                     and stem[-1] not in _VOWELS
+                     and _class(w.rstrip("а")[-1]) == _class(stem[-1])), None)
+        form = like and self.inflect(like, **features)
+        own = like and like.rstrip("а")
+        return stem + form[len(own):] if form and form.startswith(own) else None
 
     def lemma(self, word: str) -> str:
         reading = self.best(word)
