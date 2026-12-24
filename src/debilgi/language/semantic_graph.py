@@ -36,6 +36,7 @@ from debilgi.language.no_doer import (
 )
 from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
+    NAMES_IT,
     ClauseThought,
     ConceptArgument,
     ConceptLexeme,
@@ -764,7 +765,7 @@ def read_thoughts(
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
         from debilgi.language import by_means, purpose, what_kind
-        from debilgi.language.being import told_what
+        from debilgi.language.being import asked_what, told_what
         from debilgi.language.productive_nlg import of_what_or_why
 
         line = text.text if isinstance(text, StructuredUtterance) else text
@@ -779,8 +780,31 @@ def read_thoughts(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
-        ) or told_what(line, perspective)
+        ) or told_what(line, perspective) or asked_what(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
+        found = as_written(found, line)
     return found
+
+
+_FOREIGN = re.compile(r"(?<![^\W_])[A-Za-z][A-Za-z0-9]*(?![^\W_])")
+_SHORT_NAME = re.compile(r"(?<![^\W_])[А-ЯЁ]{2,6}(?![^\W_])")
+
+
+def as_written(thoughts, line: str) -> tuple[ClauseThought, ...]:
+    """«iPhone», «DLL», «ОЗУ» keep the letters they were written in."""
+    written = {w.casefold(): w for w in _FOREIGN.findall(line)}
+    if not line.isupper():
+        written.update((w.casefold(), w) for w in _SHORT_NAME.findall(line))
+    if not written:
+        return tuple(thoughts)
+
+    def word(w):
+        return replace(w, surface=written.get(w.surface.casefold(), w.surface))
+
+    return tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
+        d.argument, head=word(d.argument.head), modifiers=tuple(map(word, d.argument.modifiers)),
+        postmodifiers=tuple(map(word, d.argument.postmodifiers))))
+        for d in t.dependencies)) for t in thoughts)
 
 
 _KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
@@ -2664,6 +2688,10 @@ def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
             d.role == "manner" and d.argument.head.lemma == "чего"
             for d in question.dependencies) and "genitive" in _cases_of(held["direct_object"]):
         place = "direct_object"  # («Чего боится Зина?» — «грозы»)
+    elif question.focus_role == "manner" and "manner" not in held and any(
+            d.role == "manner" and d.argument.head.lemma == "когда"
+            for d in question.dependencies):
+        place = next((r for r, a in held.items() if _is_when(a)), None)
     if place is None:
         return question
     asks = question.focus_role or "manner"
@@ -2754,9 +2782,14 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
     if question.focus_role is None:
         return replace(question, clause_kind="statement", negated=fact.negated,
                        dependencies=told)
+    from debilgi.config import own_word_enabled
+
     if _says_what_it_is(question, fact):
         # «Что такое физика?» asks for all that was said it is: «наука о природе»
         told += tuple(d for d in fact.dependencies if d.role not in {t.role for t in told})
+        if own_word_enabled() and held["subject"].head.part_of_speech == "noun" and any(
+                d.argument.head.lemma == "что" for d in question.dependencies):
+            question = replace(question, evidence=(*question.evidence, NAMES_IT))
     from debilgi.config import thought_scales_enabled
 
     if thought_scales_enabled() and _COMPARED in held[question.focus_role].head.features and all(
@@ -3292,7 +3325,7 @@ def moves_on_records(
             other := _with_whom(question)) is not None:
         kept = _moves_on_records(other, facts, posed=posed, rules=rules, alike=alike,
                                  single=single)
-        if kept and kept[0][0] == "answer":
+        if kept and kept[0][0] in {"answer", "guess"}:
             return kept
     if thought_parts_enabled() and (not moves or moves[0][0] == "unknown") and (
             doing := _what_is_done(question, facts)) is not None:
@@ -3364,6 +3397,13 @@ def _who_is_that(question: ClauseThought, facts) -> tuple[ClauseThought, ...]:
             found.setdefault(proposition_key(fact), replace(fact, evidence=(
                 *question.evidence, f"answer_on:{proposition_key(fact)!r}")))
     return tuple(found.values())
+
+
+def _is_when(argument: ConceptArgument) -> bool:
+    """«после обеда», «во время урока»: a word before it that is of time and never of a place."""
+    return argument.preposition in {"после", "накануне"} or (
+        argument.preposition in {"в", "во"} and argument.head.lemma == "время"
+        and bool(argument.postmodifiers))
 
 
 def _with_whom(question: ClauseThought) -> ClauseThought | None:
@@ -3454,6 +3494,8 @@ def _moves_on_records(
 
     def made(answer: ClauseThought, used: tuple[ClauseThought, ...],
              *marks: str) -> ClauseThought:
+        if NAMES_IT in answer.evidence:
+            marks = (NAMES_IT, *marks)
         return replace(answer, evidence=(*question.evidence, *marks, *(
             f"answer_on:{proposition_key(f)!r}" for f in used), *(
             e for f in used if any(m.startswith("rule:") for m in f.evidence)
@@ -5663,6 +5705,10 @@ def _record(
         sort_keys=True,
     )
     meaning_id = hashlib.sha256((source + "|" + key).encode()).hexdigest()
+    from debilgi.config import own_word_enabled
+
+    if own_word_enabled():
+        premises, conclusions = as_written(premises, text), as_written(conclusions, text)
     return MeaningRecord(meaning_id, source, text, kind, premises, conclusions)
 
 

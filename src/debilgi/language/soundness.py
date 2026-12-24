@@ -134,7 +134,7 @@ def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
     book = heard()
     said, names = _said_words(text), _written_as_names(text)
     thought = _marked_unsaid(thought, said)
-    found = [*_by_form(thought), *_by_doing(thought, names, text), *_by_who(thought), *_by_words(
+    found = [*_by_form(thought), *_by_doing(thought, names, text), *_by_who(thought, text), *_by_words(
         thought, names), *_by_spelling(thought, said, text, book)]
     if book is not None:
         found += _by_use(thought, text, book)
@@ -148,9 +148,13 @@ def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
     # that holds most of the thought's words is the one it was read from
     own = {w for x in (thought.predicate, *(d.argument.head for d in thought.dependencies))
            for w in _WORDS.findall(x.surface.casefold())}
+    places = {d.argument.head.surface.casefold() for d in thought.dependencies}
     for sentence in sorted(sentences, key=lambda s: -len(
             own & {w.casefold() for w in _WORDS.findall(s)})):
-        plain = without_marks(_without_told_apart(sentence, thought))[0]
+        line = _without_told_apart(sentence, thought)
+        plain, marks = without_marks(line)
+        if any(m.text.casefold() in places for m in marks):
+            plain = line  # («Программа использует DLL»: no mark of anything, a thing by itself)
         told = without_time(plain)
         structure = analyze_structured_utterance(told[0] if told else plain)
         clause = _clause_of(thought, structure, word)
@@ -313,7 +317,7 @@ _VOWELS = frozenset("аеёиоуыэюяaeiouyәөұүі")
 _SPANS = frozenset({"раз", "год", "лето", "минута", "час", "день", "неделя", "месяц", "секунда"})
 
 
-def _by_who(thought):
+def _by_who(thought, text: str):
     """What the one who does cannot be made of."""
     for d in thought.dependencies:
         if d.role in _FORMS and len(d.argument.head.surface) == 1 and (
@@ -326,7 +330,7 @@ def _by_who(thought):
     subject = _roles(thought).get("subject")
     if subject is None:
         return
-    if not subject.head.surface.isupper() and len(subject.head.surface) < 3 and any(
+    if not _in_capitals(subject.head, text) and len(subject.head.surface) < 3 and any(
             "Abbr" in r.grammemes for r in _readings(subject.head)[:1]):
         yield "shortened"  # «мб лежал в подвале»
     if subject.head.lemma in _CALENDAR and any(
@@ -393,7 +397,7 @@ def _by_words(thought, names):
         head, argument = d.argument.head, d.argument
         if d.role in _HEARD:
             continue
-        if any(w.surface.islower() and w.surface.isalpha() and len(w.surface) > 1 and not (
+        if any(w.surface.islower() and w.surface.isalpha() and not w.surface.isascii() and len(w.surface) > 1 and not (
                 set(w.surface) & _VOWELS) and w.surface.casefold() not in names and not any(
                     r.is_known for r in _readings(w)) for w in (head, *argument.modifiers)):
             yield "no_word"  # «спс»
@@ -638,6 +642,12 @@ def _named_doer(doer, thing, names) -> bool:
     return doer.head.surface.casefold() in names and thing.head.surface.casefold() not in (
         names) and dict(thing.head.features).get("animacy") == "inanimate" and dict(
             doer.head.features).get("animacy") == "animate"
+
+
+def _in_capitals(word, text: str) -> bool:
+    """«ЦП», «СССР»: a short name, in a line that is not all in capitals."""
+    return word.surface.isupper() or not text.isupper() and any(
+        w.isupper() and w.casefold() == word.surface.casefold() for w in _WORDS.findall(text))
 
 
 def _said_words(text: str) -> frozenset[str]:
@@ -1489,12 +1499,11 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
         return
     from debilgi.language.tokenizer import normalize_chat_token
 
-    if not subject.head.surface.isupper() and any(
+    if not _in_capitals(subject.head, structure.text) and (any(  # («СССР»)
             t.surface.casefold() == subject.head.surface.casefold() and normalize_chat_token(
             t.surface).kind == "elongation" for t in tokens) or any(
             subject.head.lemma == n.canonical and n.kind == "elongation"
-            for n in map(normalize_chat_token, (t.surface for t in tokens))) and not (
-                subject.head.surface.isupper()):
+            for n in map(normalize_chat_token, (t.surface for t in tokens)))):
         yield "a_drawn_out_sound"  # «эммм»
     if subject.head.lemma == "что" and dict(thought.predicate.features).get(
             "tense") == "past" and dict(thought.predicate.features).get(

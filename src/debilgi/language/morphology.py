@@ -418,6 +418,8 @@ class RussianMorphology:
             return (_numeric_reading(normalized),)
         if not is_word_form(normalized):
             return ()
+        if _foreign_enabled() and _FOREIGN_RE.fullmatch(normalized):
+            return _foreign_readings(normalized)
         chat_form = normalize_chat_token(
             normalized,
             is_known=self._analyzer.word_is_known,
@@ -1485,6 +1487,26 @@ def _reading(
         corrected_form=corrected_form,
         is_known=bool(parsed.is_known),
     )
+
+
+# («DLL», «Windows», «iPhone» in a Russian line)
+_FOREIGN_RE = re.compile(r"[a-z][a-z0-9'’-]*", re.IGNORECASE)
+
+
+def _foreign_enabled() -> bool:
+    from debilgi.config import thought_heard_enabled
+
+    return thought_heard_enabled()
+
+
+def _foreign_readings(word: str) -> tuple[MorphologicalReading, ...]:
+    """A word in other letters names something and is not declined, as «пальто» is not."""
+    return tuple(MorphologicalReading(
+        word, word, "noun", case, "singular", "masculine", None, None, "inanimate", None, None,
+        None, None, score, frozenset({"LATN", "Fixd", "NOUN", "inan", "masc", "sing"}),
+        is_known=False) for case, score in (
+            ("nominative", .3), ("accusative", .2), ("genitive", .2), ("prepositional", .1),
+            ("instrumental", .1), ("dative", .1)))
 
 
 def _numeric_reading(surface: str) -> MorphologicalReading:
