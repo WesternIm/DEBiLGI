@@ -92,6 +92,15 @@ def test_no_ground_no_verb_or_no_word_for_a_guess_and_nothing_is_said(flags):
     assert _plan_own_taste(context, goal) == ()
 
 
+def test_a_name_of_its_own_move_is_no_thing_it_likes(flags, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_HEARD", "1")
+    moves = {**_TASTES, "appraise": Taste(9, 1.5, 9)}
+    (plan,) = _plan_own_taste(*_context("что ты любишь?", moves))
+    assert any(d.argument.head.lemma == "собака" for d in plan.plan.claim.dependencies)
+    verbs = frozenset({"быть"})
+    assert _plan_own_taste(*_context("а ты как?", moves, verbs)) == ()
+
+
 def test_off_nothing(monkeypatch):
     for flag in _FLAGS:
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
