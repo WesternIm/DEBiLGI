@@ -3145,7 +3145,7 @@ class PropositionMemory:
         from debilgi.language.set_in import set_in_reason
 
         text = _written(event)
-        if not text.casefold().startswith("потому") or (
+        if not text or "?" in text or len(text.split()) > 12 or (
                 last := await self._last_answer(event)) is None or last[2] != own_word.UNKNOWN:
             return ()
         line = set_in_reason(await self._line_of(event, last[0]), text)
