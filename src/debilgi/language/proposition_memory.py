@@ -3145,7 +3145,7 @@ class PropositionMemory:
         from debilgi.language.set_in import set_in_reason
 
         text = _written(event)
-        if not text.casefold().startswith("потому") or (
+        if not text or "?" in text or len(text.split()) > 12 or (
                 last := await self._last_answer(event)) is None or last[2] != own_word.UNKNOWN:
             return ()
         line = set_in_reason(await self._line_of(event, last[0]), text)
@@ -3168,6 +3168,8 @@ class PropositionMemory:
             return None
         asked, told, way = last
         if way == own_word.UNKNOWN:
+            from debilgi.language.set_in import answered, small_inside
+
             # «Я не знаю, где живёт Марс. Ты знаешь?» — «В Омске.»: they answered it themselves
             asked_word = next((d.argument.head.lemma for d in told.dependencies
                                if d.role == told.focus_role), "")
@@ -3181,11 +3183,9 @@ class PropositionMemory:
                             "animacy") == "animate" for d in t.dependencies))
             ] if short and told.focus_role else []
             if not found and short:  # («Когда приедет Тимур?» — «Завтра.»)
-                from debilgi.language.set_in import answered
-
                 found = [t for t in (answered(await self._line_of(event, asked), told, answer),)
                          if t is not None]
-            return (asked, replace(found[0], clause_kind="statement", focus_role=None,
+            return (asked, replace(small_inside(found[0]), clause_kind="statement", focus_role=None,
                                    confidence=0.86, evidence=(asked, event.event_id))) if (
                 len(found) == 1) else None
         if way == own_word.ASKED:

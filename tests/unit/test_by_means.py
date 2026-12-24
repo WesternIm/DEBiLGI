@@ -24,7 +24,7 @@ def _read(*lines):
     ("Папа рубит дрова острым топором.", "instrumental", "топор"),
     ("Кто рубит дрова топором?", "instrumental", "топор"),
     ("Чем папа рубит дрова?", "instrumental", "что"),
-    ("Папа рубит топором.", "direct_object", "топор"),    # the one thing it goes with
+    ("Папа рубит топором.", "instrumental", "топор"),    # what is cut is left unsaid
     ("Вечером папа рубит дрова.", "manner", "вечером"),
 ])
 def test_it_has_its_place(line, role, what):

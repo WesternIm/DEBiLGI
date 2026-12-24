@@ -200,6 +200,15 @@ def _small_beside_a_name(line: str, name, word: str) -> bool:
                 name.surface.capitalize(), word.casefold()))
 
 
+def _small_word(line: str, word) -> bool:
+    """«красная» written small is first of all how a thing is, though a place is called so."""
+    from debilgi.config import own_word_enabled
+
+    first = _readings(word)[0]
+    return own_word_enabled() and first.is_known and not first.grammemes & _NAMES and (
+        re.search(rf"(?<!\w){re.escape(word.surface.casefold())}(?!\w)", line) is not None)
+
+
 def _twin(argument) -> bool:
     """A thing whose form for who does is its form for what is done to."""
     both = {"nominative", "accusative"}
@@ -247,8 +256,11 @@ def _by_form(thought):
                 and head.surface.isalpha() and (
                     head.lemma not in _TALKERS or head.lemma == "свой")):
             # («работает врачом»: the reader keeps what one is or does with in the same place)
+            # («хочет стать врачом»: it goes with the last of the doings)
+            doing = next((a.head for role, a in _roles(thought).items()
+                          if role == "action_complement"), thought.predicate)
             with_it = d.role == "direct_object" and "instrumental" in cases and (
-                _takes(thought.predicate) is not True or thought.predicate.lemma == "быть")
+                _takes(doing) is not True or doing.lemma == "быть")
             # («брата зовут Петя»: whom they call so)
             called = d.role == "subject" and "predicate_complement" in _roles(thought) and (
                 "accusative" in cases)
@@ -1529,7 +1541,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
                         e.startswith(TOLD_TOGETHER) for e in thought.evidence):
                 yield f"past_a_comma:{role}"  # «не соблюдались нормы, непорядок»
     told = roles.get("predicate_complement")
-    if told is not None and _named(told.head) and _named(subject.head) and not any(
+    if told is not None and _named(told.head) and _named(subject.head) and not (
+            _small_word(structure.text, told.head)) and not any(
             m.lemma in _EVERY for m in subject.modifiers) and any(
             t.surface.casefold() == subject.head.surface.casefold()
             and after.surface.casefold() == told.head.surface.casefold()

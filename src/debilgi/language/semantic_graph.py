@@ -748,18 +748,27 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    from debilgi.config import own_word_enabled
+
     text = _apart(text)
+    if own_word_enabled():  # («Тимур уехал, чтобы учиться»: read by itself, the end would be lost)
+        from debilgi.language import purpose
+
+        if told := purpose.read(
+                text.text if isinstance(text, StructuredUtterance) else text,
+                lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())):
+            return told
     found = _read_full(text, perspective=perspective, heard=heard, before=before)
     if not found and (put := _without_slips(text)) is not text:
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
-    from debilgi.config import own_word_enabled
-
     if own_word_enabled():
         from debilgi.language import by_means
 
         line = text.text if isinstance(text, StructuredUtterance) else text
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or by_means.read_we(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
     return found
 
@@ -2229,7 +2238,31 @@ def _told_of_doing(token, tokens, doing) -> ConceptLexeme | None:
             after.surface.casefold() == "всего" and token.surface.casefold() != "скорее"):
         said = f"{token.surface.casefold()} всего"
         return ConceptLexeme(said, said, "adverb")
+    ends = token.index > doing.index and not (after and after.surface.isalpha()) and not any(
+        t.surface == "," for t in tokens if doing.index < t.index < token.index)
+    if "COMP" in token.grammemes and (after is doing or ends) and token.index and (
+            token.part_of_speech == "adjective"):
+        # («дед раньше жил в Омске», «Оля лучше поёт», «Дима бегает быстрее»)
+        return ConceptLexeme(token.surface.casefold(), token.surface.casefold(), "adverb")
     return None
+
+
+def _named_by_quality(properties, tokens, doing, dependencies) -> bool:
+    """«Аня учит английский»: a quality with no thing after it, where the doing wants one, names
+    the thing by itself."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.soundness import _takes
+
+    if not own_word_enabled() or len(properties) != 1 or doing is None or any(
+            d.role == "direct_object" for d in dependencies):
+        return False
+    word = properties[0]
+    after = [t for t in tokens if t.index > word.index and t.surface.isalpha()]
+    return word.part_of_speech == "adjective" and not after and word.index > doing.index and (
+        _takes(doing) is True) and any(
+        r.part_of_speech == "adjective" and r.case == "accusative" and (
+            r.features().get("animacy") != "animate")
+        for r in DEFAULT_MORPHOLOGY.parse_word(word.surface))
 
 
 def _counted(token, tokens, dependencies) -> list | None:
@@ -2430,14 +2463,17 @@ def called(word: ConceptLexeme) -> bool:
 _COMPARED = ("degree", "comparative")
 
 
+_ONLY = frozenset({"только", "этот"})  # (they point at a thing, and make it no other one)
+
+
 def _same_thing(a: ConceptArgument, b: ConceptArgument) -> bool:
     # («только Витя» is Vitya; «умный?» asks of «очень умный» too, not the other way round)
     far = any(m.part_of_speech == "adverb" for m in a.modifiers)
     if (_COMPARED in a.head.features) != (_COMPARED in b.head.features):
         return False  # who is older than someone is not yet old
-    return (a.head.lemma, a.preposition, tuple(m.lemma for m in a.modifiers if m.lemma != "только"),
-            tuple(m.lemma for m in a.postmodifiers)) == (
-        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers if m.lemma != "только" and (
+    return (a.head.lemma, a.preposition, tuple(
+        m.lemma for m in a.modifiers if m.lemma not in _ONLY), tuple(m.lemma for m in a.postmodifiers)) == (
+        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers if m.lemma not in _ONLY and (
             far or m.part_of_speech != "adverb")),
         tuple(m.lemma for m in b.postmodifiers))
 
@@ -2537,6 +2573,9 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
         if asked.head.lemma != told.head.lemma or not fact.negated and not any(
                 m.part_of_speech == "number" for m in told.modifiers):
             return None  # («Сколько собак у Дани?» is not answered by his three cats)
+    if question.focus_role == "topic" and not _same_tie(
+            next(d.argument for d in question.dependencies if d.role == "topic"), held["topic"]):
+        return None
     if question.focus_role is not None and not _same_case(
             next(d.argument for d in question.dependencies if d.role == question.focus_role),
             held[question.focus_role]):
@@ -2626,6 +2665,15 @@ def _asks_when(question: ClauseThought, told: ConceptArgument) -> ClauseThought:
         for d in question.dependencies)) if question.focus_role == "manner" and any(
         d.role == "manner" and d.argument.head.lemma == "когда"
         for d in question.dependencies) else question
+
+
+def _same_tie(asked: ConceptArgument, found: ConceptArgument) -> bool:
+    """«У кого письмо?» is not answered by «Письмо от Ани»; «О чём книга?» is by «Книга про
+    космос»."""
+    from debilgi.language.being import _TIES
+
+    of, told = (("о" if a.preposition in {"об", "про"} else a.preposition) for a in (asked, found))
+    return of == told or not ({of, told} & _TIES.keys())
 
 
 def _same_case(asked: ConceptArgument, found: ConceptArgument) -> bool:
@@ -3162,6 +3210,7 @@ def moves_on_records(
     way round (``DEBILGI_THOUGHT_WHOLE_LINE``: «Что отменяет приказ?» asks what an order cancels or
     what cancels it), the way that has an answer is the one meant."""
     from debilgi.config import (
+        own_word_enabled,
         thought_apply_enabled,
         thought_numbers_enabled,
         thought_parts_enabled,
@@ -3169,6 +3218,21 @@ def moves_on_records(
     )
     from debilgi.language.joined import all_told, asked_of_each, beside
 
+    if own_word_enabled():
+        from debilgi.language import purpose
+
+        for asked in purpose.asked(question):
+            moves = _moves_on_records(asked, facts, posed=posed, rules=rules, alike=alike,
+                                      single=single)
+            if moves and moves[0][0] == "answer":
+                return moves
+        # what for was not asked, and what is found out stands on the whole of what was told
+        if (bare := tuple(map(purpose.without, facts))) != facts:
+            was = {f"answer_on:{proposition_key(b)!r}": f"answer_on:{proposition_key(f)!r}"
+                   for f, b in zip(facts, bare, strict=True) if f is not b}
+            return tuple((kind, thought and replace(thought, evidence=tuple(
+                was.get(e, e) for e in thought.evidence))) for kind, thought in moves_on_records(
+                    question, bare, posed=posed, rules=rules, alike=alike, single=single))
     if thought_numbers_enabled():
         from debilgi.reckoning.asked import as_how_many, reckoned, same_number
 
@@ -5071,7 +5135,16 @@ def parse_proposition(
             len(subjects) == 1)
         if len(properties) != 1 or (predicate_class != "copular" and not copular_action
                                     and not was):
-            return None
+            if not _named_by_quality(properties, tokens, predicate, dependencies):
+                return None
+            named = _lexeme(properties[0], perspective, possessive_deixis)
+            dependencies.append(SemanticDependency("direct_object", ConceptArgument(replace(
+                named, features=tuple(sorted({**dict(named.features), "indeclinable": "true",
+                                              "case": "accusative"}.items()))),
+                grammatical_case="accusative")))
+            used.add(properties[0].index)
+            properties = []
+    if properties:
         prop = properties[0]
         dependencies.append(
             SemanticDependency(
@@ -6020,14 +6093,16 @@ def meaning_query(text: str) -> MeaningQuery:
         )
         return MeaningQuery("definition", state, state)
     thought = parse_proposition(text, allow_question=True)
-    if "почему" in tokens:
+    from debilgi.config import own_word_enabled
+
+    if "почему" in tokens or "зачем" in tokens and own_word_enabled():
         from debilgi.config import thought_being_enabled
 
         if thought is None and thought_being_enabled():
             from debilgi.language.being import read_being
 
             # «Почему Маше скучно?»: what is asked the cause of is told as any such line
-            told = read_being(re.sub(r"(?i)\bпочему\b|[?!.]", " ", text).strip())
+            told = read_being(re.sub(r"(?i)\b(?:почему|зачем)\b|[?!.]", " ", text).strip())
             thought = told[0] if len(told) == 1 else None
         return MeaningQuery("cause", thought)
     if thought and thought.predicate.lemma == "хотеть":

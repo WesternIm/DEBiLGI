@@ -540,6 +540,11 @@ def realize_thought(
         from debilgi.language.measured import say_measured
 
         return say_measured(thought, lambda t: realize_thought(t, patterns, limit=limit))
+    from debilgi.language import purpose
+
+    if (whole := purpose.said(thought, lambda t: realize_thought(t, patterns, limit=limit))
+            ) is not None:
+        return whole
     condition = next((d for d in thought.dependencies if d.role == "condition"), None)
     if condition is not None:
         # what holds only under a condition is never said without it
