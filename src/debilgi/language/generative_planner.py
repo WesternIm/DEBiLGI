@@ -2496,7 +2496,7 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if not thought_numbers_enabled():
         return ()
     from debilgi.language import taught
-    from debilgi.reckoning import abilities
+    from debilgi.reckoning import abilities, ledgers
     from debilgi.reckoning.written import answered, as_answer, recalled
 
     asked = context.written_prompt or context.prompt
@@ -2504,12 +2504,18 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     # (with what the person, or the developers, wrote before, where the turn asks for that)
     said = recalled(asked, (*(taught.lines() if taught.enabled() else ()),
                             *(text for _, text in context.own_lines))) or answered(
-        asked) or abilities.answered(asked, context.dialogue_messages)
+        asked) or abilities.answered(asked, context.dialogue_messages) or ledgers.answered(
+            asked, [text for _, text in context.own_lines], _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
+def _unsure_word(context: ReplyContext) -> str:
+    """The word people here use most for not being sure."""
+    return max(context.hedges, key=lambda h: h[1], default=("наверное", 1))[0]
 
 
 def _plan_on_who_saw(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
@@ -2522,8 +2528,8 @@ def _plan_on_who_saw(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.reckoning.written import as_answer
 
     asked = context.written_prompt or context.prompt
-    words = sorted(context.hedges, key=lambda h: h[1]) or [("наверное", 1)]
-    said = who_saw.answer(asked, [text for _, text in context.own_lines], hedge=words[-1][0])
+    said = who_saw.answer(asked, [text for _, text in context.own_lines],
+                          hedge=_unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
