@@ -274,7 +274,7 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
     """
     clause = structure.clauses[0]
     index = clause.question_target_index
-    from debilgi.config import thought_whole_line_enabled
+    from debilgi.config import own_word_enabled, thought_whole_line_enabled
 
     if index is None or len(clause.subject_indices) != 1:
         return None
@@ -306,6 +306,14 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
     held = {asked.index, subject.index} | ({after.index} if after is not None and (
         after.part_of_speech == "adjective") else set())
     held |= chain
+    like = []  # (own word) «Что такое чёрная дыра?», «Кто такие белые медведи?»
+    if own_word_enabled():
+        at = subject.index - 1
+        while at > asked.index and at not in held and structure.tokens[
+                at].part_of_speech == "adjective":
+            like.insert(0, _lexeme(structure.tokens[at], perspective, True))
+            held.add(at)
+            at -= 1
     # every other word only opens or links the line («а», «привет»): «кто ты по профессии» or
     # «что за работа» carry more than this reading keeps
     if any(t.index not in held and t.part_of_speech not in {"conjunction", "particle",
@@ -329,7 +337,7 @@ def _nominal_inquiry(structure: StructuredUtterance, perspective: str) -> Clause
         ConceptLexeme("быть", "быть", "verb", (("tense", tense),)),
         (
             SemanticDependency("subject", ConceptArgument(
-                _lexeme(subject, perspective, True), grammatical_case="nominative",
+                _lexeme(subject, perspective, True), tuple(like), grammatical_case="nominative",
                 postmodifiers=_possessor_lexemes(structure.tokens, owned, subject.index))),
             SemanticDependency("predicate_complement", ConceptArgument(
                 ConceptLexeme(asked.lemma, asked.lemma, "pronoun",

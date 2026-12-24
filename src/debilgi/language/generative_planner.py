@@ -228,7 +228,7 @@ def read_whole_question(context) -> ClauseThought | None:
     откуда он?», «Где живёт Петя?»), and which part is asked. None when the flag is off, when the
     turn is not read so («Норм, сам как?», «Сколько у меня братьев?»), or when it asks of the
     agent itself or of what a thing is («Как дела?»): those have their own ways."""
-    from debilgi.config import thought_answer_enabled, thought_parts_enabled
+    from debilgi.config import own_word_enabled, thought_answer_enabled, thought_parts_enabled
     from debilgi.language.no_doer import nobodys
     from debilgi.language.semantic_graph import called, read_thoughts
 
@@ -252,6 +252,12 @@ def read_whole_question(context) -> ClauseThought | None:
                     for d in asked[0].dependencies)):
         # (parts) which one of its kind: «Какое у тебя хобби?», «Какие планы на вечер?»
         return asked[0]
+    if own_word_enabled() and subject is not None and subject.part_of_speech == "noun" and (
+            asked[0].predicate_class == "copular" and any(
+                d.role == asked[0].focus_role == "predicate_complement" and any(
+                    m.lemma == "такой" for m in d.argument.postmodifiers)
+                for d in asked[0].dependencies)):
+        return asked[0]  # (own word) «Что такое соль?»: «Я не знаю, что такое соль»
     if subject is None or subject.lemma == "я" or not (
             subject.part_of_speech == "pronoun" or called(subject)
             # («как происходит передача тепла?»: a thing that does something is asked of whole)

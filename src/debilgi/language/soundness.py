@@ -902,7 +902,9 @@ def _by_saying(thought, tokens, structure, start: int, names):
         yield "disagree"  # «он видно»
     if told.head.part_of_speech == "noun" and subject.head.part_of_speech == "noun" and abs(
             k - (words.index(head) if head in words else k)) == 1 and not subject.modifiers and (
-            not told.modifiers and dict(subject.head.features).get("animacy") != "animate") and (
+            not told.modifiers and dict(subject.head.features).get("animacy") != "animate"
+            and not (dict(told.head.features).get("animacy") == "animate" and (
+                _small_beside_a_name(structure.text, subject.head, told.head.surface)))) and (
                 thought.clause_kind != "question" or len(tokens) > 3):
         yield "side_by_side"  # «сим карта в подарок», «понедельник пятница»
     if elided:

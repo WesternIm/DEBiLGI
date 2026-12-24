@@ -24,6 +24,7 @@ _POINTS_BACK = frozenset({"это", "так", "то"})
 SURE, WHY = "sure", "why"
 
 ASKED = "asked"  # not an answer: the question it put after one
+UNKNOWN = "unknown"  # nor this: what it said it does not know
 TOLD, RULE, FOLLOWS, CARRIED, FELT, RECKONED, SUPPOSED = (
     "told", "rule", "follows", "carried", "felt", "reckoned", "supposed")
 
