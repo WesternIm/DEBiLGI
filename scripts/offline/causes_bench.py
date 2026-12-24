@@ -55,7 +55,7 @@ def main(worlds: int, goes: int, seed: int) -> None:
     for _ in range(worlds):
         world, luck = World(made), random.Random(made.random())
         chooses, anyhow = Causes(THINGS), Causes(THINGS)
-        for n in range(goes):
+        for _go in range(goes):
             deed = chooses.wish(luck)
             if deed is None:
                 break
