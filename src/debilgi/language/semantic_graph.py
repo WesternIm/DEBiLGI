@@ -752,6 +752,17 @@ def read_thoughts(
     """
     from debilgi.config import own_word_enabled
 
+    written: dict[str, str] = {}
+    if not isinstance(text, StructuredUtterance) and freely:
+        from debilgi.config import thought_loose_enabled
+
+        if thought_loose_enabled():
+            from debilgi.language import writing
+
+            text, written = writing.names_as_words(writing.plain(text))
+            if written:  # («Meg@Tr0n»: one name, and kept as it was written)
+                return _named_as_written(read_thoughts(
+                    text, perspective=perspective, heard=heard, before=before), written)
     text = _apart(text)
     if own_word_enabled():  # («Тимур уехал, чтобы учиться»: read by itself, the end would be lost)
         from debilgi.language import purpose
@@ -797,7 +808,9 @@ def read_thoughts(
             # рыба съел»: its signs weighed, and kept as a guess)
             found = deeds.read(text, plain) or parted.of_a_line(
                 text, plain) or as_usual.read(
-                text, plain) or loose_reading.read(text, plain)
+                text, plain) or loose_reading.read(text, plain) or tuple(
+                replace(t, evidence=(*t.evidence, "guess", loose_reading.LOOSE))
+                for t in writing.read_right(text, plain))
     return found
 
 
@@ -817,9 +830,10 @@ def as_written(thoughts, line: str) -> tuple[ClauseThought, ...]:
     """«iPhone», «DLL», «ОЗУ» keep the letters they were written in."""
     written = {w.casefold(): w for w in _FOREIGN.findall(line)}
     written.update((w.casefold(), w) for w in _SHORT_NAME.findall(line) if _is_short(w))
-    if not written:
-        return tuple(thoughts)
+    return _named_as_written(thoughts, written) if written else tuple(thoughts)
 
+
+def _named_as_written(thoughts, written: dict[str, str]) -> tuple[ClauseThought, ...]:
     def word(w):
         return replace(w, surface=written.get(w.surface.casefold(), w.surface))
 

@@ -225,6 +225,12 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
     the oldest first."""
     if (known := lesson()) is None or not text.strip():
         return None
+    from debilgi.config import thought_loose_enabled
+
+    if thought_loose_enabled():
+        from debilgi.language import writing
+
+        text = "\n".join(map(writing.plain, text.split("\n")))
     if _in_numbers(text, lines):
         return Asked(text.strip(), f"{text.strip().rstrip(' .!?')}?", open=True)
     line, options = options_of(text)

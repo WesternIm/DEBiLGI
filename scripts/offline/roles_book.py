@@ -129,7 +129,14 @@ def main() -> None:
     for (thing, before, case), n in placed.items():
         if n > 2 and _plain(thing):
             things.setdefault(thing, {})[f"{before} {case}"] = n
-    book = {"signs": signs, "little": little, "things": things, "where": where,
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    lemmas = Counter()
+    for word, n in words.items():
+        if _plain(word):
+            best = DEFAULT_MORPHOLOGY.best(word)
+            lemmas[(best.lemma if best else word).replace("ё", "е")] += n
+    book = {"signs": signs, "lemmas": {w: n for w, n in lemmas.items() if n > 2}, "little": little, "things": things, "where": where,
             "words": {w: n for w, n in words.items() if _plain(w)}, "slips": {k: n for k, n in slips.items() if n > 1},
             "holds": _holds(lines),
             "doings": {k: v for k, v in doings.items() if sum(v.values()) > 1}, "lines": many}

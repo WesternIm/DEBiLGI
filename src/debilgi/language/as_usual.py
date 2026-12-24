@@ -20,8 +20,8 @@ from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import ClauseThought
 
 PIECE = "a_piece"  # (evidence: the rest of the turn was not understood)
-_CUT = re.compile(r"\s*(?:[,;:](?!\d)|[.!?…]+(?!\d)|[()]+|\s[-–—=]+(?=\s)|\n|"
-                  r"(?![\s\w.,!?;:()\"'«»%-])\S)+\s*")
+_CUT = re.compile(r"\s*(?:[,;:](?!\d)|[.!?…]+(?!\d)|[()]+|(?<!\d)\s[-–—=]+(?=\s)|\n|"
+                  r"(?![\s\w.,!?;:()\"'«»%–—-])\S)+\s*")
 _WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 # they tie a piece to its neighbour, so neither is told by itself
 _HANGS = frozenset({"что", "чтобы", "чтоб", "если", "когда", "пока", "как", "чем", "хотя", "ли",

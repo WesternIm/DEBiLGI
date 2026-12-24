@@ -2943,9 +2943,20 @@ class SafeMentionReplyService:
         content = event.payload.get("content")
         if not isinstance(content, str):
             return ""
-        rendered = same_marks(render_message_content(content, event.payload))
+        rendered = _in_plain_writing(same_marks(render_message_content(content, event.payload)))
         cleaned = _WHITESPACE_RE.sub(" ", rendered).strip()
         return DEFAULT_ADDRESSING.analyze(cleaned).content_text[: self._context_character_limit]
+
+
+def _in_plain_writing(line: str) -> str:
+    """(loose) «п.р.и.в.е.т.», «пpивeт»: the words that were written, however they were written."""
+    from debilgi.config import thought_loose_enabled
+
+    if not thought_loose_enabled():
+        return line
+    from debilgi.language import writing
+
+    return writing.plain(line)
 
 
 def _fragments_enabled() -> bool:
