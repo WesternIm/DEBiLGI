@@ -76,3 +76,8 @@ def test_off_a_line_is_as_it_was_written(monkeypatch) -> None:
     assert _in_plain_writing("к.о.т. с.п.и.т.") == "кот спит"
     monkeypatch.setenv("DEBILGI_THOUGHT_LOOSE", "0")
     assert _in_plain_writing("к.о.т. с.п.и.т.") == "к.о.т. с.п.и.т."
+
+
+def test_what_is_read_without_a_guess_goes_before_one() -> None:
+    (asked,) = read_thoughts("Сколько тенге заплатил Игорь?")
+    assert "guess" not in asked.evidence
