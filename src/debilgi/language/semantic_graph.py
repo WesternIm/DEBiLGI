@@ -763,9 +763,10 @@ def read_thoughts(
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
-        from debilgi.language import by_means
+        from debilgi.language import by_means, purpose
 
         line = text.text if isinstance(text, StructuredUtterance) else text
+        found = purpose.fetched(found)
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
