@@ -2408,6 +2408,17 @@ def _denies_only(question: ClauseThought, known) -> bool:
         answer_thought(c, known.query).negated != question.negated for c in known.claims)
 
 
+def _of_others_too(question: ClauseThought, known) -> bool:
+    """Whether, asked if it is so of someone, something is also known of others («Соня любит
+    рыбу» is no answer to «Клёпа любит рыбу?»)."""
+    def who(thought):
+        return next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"),
+                    None)
+
+    return question.focus_role is None and any(
+        who(answer_thought(c, known.query)) != who(question) for c in known.claims)
+
+
 def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_NUMBERS``) «Сколько будет 2 + 3?», «x + 2 = 5, чему равен x?»."""
     from debilgi.config import thought_numbers_enabled
@@ -2593,6 +2604,26 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 t for t in said_no if proposition_key(t, signed=False) == proposition_key(
                     still[1], signed=False) and t.negated != still[1].negated), None)):
             return _does_not_go(denied, still[1], kept, goal)
+    nuance = None  # what holds otherwise with a few of those it is supposed of
+    if own_word_enabled() and not counting:
+        from debilgi.language.nuances import goes, said_shortly
+
+        if (found := goes(asked[0], [t for _, t in held])) is not None:
+            # («Птицы летают. Пингвин не летает.») how it goes with them, and then the nuance
+            general, partly = found
+            told = {repr(proposition_key(t, signed=False)) for t in partly}
+            premises = tuple(
+                SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+                    r.source_event_id,)))
+                for r, t in held if repr(proposition_key(t, signed=False)) in told
+                or t.dependencies[1:] == general.dependencies[1:]
+                and t.predicate == general.predicate and t.negated == general.negated
+                and t.dependencies[0].argument.head == general.dependencies[0].argument.head)
+            if premises:
+                return (DerivedPlan(MessagePlan(
+                    goal, replace(general, evidence=("answer_on:general",)),
+                    follow_up=replace(said_shortly(partly), clause_kind="statement")),
+                    "infer_on_records", premises, goal.question_word),)
     if counting:
         from debilgi.reckoning.asked import changed_since, unheard
 
@@ -2605,7 +2636,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             "rule:applied" in thought.evidence  # (apply) known only «if», and the «if» is met
             or "reckoned" in thought.evidence  # («на 6 больше» is told, how many is worked out)
             or beside(thought) or _says_what_it_is(asked[0], thought)
-            or _denies_only(asked[0], context.claim_result)))):
+            or _denies_only(asked[0], context.claim_result)
+            or own_word_enabled() and _of_others_too(asked[0], context.claim_result)))):
         # what is known is said as before, unless it was told to have an exception, of several
         # at once, or only the other way round («Дима не купил» is no answer to who did), or
         # was told also what the thing is, and not only what it is like
@@ -2616,6 +2648,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             kind, thought = "guess", felt
     if own_word_enabled() and not counting and (
             kind not in {"answer", "guess"} or "correction" in thought.evidence):
+        from debilgi.language.nuances import of_a_kind, said_shortly
         from debilgi.language.supposing import not_all, suppose
 
         if (case := not_all(asked[0], [t for _, t in held])) is not None:
@@ -2625,7 +2658,11 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             kind, thought = "guess", replace(found.thought, evidence=(
                 *found.thought.evidence, *("answer_on:" + repr(proposition_key(t))
                                            for t in (found.shared, *(
-                                               t for case in found.cases for t in case)))))
+                                               t for case in found.cases for t in case), *(
+                                               not_so for _, not_so in found.but)))))
+            if found.but and of_a_kind(next(
+                    d.argument for d in found.thought.dependencies if d.role == "subject")):
+                nuance = replace(said_shortly([t for _, t in found.but]), clause_kind="statement")
     from debilgi.config import thought_speech_enabled
 
     if thought_speech_enabled() and (kind in {"held", "unknown"} or kind == "answer" and any(
@@ -2660,7 +2697,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             # «Что поддерживает горение?»: it was asked what keeps it up, not what it keeps up
             goal = replace(goal, subject=(), known_roles=())
     return (DerivedPlan(MessagePlan(goal, replace(
-        shelf.as_asked(thought, by_name), clause_kind="statement")),
+        shelf.as_asked(thought, by_name), clause_kind="statement"), follow_up=nuance),
         "infer_on_records", premises, goal.question_word),)
 
 

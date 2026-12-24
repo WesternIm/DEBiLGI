@@ -66,3 +66,15 @@ DOGS = ["Жучка собака.", "Рекс собака.", "Шарик соб
 ])
 async def test_one_told_to_be_someone_goes_by_a_name(tmp_path, monkeypatch, said, answer):
     assert await _talk(tmp_path, monkeypatch, said) == answer
+
+
+@pytest.mark.parametrize("said, answer", [
+    (["Все студенты учатся.", "Витя студент.", "Витя не учится.", "Все студенты учатся?"],
+     "Студенты учатся. Витя не учится."),
+    (["Все рыбы плавают.", "Наша команда зовёт себя рыбами.", "Вадим тренер.", "Вадим рыба.",
+      "Вадим плавает?"], "Я не знаю, плавает ли Вадим."),
+    (["Соня любит рыбу.", "Лиза любит рыбу.", "Глеб не любит рыбу.", "Глеб любит рыбу?"],
+     "Глеб не любит рыбу."),
+])
+async def test_a_nuance_is_kept_beside_and_not_thrown_in(tmp_path, monkeypatch, said, answer):
+    assert await _talk(tmp_path, monkeypatch, said) == answer
