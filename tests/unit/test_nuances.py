@@ -125,7 +125,7 @@ def test_what_they_are_is_read(line, who, what):
     assert [d.argument.head.lemma for d in thought.dependencies] == [who, what]
 
 
-@pytest.mark.parametrize("line", ["Крылья птицы.", "Утки птицы.", "Вася Орёл."])
+@pytest.mark.parametrize("line", ["Крылья птицы.", "Утки птицы.", "Вася Орёл.", "Сейлор мун?"])
 def test_whose_they_are_and_whole_names_tell_no_kind(line):
     assert _read(line) == []
 
