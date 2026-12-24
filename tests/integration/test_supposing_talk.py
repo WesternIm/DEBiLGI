@@ -60,6 +60,8 @@ async def test_it_supposes_and_says_so(tmp_path, monkeypatch, said, answer):
 async def _talk(tmp_path, monkeypatch, said) -> str:
     for flag in THOUGHT_FLAGS:
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    for flag in ("THINKING", "THINKING_GENERALIZE"):  # as the one switch turns them on
+        monkeypatch.setenv(f"DEBILGI_{flag}", "1")
     book = HeardForms(holding=frozenset({"думать"}), asides=frozenset({"наверное"}),
                       said={"собака": 1200, "врач": 400, "мама": 900, "жучка": 3, "шарик": 20})
     monkeypatch.setattr(heard_forms, "heard", lambda: book)
