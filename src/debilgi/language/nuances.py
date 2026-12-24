@@ -361,6 +361,33 @@ def of_the_others(question: ClauseThought,
     return found
 
 
+def senses(question: ClauseThought, known: Iterable[ClauseThought]) -> list[ClauseThought]:
+    """All that a word was told to be: «Что такое коса?» of the hair and of the tool, «Волки
+    люди?» of the beasts and of the team called so. Nothing where one sense answers."""
+    known = list(known)
+    one, its = _parts(question)
+    what = its.get("predicate_complement")
+    if one is None or what is None or set(its) != {"predicate_complement"} or question.negated or (
+            question.predicate_class != "copular" or one.postmodifiers
+            or one.head.part_of_speech != "noun"):
+        return []
+    told: dict = {}
+    for thought in known:
+        if (link := _is_a(thought)) is not None and link[0][0] == one.head.lemma and not (
+                link[0][2] or any(m.lemma in _SOME for m in _parts(thought)[0].modifiers)):
+            told[link[1]] = thought
+    told = {of: replace(t, dependencies=tuple(replace(d, argument=replace(
+        d.argument, modifiers=tuple(m for m in d.argument.modifiers if m.lemma not in EVERY)))
+        for d in t.dependencies)) for of, t in told.items()}  # («Волки звери»)
+    if any(m.lemma == "такой" for m in what.postmodifiers):
+        return list(told.values()) if len(told) > 1 else []
+    called = [as_yours(t) for t in known if _goes_by(t, one.head.lemma)]
+    if question.focus_role is not None or what.head.part_of_speech != "noun" or not told or (
+            what.head.lemma in {of[0] for of in told}):
+        return []
+    return [*told.values(), *called] if called else []
+
+
 def made_out(question: ClauseThought, known: Iterable[ClauseThought]) -> tuple | None:
     """Asked whether one is what the first sense of a word goes with: that they are of the others
     called so, where what else is told of them goes with those; and the records behind it."""

@@ -1309,6 +1309,7 @@ def _question_response_rejection(
     if not candidate.text.rstrip().endswith("?"):
         return None
     response_move = candidate.metadata.get("response_move")
+    from debilgi.language import because
     from debilgi.language.dialogue_learning import observed_reaction_binding
 
     if observed_reaction_binding(
@@ -1332,6 +1333,8 @@ def _question_response_rejection(
         return None  # («a = ?»: what is still to be told to work it out)
     if any(str(e).startswith("sense_open:") for e in claim.get("evidence") or ()):
         return None  # («Наверное, Рекс зверь. Рекс из вашей группы?»: what the answer hangs on)
+    if because.asked_in(candidate.metadata):
+        return None  # («Я не знаю, почему он молчит. Может, потому что он устал?»)
     required = candidate.metadata.get("required_response_act")
     if required in {"answer", "repair"}:
         return "question_does_not_fulfill_answer_or_repair"

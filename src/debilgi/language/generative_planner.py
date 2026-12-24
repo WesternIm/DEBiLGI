@@ -27,6 +27,7 @@ from debilgi.language.morphology import deictic_counterpart, person_cell
 from debilgi.language.planning import ReplyContext
 from debilgi.language.premise_reasoning import lexical_premise
 from debilgi.language.productive_nlg import (
+    OF_WHAT,
     ClauseThought,
     ConceptArgument,
     ConceptLexeme,
@@ -452,7 +453,12 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     offered = None
     if question is None and not goal.question_word:
         question = offered = _offered_question(structure)
-    whole = read_whole_question(context) if goal.question_word else None
+    whole = read_whole_question(context)
+    if whole is not None and not goal.question_word and (word := next((
+            d.argument.head for d in whole.dependencies if d.role == whole.focus_role), None)
+            ) is not None and (word.surface == "чего" or word.features == OF_WHAT):
+        goal = replace(goal, question_word=word.surface)  # («Чего боится Ларс?»)
+    whole = whole if goal.question_word else None
     asked_word = next((d.argument.head.lemma for d in whole.dependencies
                        if d.role == whole.focus_role), None) if whole is not None else None
     read_whole = whole is not None and (question is None or not any(
@@ -608,17 +614,51 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         dependencies=tuple(d for d in assertion.dependencies if d.role == "subject"),
         evidence=(query.exclude_event_id,),
     )
+    from debilgi.config import own_word_enabled
+
+    maybe = _what_may_have_brought(context, question) if own_word_enabled() and (
+        question.focus_role == "cause") else None
     return DerivedPlan(
         MessagePlan(
             goal,
             assertion,
             knowledge_limit=KnowledgeLimit(query, question, goal.question_word),
             condition=condition,
+            follow_up=maybe,
         ),
         "express_query_unknown",
         (),
         goal.question_word,
     )
+
+
+def _what_may_have_brought(context, question: ClauseThought) -> ClauseThought | None:
+    """«Телефон упал. Телефон не работает.»: asked why, what came before may be asked of."""
+    from debilgi.language import because
+
+    lines = {at: n for n, (at, _) in enumerate(context.own_lines)}
+    facts = sorted((((lines.get((r.told_last or (r.source_event_id,))[0], -1),
+                      r.told_last[1] if r.told_last else 0, n), t)
+                    for n, (r, t) in enumerate((r, t) for r in context.meaning_records
+                                               if r.kind == "fact" for t in r.conclusions)),
+                   key=lambda one: one[0])
+    causes, denied = ([(cause, effect) for r in context.meaning_records if r.kind == kind
+                       for cause in r.premises for effect in r.conclusions]
+                      for kind in ("cause", because.NOT))
+    found = because.hunch(question, [t for _, t in facts], causes, denied)
+    if found is None:
+        return None
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.language.unread_parts import sentences_of
+
+    # how they told it («Телефон упал.»), for it to be the cause when they say yes
+    line = next((s for _, text in reversed(context.own_lines) for s in sentences_of(text)
+                 if "?" not in s and [t.predicate.lemma for t in read_thoughts(
+                     s, perspective="user")] == [found.predicate.lemma]
+                 and because.of(found) & because.words_of(s)), "")
+    if not line:
+        return None
+    return because.asks(found, line)
 
 
 def decide_response_mode(context, planning, hypotheses=(), **options):
@@ -2641,7 +2681,18 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             return _does_not_go(denied, still[1], kept, goal)
     nuance = None  # what holds otherwise with a few of those it is supposed of
     if own_word_enabled() and not counting:
-        from debilgi.language.nuances import as_yours, goes, said_shortly
+        from debilgi.language.nuances import as_yours, goes, said_shortly, senses
+
+        if told_so := senses(asked[0], [t for _, t in held]):
+            return (DerivedPlan(MessagePlan(
+                goal, replace(told_so[0], evidence=("answer_on:general",)),
+                follow_up=replace(told_so[1], clause_kind="statement")),
+                "infer_on_records", tuple(
+                    SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+                        r.source_event_id,))) for r, t in held if any(
+                            t.predicate == x.predicate and t.dependencies[-1].argument.head == (
+                                x.dependencies[-1].argument.head) for x in told_so[:2])),
+                goal.question_word),)
 
         if (found := goes(asked[0], [t for _, t in held])) is not None:
             # («Птицы летают. Пингвин не летает.») how it goes with them, and then the nuance

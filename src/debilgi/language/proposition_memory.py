@@ -3141,16 +3141,40 @@ class PropositionMemory:
     async def _reason_answer(self, event: Event) -> tuple:
         """(``own_word``) «Я не знаю, почему Тимур плачет.» — «Потому что он упал.»: the reason
         they told of it, as if they had said both together."""
-        from debilgi.language import own_word
+        from debilgi.language import because, own_word
         from debilgi.language.set_in import set_in_reason
 
         text = _written(event)
         if not text or "?" in text or len(text.split()) > 12 or (
                 last := await self._last_answer(event)) is None or last[2] != own_word.UNKNOWN:
             return ()
-        line = set_in_reason(await self._line_of(event, last[0]), text)
-        return tuple(r for r in extract_meanings(line, event.event_id)
-                     if r.kind == "cause") if line else ()
+        asked, so = await self._line_of(event, last[0]), own_word.yes_or_no(text)
+
+        def brought(reason: str) -> tuple:
+            line = set_in_reason(asked, reason) or set_in_reason(
+                re.sub(r"(?i)\bчего\b", "Почему", asked), reason)  # («Чего молчишь?»)
+            return tuple(r for r in extract_meanings(line, event.event_id)
+                         if r.kind == "cause") if line else ()
+
+        if so is not None and (maybe := await self._put_as_cause(event)):
+            if so:  # («Может, потому что телефон упал?» — «Да.»)
+                return brought(maybe)
+            return (*(replace(r, kind=because.NOT, meaning_id=f"{r.meaning_id}:{because.NOT}")
+                      for r in brought(maybe)), *brought(_after_no(text)))
+        return brought(text)
+
+    async def _put_as_cause(self, event: Event) -> str:
+        """What the agent last asked them of as of the cause, as they would have told it."""
+        from debilgi.language import because
+
+        row = await self._database.fetchone(
+            "SELECT plan_json FROM language_meaning_intentions WHERE guild_id=? AND channel_id=? "
+            "AND user_id=? AND response_message_id IS NOT NULL AND sent_at<? "
+            "ORDER BY sent_at DESC LIMIT 1", (
+                event.guild_id, event.channel_id, event.actor_id,
+                event.utc_timestamp.isoformat()))
+        after = (json.loads(row["plan_json"]).get("follow_up") if row else None) or {}
+        return because.as_they_told(after.get("evidence") or ())
 
     async def _said_of_answer(self, event: Event) -> tuple[str, object] | None:
         """(``own_word``) A bare «Нет» right after an answer of the agent's denies just that, a

@@ -59,6 +59,13 @@ def as_argument(piece: str) -> ConceptArgument | None:
             ("number", head.number)) if value)), tuple(like), grammatical_case="instrumental")
 
 
+def the_more(line: str) -> bool:
+    """«Чем раньше, тем лучше»: how two measures go together, and no «чем» of a tool."""
+    words = _WORD.findall(line.casefold())
+    return words[:1] == ["чем"] and "тем" in words[2:] and any(
+        "COMP" in r.grammemes for r in _reads(words[1]))
+
+
 def placed(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
     """The pieces kept unread that stand in the instrumental, each put in its place."""
     def put(d: SemanticDependency, thought: ClauseThought) -> SemanticDependency:

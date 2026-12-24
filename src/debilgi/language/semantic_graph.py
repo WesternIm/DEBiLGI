@@ -763,9 +763,15 @@ def read_thoughts(
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
-        from debilgi.language import by_means
+        from debilgi.language import by_means, purpose
+        from debilgi.language.productive_nlg import of_what_or_why
 
         line = text.text if isinstance(text, StructuredUtterance) else text
+        if by_means.the_more(line):  # («Чем раньше начнём, тем лучше»: with no tool)
+            return tuple(t for t in found if not any(
+                d.argument.head.lemma == "что" and d.role == t.focus_role
+                and not d.argument.preposition for d in t.dependencies))
+        found = purpose.fetched(tuple(map(of_what_or_why, found)))
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
@@ -2639,7 +2645,11 @@ def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
         _asks_how_many(question, held))
     question = _asks_the_number(question, held)
     place = None
-    if question.focus_role == "cause" and "cause" not in held:
+    if question.focus_role == "cause" and "direct_object" in held and any(
+            d.role == "cause" and ("written", "чего") in d.argument.head.features
+            for d in question.dependencies) and "genitive" in _cases_of(held["direct_object"]):
+        place = "direct_object"  # («Чего достиг Дима?» — «успеха»)
+    elif question.focus_role == "cause" and "cause" not in held:
         # («Рейс отменили из-за тумана»: what stands with «из-за» is the cause)
         place = next((r for r, a in held.items() if a.preposition in _BECAUSE), None)
     elif question.focus_role in {None, "manner"} and "direct_object" in held and any(
@@ -5532,6 +5542,49 @@ def _parts(text: str) -> tuple[str, ...]:
     return pieces if len(pieces) > 1 else (text,)
 
 
+def _who_is_meant(thought: ClauseThought, before: ClauseThought | None) -> ClauseThought:
+    """(own word) «Собаке плохо, потому что она съела шоколад», «Лену уволили, потому что она
+    опоздала»: whoever stands in the first half, in whatever place, when only one fits."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if before is None or not own_word_enabled():
+        return thought
+    named = [d.argument for d in before.dependencies if d.argument.head.part_of_speech in {
+        "noun", "proper_noun"} and d.role not in {"manner", "time", "unread"}]
+
+    def of(argument: ConceptArgument) -> tuple:
+        said = dict(argument.head.features)
+        return ("plural", None) if said.get("number") == "plural" else (
+            "singular", said.get("gender"))
+
+    fits = {"он": ("singular", "masculine"), "она": ("singular", "feminine"),
+            "оно": ("singular", "neuter"), "они": ("plural", None)}
+
+    def meant(d: SemanticDependency) -> SemanticDependency:
+        word = d.argument.head
+        if word.lemma not in fits:
+            return d
+        said = dict(word.features)
+        like = fits["они" if said.get("number") == "plural" else {
+            "feminine": "она", "neuter": "оно"}.get(said.get("gender"), word.lemma)]
+        found = [a for a in named if of(a) == like]
+        if len(found) != 1:
+            return d
+        case = d.argument.grammatical_case or "nominative"
+        own = found[0]
+        form = DEFAULT_MORPHOLOGY.inflect(own.head.lemma, case=case, number=like[0])
+        if form is None:
+            return d
+        large = own.head.surface[:1].isupper()
+        return replace(d, argument=replace(
+            own, preposition=d.argument.preposition, grammatical_case=case, head=replace(
+                own.head, surface=form.capitalize() if large else form, features=tuple(
+                    (k, case if k == "case" else v) for k, v in own.head.features))))
+
+    return replace(thought, dependencies=tuple(map(meant, thought.dependencies)))
+
+
 def _group(
     text: str,
     perspective: str,
@@ -5558,6 +5611,7 @@ def _group(
             if len(being) != 1 or len(parts) > 1:
                 return ()
             return being  # «Маше скучно, потому что …»
+        thought = _who_is_meant(thought, antecedent)
         subject = subject_of(thought)
         if subject.head.lemma in _THIRD_PERSON:
             if fallback is None:
@@ -6095,6 +6149,10 @@ def meaning_query(text: str) -> MeaningQuery:
     thought = parse_proposition(text, allow_question=True)
     from debilgi.config import own_word_enabled
 
+    if "чего" in tokens and own_word_enabled() and any(
+            d.role == "cause" and ("written", "чего") in d.argument.head.features
+            for t in read_thoughts(text, perspective="user") for d in t.dependencies):
+        return meaning_query(re.sub(r"(?i)\bчего\b", "почему", text))  # («Чего молчишь?»)
     if "почему" in tokens or "зачем" in tokens and own_word_enabled():
         from debilgi.config import thought_being_enabled
 

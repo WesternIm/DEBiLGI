@@ -540,8 +540,15 @@ def realize_thought(
         from debilgi.language.measured import say_measured
 
         return say_measured(thought, lambda t: realize_thought(t, patterns, limit=limit))
-    from debilgi.language import purpose
+    from debilgi.language import because, purpose
 
+    if (cause := because.bare(thought)) is not None:
+        from debilgi.language.semantic_graph import called
+
+        first = cause.dependencies[0].argument if cause.dependencies else None
+        return tuple(replace(s, text=because.said(s.text, first is not None and s.text.startswith(
+            first.head.surface[:1].upper()) and called(first.head)))
+            for s in realize_thought(cause, patterns, limit=limit))
     if (whole := purpose.said(thought, lambda t: realize_thought(t, patterns, limit=limit))
             ) is not None:
         return whole
@@ -665,6 +672,25 @@ def _said_again(thought: ClauseThought):
     held = [d.role for d in thought.dependencies]
     return next((d for i, d in reversed(list(enumerate(thought.dependencies)))
                  if d.argument.preposition and d.role in held[:i]), None)
+
+
+OF_WHAT = (("written", "чего"),)  # («Чего достиг Дима?»: it may ask of what after all)
+
+
+def of_what_or_why(thought: ClauseThought) -> ClauseThought:
+    """«Чего боится Ларс?» asks what he fears, «Чего ты молчишь?» asks why: which it is hangs on
+    whether the doing is known to take such a thing."""
+    asked = next((d for d in thought.dependencies if d.role == "manner"
+                  and d.argument.head.lemma == "чего"), None)
+    if asked is None or thought.focus_role not in {None, "manner"}:
+        return thought
+    role, word = ("direct_object", ConceptArgument(
+        ConceptLexeme("что", "чего", "pronoun", (("case", "genitive"),)),
+        grammatical_case="genitive")) if governed_object_case(
+            thought.predicate.lemma, "direct_object", "") == "genitive" else (
+            "cause", ConceptArgument(ConceptLexeme("почему", "почему", "adverb", OF_WHAT)))
+    return replace(thought, focus_role=role, dependencies=tuple(
+        replace(d, role=role, argument=word) if d is asked else d for d in thought.dependencies))
 
 
 def _close_sentence(thought: ClauseThought, body: str) -> str:
