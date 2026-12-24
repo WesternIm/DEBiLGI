@@ -34,6 +34,7 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
     kept in the hearer's view back to the words of the line («я живу» is kept as «ты живёшь»)."""
     thoughts = tuple(_whose_or_how_many(settled(t), text) for t in thoughts)
     faced = tuple(map(seen_from, thoughts)) if seen_from is not None else thoughts
+    faced = tuple(map(_with_its_pronoun, faced))
     return tuple(_none_of(t, text) for t, said in zip(thoughts, faced, strict=True)
                  if not any(doubts(said, text, faced)))
 
@@ -180,6 +181,20 @@ def settled(thought):
 
 
 _FROM_TO = re.compile(r"(?<![\d№-])(\d+)\s*[—–-]\s*(\d+)(?![\d-])")
+
+
+def _with_its_pronoun(thought):
+    """The thought as the line has it: «потому что она опоздала», where who she is was found."""
+    from debilgi.language.semantic_graph import STANDS_FOR
+
+    stood = {role: (lemma, surface) for role, lemma, surface in (
+        e.removeprefix(STANDS_FOR).split(":", 2) for e in thought.evidence
+        if e.startswith(STANDS_FOR))}
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        d.argument, modifiers=(), postmodifiers=(), head=replace(
+            d.argument.head, lemma=stood[d.role][0], surface=stood[d.role][1],
+            part_of_speech="pronoun"))) if d.role in stood else d
+        for d in thought.dependencies)) if stood else thought
 
 
 def doubts(thought, text: str, beside=()) -> tuple[str, ...]:
