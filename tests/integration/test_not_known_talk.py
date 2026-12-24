@@ -67,3 +67,15 @@ async def test_what_answers_nothing_is_no_answer(chat, told):
 def test_saying_it_is_not_known_asks_for_no_definition():
     assert not requests_word_definition("Я не знаю, что такое гравий. Ты знаешь?")
     assert requests_word_definition("Привет. Что такое гравий?")
+
+
+@pytest.mark.parametrize("asked", ["Точно?", "Правда?"])
+async def test_how_sure_it_is_may_be_asked_in_a_word(chat, asked):
+    for line in ("Тимур живёт в Самаре.", "Где живёт Тимур?"):
+        await chat.say(line)
+    assert await chat.say(asked) == "Я уверен."
+
+
+async def test_a_name_says_who_that_is(chat):
+    await chat.say("Моего пса зовут Тузик.")
+    assert await chat.say("Кто такой Тузик?") == "Твоего пса зовут Тузик."

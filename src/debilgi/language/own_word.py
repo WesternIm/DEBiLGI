@@ -88,6 +88,9 @@ def asked_of_it(text: str) -> str | None:
     from debilgi.language.heard_forms import heard
     from debilgi.language.semantic_graph import read_thoughts
 
+    if text.strip().endswith("?") and len(text.split()) <= 2 and yes_or_no(
+            text.replace("?", "")) and not text.casefold().startswith(("да", "ага", "угу")):
+        return SURE  # «Точно?», «А правда?»
     book = heard()
     if book is None or not book.holding or "?" not in text:
         return None
