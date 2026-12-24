@@ -14,7 +14,9 @@ from pathlib import Path
 
 from debilgi.games.chess import Chess, square
 from debilgi.play.mind import Mind
+from debilgi.play.why import in_words, why
 
+NAMES = dict(zip("kqrbnp", ("король", "ферзь", "ладья", "слон", "конь", "пешка"), strict=True))
 SIGNS = dict(zip("KQRBNPkqrbnp", "♔♕♖♗♘♙♚♛♜♝♞♟", strict=True))
 
 
@@ -26,6 +28,16 @@ def show(state, me: int) -> None:
         line = rows[row] if me == 1 else rows[row][::-1]
         print(f" {8 - row} ", " ".join(SIGNS.get(piece, "·") for piece in line))
     print("    ", " ".join("abcdefgh" if me == 1 else "hgfedcba"))
+
+
+def because(mind: Mind, game: Chess, state, thought) -> str:
+    def called(at: int, mine: bool) -> str:
+        kind = state.board[at].lower()
+        whose = ("моя" if mine else "твоя") if kind in "rp" else "мой" if mine else "твой"
+        return f"{whose} {NAMES[kind]} на {square(at)}"
+
+    return in_words(why(mind, game, state, thought), called,
+                    lambda move: square(move[0]) + square(move[1]) + move[2])
 
 
 def main() -> None:
@@ -41,7 +53,9 @@ def main() -> None:
         mind.save(kept)
     white = input("Ты белыми? (да/нет) ").strip().casefold().startswith("д")
     me, state = int(white), game.start()   # its own side
-    print("Ходи так: e2e4. Пешка дошла до края: e7e8q. Рокировка это ход короля: e1g1.")
+    print("Ходи так: e2e4. Пешка дошла до края: e7e8q. Рокировка это ход короля: e1g1.",
+          "Спроси «почему», и я скажу, из-за чего так пошёл.")
+    last = None
     while (end := game.end(state)) is None:
         show(state, me)
         if game.turn(state) == me:
@@ -49,12 +63,14 @@ def main() -> None:
             print(f"Мой ход: {square(thought.move[0])}{square(thought.move[1])}{thought.move[2]}.",
                   "Дальше точно выигрываю." if thought.certain and thought.worth == 1 else
                   f"Свои шансы вижу так: {round(100 * thought.worth)} из 100.")
-            state = game.after(state, thought.move)
+            last, state = (state, thought), game.after(state, thought.move)
             continue
         moves = {square(at) + square(to) + becomes: (at, to, becomes)
                  for at, to, becomes in game.moves(state)}
         while (said := input("Твой ход: ").strip().lower()) not in moves:
-            print("Так нельзя.")
+            print("Думаю, из-за чего..." if last and said.startswith("почему") else "Так нельзя.")
+            if last and said.startswith("почему"):
+                print(because(mind, game, *last))
         state = game.after(state, moves[said])
     show(state, me)
     print("Ничья." if end[me] == 0.5 else "Я выиграл." if end[me] == 1 else "Ты выиграл.")
