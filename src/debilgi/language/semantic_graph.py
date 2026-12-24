@@ -748,18 +748,27 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    from debilgi.config import own_word_enabled
+
     text = _apart(text)
+    if own_word_enabled():  # («Тимур уехал, чтобы учиться»: read by itself, the end would be lost)
+        from debilgi.language import purpose
+
+        if told := purpose.read(
+                text.text if isinstance(text, StructuredUtterance) else text,
+                lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())):
+            return told
     found = _read_full(text, perspective=perspective, heard=heard, before=before)
     if not found and (put := _without_slips(text)) is not text:
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
-    from debilgi.config import own_word_enabled
-
     if own_word_enabled():
         from debilgi.language import by_means
 
         line = text.text if isinstance(text, StructuredUtterance) else text
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or by_means.read_we(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
     return found
 
@@ -2229,7 +2238,30 @@ def _told_of_doing(token, tokens, doing) -> ConceptLexeme | None:
             after.surface.casefold() == "всего" and token.surface.casefold() != "скорее"):
         said = f"{token.surface.casefold()} всего"
         return ConceptLexeme(said, said, "adverb")
+    ends = token.index > doing.index and not (after and after.surface.isalpha())
+    if "COMP" in token.grammemes and (after is doing or ends) and token.index and (
+            token.part_of_speech == "adjective"):
+        # («дед раньше жил в Омске», «Оля лучше поёт», «Дима бегает быстрее»)
+        return ConceptLexeme(token.surface.casefold(), token.surface.casefold(), "adverb")
     return None
+
+
+def _named_by_quality(properties, tokens, doing, dependencies) -> bool:
+    """«Аня учит английский»: a quality with no thing after it, where the doing wants one, names
+    the thing by itself."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.soundness import _takes
+
+    if not own_word_enabled() or len(properties) != 1 or doing is None or any(
+            d.role == "direct_object" for d in dependencies):
+        return False
+    word = properties[0]
+    after = [t for t in tokens if t.index > word.index and t.surface.isalpha()]
+    return word.part_of_speech == "adjective" and not after and word.index > doing.index and (
+        _takes(doing) is True) and any(
+        r.part_of_speech == "adjective" and r.case == "accusative" and (
+            r.features().get("animacy") != "animate")
+        for r in DEFAULT_MORPHOLOGY.parse_word(word.surface))
 
 
 def _counted(token, tokens, dependencies) -> list | None:
@@ -3162,6 +3194,7 @@ def moves_on_records(
     way round (``DEBILGI_THOUGHT_WHOLE_LINE``: «Что отменяет приказ?» asks what an order cancels or
     what cancels it), the way that has an answer is the one meant."""
     from debilgi.config import (
+        own_word_enabled,
         thought_apply_enabled,
         thought_numbers_enabled,
         thought_parts_enabled,
@@ -3169,6 +3202,21 @@ def moves_on_records(
     )
     from debilgi.language.joined import all_told, asked_of_each, beside
 
+    if own_word_enabled():
+        from debilgi.language import purpose
+
+        for asked in purpose.asked(question):
+            moves = _moves_on_records(asked, facts, posed=posed, rules=rules, alike=alike,
+                                      single=single)
+            if moves and moves[0][0] == "answer":
+                return moves
+        # what for was not asked, and what is found out stands on the whole of what was told
+        if (bare := tuple(map(purpose.without, facts))) != facts:
+            was = {f"answer_on:{proposition_key(b)!r}": f"answer_on:{proposition_key(f)!r}"
+                   for f, b in zip(facts, bare, strict=True) if f is not b}
+            return tuple((kind, thought and replace(thought, evidence=tuple(
+                was.get(e, e) for e in thought.evidence))) for kind, thought in moves_on_records(
+                    question, bare, posed=posed, rules=rules, alike=alike, single=single))
     if thought_numbers_enabled():
         from debilgi.reckoning.asked import as_how_many, reckoned, same_number
 
@@ -5071,7 +5119,16 @@ def parse_proposition(
             len(subjects) == 1)
         if len(properties) != 1 or (predicate_class != "copular" and not copular_action
                                     and not was):
-            return None
+            if not _named_by_quality(properties, tokens, predicate, dependencies):
+                return None
+            named = _lexeme(properties[0], perspective, possessive_deixis)
+            dependencies.append(SemanticDependency("direct_object", ConceptArgument(replace(
+                named, features=tuple(sorted({**dict(named.features), "indeclinable": "true",
+                                              "case": "accusative"}.items()))),
+                grammatical_case="accusative")))
+            used.add(properties[0].index)
+            properties = []
+    if properties:
         prop = properties[0]
         dependencies.append(
             SemanticDependency(
@@ -6020,14 +6077,16 @@ def meaning_query(text: str) -> MeaningQuery:
         )
         return MeaningQuery("definition", state, state)
     thought = parse_proposition(text, allow_question=True)
-    if "почему" in tokens:
+    from debilgi.config import own_word_enabled
+
+    if "почему" in tokens or "зачем" in tokens and own_word_enabled():
         from debilgi.config import thought_being_enabled
 
         if thought is None and thought_being_enabled():
             from debilgi.language.being import read_being
 
             # «Почему Маше скучно?»: what is asked the cause of is told as any such line
-            told = read_being(re.sub(r"(?i)\bпочему\b|[?!.]", " ", text).strip())
+            told = read_being(re.sub(r"(?i)\b(?:почему|зачем)\b|[?!.]", " ", text).strip())
             thought = told[0] if len(told) == 1 else None
         return MeaningQuery("cause", thought)
     if thought and thought.predicate.lemma == "хотеть":

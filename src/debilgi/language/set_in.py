@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 
 from debilgi.language.function_words import QUESTION_WORDS
 
 _ASKS = QUESTION_WORDS | {"сколько"}
 _WHY = frozenset({"почему", "зачем", "отчего"})
+_SO_AS = re.compile(r"(?i)^чтобы?\s")
+_OF_IT = re.compile(r"(?i)^(?:он|она|оно|они)\s")
 _BECAUSE = re.compile(r"(?i)^\s*(?:потому\s*,?\s*что|так\s+как|ведь)\s+")
 
 
@@ -36,6 +39,8 @@ def set_in(question: str, answer: str) -> Iterator[str]:
     words, at = found
     before, asks, after = words[:at], words[at].casefold(), words[at + 1:]
     if asks in _WHY:
+        if _SO_AS.match(answer):  # («Зачем он уехал?» — «Чтобы учиться.»)
+            yield _line([*before, *after])[:-1] + ", " + answer[:1].casefold() + answer[1:] + "."
         return
     if not _a_name(answer.split()[0]):
         answer = answer[:1].casefold() + answer[1:]
@@ -52,6 +57,17 @@ def _a_name(word: str) -> bool:
     reads = [r for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.is_known]
     return word[:1] != word[:1].casefold() and (not reads or any(
         {"Name", "Surn", "Patr", "Geox"} & r.grammemes for r in reads))
+
+
+def small_inside(thought):
+    """The thing that opened a bare answer («Мелом.») no longer opens the line it is told in."""
+    def small(argument):
+        word = argument.head.surface
+        return argument if _a_name(word) else replace(argument, head=replace(
+            argument.head, surface=word[:1].casefold() + word[1:]))
+
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=small(d.argument)) for d in thought.dependencies))
 
 
 def _counted(before: list[str], answer: str, after: list[str]) -> Iterator[str]:
@@ -86,13 +102,15 @@ def _beside(number: str) -> dict[str, str]:
 
 
 def set_in_reason(question: str, answer: str) -> str | None:
-    """«Почему Тимур плачет?» — «Потому что он упал.»: «Тимур плачет, потому что он упал.»"""
+    """«Почему Тимур плачет?» — «Потому что он упал.», or only «Он упал.»: «Тимур плачет, потому
+    что он упал.»"""
     if (found := _parts(question)) is None or found[0][found[1]].casefold() not in _WHY or (
-            not _BECAUSE.match(answer)):
+            not _BECAUSE.match(answer) and not _OF_IT.match(answer)):
         return None
     words, at = found
-    return _line([*words[:at], *words[at + 1:]])[:-1] + ", потому что " + _BECAUSE.sub(
-        "", answer).strip(" .!") + "."
+    because = _BECAUSE.sub("", answer).strip(" .!")
+    return _line([*words[:at], *words[at + 1:]])[:-1] + ", потому что " + (
+        because[:1].casefold() + because[1:] if _OF_IT.match(because) else because) + "."
 
 
 def answered(question: str, told, answer: str):
@@ -121,7 +139,7 @@ def answered(question: str, told, answer: str):
             "как": set(new) == {"predicate_complement"},
             "сколько": any(m.part_of_speech == "number" or m.surface.isdigit()
                            for a in said.values() for m in a.modifiers),
-        }
+        } | dict.fromkeys(_WHY, set(new) == {"purpose"})
         if fits.get(asks):
             return read[0]
     return None

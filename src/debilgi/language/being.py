@@ -211,6 +211,7 @@ def _being(line: _Clause) -> ClauseThought | None:
 
 
 def _pieces(line: _Clause) -> ClauseThought | None:
+    from debilgi.config import own_word_enabled
     from debilgi.language.time_spans import _PARTS_OF_DAY, _SEASONS
 
     told, i, size = _Told(), 0, len(line.tokens)
@@ -254,6 +255,15 @@ def _pieces(line: _Clause) -> ClauseThought | None:
         if (state := line.reading(i, lambda r: "Prdx" in r.grammemes)) is not None and (
                 word != "рядом" and line.word(i + 1) not in _BESIDE):
             if not told.put("state", _word(state.lemma)):
+                return None
+            i += 1
+            continue
+        if told.where is not None and told.thing is None and i == size - 1 and own_word_enabled(
+                ) and line.reading(i, lambda r: "ADVB" in r.grammemes) is not None and (
+                    line.reading(i, lambda r: "ADJS" in r.grammemes and "neut" in r.grammemes)
+                ) is not None:
+            # («В доме тихо»: how it is there, though no one calls «тихо» a state)
+            if not told.put("state", _word(word)):
                 return None
             i += 1
             continue
