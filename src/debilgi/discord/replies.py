@@ -1375,6 +1375,9 @@ class SafeMentionReplyService:
                         from debilgi.language.semantic_graph import NAMES_HERE, names_told
 
                         NAMES_HERE.set(names_told(meanings, context.own_lines))
+                        from debilgi.language import nuances
+
+                        nuances.NEAR.set(context.word_vectors)
                 if thought_parts_enabled() and WHO_BEFORE.search(context.written_prompt):
                     context = replace(context, lines_before=(
                         await self._proposition_memory.lines_before(event)))

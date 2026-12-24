@@ -189,6 +189,14 @@ def _named(word) -> bool:
     return any(r.grammemes & _NAMES for r in _readings(word))
 
 
+def _small_beside_a_name(line: str, name: str, word: str) -> bool:
+    """(own word) «Вася орёл»: beside a name written as one, it is written small and is none."""
+    from debilgi.config import own_word_enabled
+
+    return own_word_enabled() and all(re.search(
+        rf"(?<!\w){re.escape(w)}(?!\w)", line) for w in (name.capitalize(), word.casefold()))
+
+
 def _twin(argument) -> bool:
     """A thing whose form for who does is its form for what is done to."""
     both = {"nominative", "accusative"}
@@ -1439,6 +1447,12 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
     done = {thought.predicate.surface.casefold(), *(
         a.head.surface.casefold() for name, a in roles.items()
         if name in {"action_complement", "predicate_complement"})}
+    from debilgi.config import own_word_enabled
+
+    rest = [a for name, a in roles.items() if name != "subject"]
+    if own_word_enabled() and thought.predicate.lemma == "быть" and len(rest) == 1 and (
+            rest[0].preposition):
+        done.add(rest[0].preposition.casefold())  # «Рекс не из Москвы»: all that is told of him
     if thought.negated and denied and not any(
             t.surface.casefold() in done or t.lemma in {"быть", "очень", "совсем"}
             or t.lemma == "так" and thought.predicate.lemma == "быть" for t in denied):
@@ -1514,7 +1528,8 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             m.lemma in _EVERY for m in subject.modifiers) and any(
             t.surface.casefold() == subject.head.surface.casefold()
             and after.surface.casefold() == told.head.surface.casefold()
-            for t, after in zip(tokens, tokens[1:], strict=False)):
+            for t, after in zip(tokens, tokens[1:], strict=False)) and not (
+                _small_beside_a_name(structure.text, subject.head.surface, told.head.surface)):
         yield "one_name"  # «был Альберт Эйнштейн»
     if thing is None and "action_complement" in roles and _twin(subject) and _takes(
             roles["action_complement"].head):

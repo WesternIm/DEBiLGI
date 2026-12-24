@@ -1330,6 +1330,8 @@ def _question_response_rejection(
     claim = (candidate.metadata.get("message_plan") or {}).get("claim") or {}
     if any(str(e).startswith("written:") for e in claim.get("evidence") or ()):
         return None  # («a = ?»: what is still to be told to work it out)
+    if any(str(e).startswith("sense_open:") for e in claim.get("evidence") or ()):
+        return None  # («Наверное, Рекс зверь. Рекс из вашей группы?»: what the answer hangs on)
     required = candidate.metadata.get("required_response_act")
     if required in {"answer", "repair"}:
         return "question_does_not_fulfill_answer_or_repair"

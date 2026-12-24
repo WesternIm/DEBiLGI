@@ -3109,7 +3109,11 @@ class PropositionMemory:
                     event.guild_id, event.channel_id, event.actor_id, row["sent_at"],
                     now.isoformat())):
             return None  # it was said of something later
-        claim = json.loads(row["plan_json"]).get("claim") or {}
+        plan = json.loads(row["plan_json"])
+        claim, after = plan.get("claim") or {}, plan.get("follow_up") or {}
+        if after.get("clause_kind") == "question" and any(
+                str(e).startswith("sense_open:") for e in claim.get("evidence") or ()):
+            return row["prompt_event_id"], thought_from_data(after), own_word.ASKED
         basis = (json.loads(row["selection_json"]) or {}).get("basis") or {}
         way = own_word.way_of(claim.get("evidence") or (), (
             p["kind"] for p in basis.get("premises", ())))
@@ -3125,11 +3129,16 @@ class PropositionMemory:
 
         text = _written(event) or event.meaning.text
         so, rest = own_word.yes_or_no(text) if len(text.split()) <= 2 else None, _after_no(text)
-        if not text or so is None and (not rest or len(rest.split()) > 6):
+        if not text or so is None and (not rest or len(rest.split()) > 6) and (
+                own_word.yes_or_no(text) is None):
             return None
         if (last := await self._last_answer(event)) is None:
             return None
         asked, told, way = last
+        if way == own_word.ASKED:
+            so, rest = own_word.yes_or_no(text), ""  # («Нет, он пёс»: not of theirs, for one)
+        elif rest and len(rest.split()) > 6:
+            return None
         if rest:
             question = await self._database.fetchone(
                 "SELECT payload_json FROM events WHERE event_id=?", (asked,))
@@ -3151,6 +3160,12 @@ class PropositionMemory:
                     evidence=(asked, event.event_id))
         if so is None:
             return None
+        if way == own_word.ASKED:  # («Рекс из вашей группы?» — «Нет»): so he is not of theirs
+            from debilgi.language.nuances import as_theirs
+
+            return asked, replace(as_theirs(told), clause_kind="statement", negated=not so,
+                                  response_polarity=None, focus_role=None, confidence=0.86,
+                                  evidence=(asked, event.event_id))
         words = [w for d in told.dependencies for w in (d.argument.head, *d.argument.modifiers)]
         if way == own_word.RECKONED or told.clause_kind != "statement" or (
                 so and "guess" not in told.evidence) or any(

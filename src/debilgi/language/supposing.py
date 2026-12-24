@@ -119,15 +119,17 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
                         None)) is not None:
             own[kind] = one
 
-    from debilgi.language.nuances import in_another_sense
+    from debilgi.language.nuances import SECOND, sense_of
 
     everyone = [t for of in told.values() for _, t in of.values()] + others_told
     kinds = {one: {a[2][0] for (doing, rest), (so, _) in of.items() if so and doing == "быть"
                    for a in rest if a[0] == "predicate_complement"} for one, of in told.items()}
     for one, of in told.items():
-        for what in [w for w in of if w[0] == "быть" and len(kinds[one]) > 1]:
-            if any(a[0] == "predicate_complement" and in_another_sense(
-                    a[2][0], kinds[one], everyone) for a in what[1]):
+        for what in [w for w in of if w[0] == "быть"]:
+            who_is = next((d.argument for d in of[what][1].dependencies if d.role == "subject"),
+                          None)
+            if who_is is not None and any(a[0] == "predicate_complement" and sense_of(
+                    who_is, a[2][0], kinds[one], everyone)[0] == SECOND for a in what[1]):
                 del of[what]           # of another sense of the word: not what these are
                 if one == asked_of:
                     own.pop(what, None)
