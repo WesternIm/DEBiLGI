@@ -3137,16 +3137,18 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if not thought_loose_enabled() or not asked.endswith("?") or (
             context.claim_result is not None and context.claim_result.status == "Known"):
         return ()
-    line = pointed.place(asked, [text for _, text in context.own_lines])
-    if line is None:
+    found = pointed.perhaps(asked, [text for _, text in context.own_lines])
+    if found is None:
         return ()
+    line, clear = found
     at = next((event for event, text in context.own_lines if line in text), "told")
     from debilgi.reckoning.written import as_answer
 
     def told(text: str) -> ClauseThought:
         return replace(as_answer(text), confidence=0.7, evidence=("shown", at))
 
-    claim = told(f"Ты написал «{line.strip().rstrip('.!…')}».")
+    shown = f"«{line.strip().rstrip('.!…')}»"
+    claim = told(f"Ты написал {shown}." if clear else f"Может быть, ответ тут: {shown}.")
     plan = MessagePlan(goal, claim)
     if (piece := pointed.piece(asked, line)) is not None:
         # («Наверное, в 1968 году. Ты написал «…».»)

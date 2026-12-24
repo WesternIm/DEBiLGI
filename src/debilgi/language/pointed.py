@@ -22,6 +22,7 @@ _ROOT = 5  # so many letters shared from the start, and most of the word, make o
 _KIN = 0.6
 _BEFORE = 0.5
 COVER, LEAD = 0.4, 0.2  # on texts others wrote questions to: right about 14 times of 15
+MAYBE_COVER, MAYBE_LEAD = 0.3, 0.1  # and so five times of six
 _MOST = 120  # so many of the sentences told last are looked through
 
 
@@ -99,13 +100,20 @@ def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None
 def place(question: str, texts: Sequence[str]) -> str | None:
     """The one sentence told before where the question is clearly about, if it was not understood
     whole: what was, is answered or not known by what it says."""
+    found = perhaps(question, texts)
+    return found[0] if found is not None and found[1] else None
+
+
+def perhaps(question: str, texts: Sequence[str]) -> tuple[str, bool] | None:
+    """(the sentence the question is about, whether that is clear or only likely)."""
     from debilgi.language.unread_parts import sentences_of
 
     lines = [one for text in texts for one in sentences_of(text) if one and "?" not in one][-_MOST:]
     found = best(question, lines)
-    if found is None or found[1] < COVER or found[2] < LEAD or understood(lines[found[0]]):
+    if found is None or found[1] < MAYBE_COVER or found[2] < MAYBE_LEAD or understood(
+            lines[found[0]]):
         return None
-    return lines[found[0]]
+    return lines[found[0]], found[1] >= COVER and found[2] >= LEAD
 
 
 _AMOUNT = re.compile(r"(?<![\w.,])\d+(?:[ \u00a0]\d{3}(?!\d))*(?:[.,]\d+)?%?(?![\w%])")
@@ -129,7 +137,9 @@ def piece(question: str, line: str) -> str | None:
         return None if re.search(r"(?<!\d)\d{4}(?!\d)|\d+-[а-я]", rest) or re.search(
             rf"{re.escape(fit[0])}-\w", line) or re.search(r"(?i)\bлет$", fit[0]) else fit[0]
     if (many := re.search(r"\bскольк\w*\s+(.+)", low)) is None:
-        return _name(question, line)
+        from debilgi.language import asked_form
+
+        return _name(question, line) or asked_form.told(question, line)
     of = words_of(many[1])[:3]
     asked = set(words_of(question))
     amounts = []
@@ -220,4 +230,4 @@ def understood(line: str) -> bool:
     return all(word in held for word in words_of(line))
 
 
-__all__ = ["best", "place", "understood", "words_of"]
+__all__ = ["best", "perhaps", "place", "understood", "words_of"]
