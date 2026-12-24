@@ -51,6 +51,8 @@ _NOT_SAID = re.compile(r"<[@#:][^>]*>|https?://\S+|```.*?```|`[^`]*`", re.DOTALL
 _SERVER: ContextVar[int | None] = ContextVar("server", default=None)
 # (when the layer was last written, looked up once for what is read together)
 _WRITTEN: ContextVar[dict | None] = ContextVar("written", default=None)
+# (words of nobody's dictionary that this person has told things of: «Все зумрики спят»)
+_TOLD_OF: ContextVar[frozenset[str]] = ContextVar("told_of", default=frozenset())
 _TRIED: ContextVar[Layer | None] = ContextVar("tried", default=None)  # one at its exam
 
 
@@ -63,6 +65,67 @@ def heard_on(guild_id: int | None) -> Iterator[None]:
     finally:
         _SERVER.reset(token)
         _WRITTEN.reset(once)
+
+
+@contextmanager
+def knowing(lines: Iterable[str]) -> Iterator[None]:
+    """What is read inside is said after these lines: a new word they told of is one by now."""
+    from debilgi.config import thought_loose_enabled
+
+    words = frozenset(w for line in lines for w in _new_words(line)) if (
+        thought_loose_enabled()) else frozenset()
+    token = _TOLD_OF.set(words)
+    try:
+        yield
+    finally:
+        _TOLD_OF.reset(token)
+
+
+def told_of() -> frozenset[str]:
+    return _TOLD_OF.get()
+
+
+@lru_cache(maxsize=4096)
+def _new_words(line: str) -> frozenset[str]:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    new = {w for w in re.findall(r"[а-яё]{4,}", line.casefold())
+           if not DEFAULT_MORPHOLOGY.knows(w)}
+    if 3 * len(new) > 2 * len(re.findall(r"\w+", line)):
+        return frozenset()  # («фепы мируют дрюки»: nothing is known by it of any of them)
+    counted = {f"{n} {w}" for n, w in re.findall(r"(?<!\S)(\d+) ([а-яё]{4,})", line.casefold())
+               if w in new}
+    return frozenset(new | counted)
+
+
+@lru_cache(maxsize=4096)
+def _may_be_of(word: str) -> tuple[str, ...]:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    number, _, thing = word.rpartition(" ")  # («5 тарпух»: many of «тарпуха», not one «тарпух»)
+    many = number and not (number[-1] in "1234" and number[-2:-1] != "1")
+    return tuple(dict.fromkeys(DEFAULT_MORPHOLOGY.guessed_lemmas(
+        thing, ("genitive", "plural") if many else None)))
+
+
+def is_told(word: str) -> bool:
+    """Whether this new word, in this form or another, was used by the person before."""
+    told = told_of()
+    return bool(told) and (word in told or any(
+        set(_may_be_of(word)) & set(_may_be_of(other)) for other in told))
+
+
+def lemma_told(word: str) -> str | None:
+    """«в шмарнике» may be of «шмарник» or of «шмарника»; heard «Шмарник стоит», it is the first:
+    the one that more of the forms this person used may be of, or the very word as written."""
+    if not is_told(word) or len(may := _may_be_of(word)) < 2:
+        return None
+    told = told_of() | {word}
+    forms = {lemma: sum(lemma in _may_be_of(w) for w in told) + (lemma in told)
+             for lemma in may}
+    best = max(forms.values())
+    found = [lemma for lemma in may if forms[lemma] == best]
+    return found[0] if best > 1 and len(found) == 1 else None
 
 
 def enabled() -> bool:
@@ -97,7 +160,7 @@ def by_voice(maxsize: int) -> Callable:
 
         @wraps(read)
         def reading(*given, **named):
-            return kept(voice(), *given, **named)
+            return kept((voice(), told_of()), *given, **named)
 
         reading.cache_clear, reading.cache_info = kept.cache_clear, kept.cache_info
         return reading

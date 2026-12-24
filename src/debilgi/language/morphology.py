@@ -380,7 +380,21 @@ class RussianMorphology:
         readings = self._parse_word(word)
         if readings and readings[0].corrected_form and not self._is_used(readings[0]):
             readings = self._parse_word(word, corrected=False)
+        if readings and not readings[0].is_known and not readings[0].corrected_form:
+            from debilgi.language.own_talk import is_told, lemma_told
+
+            if is_told(said := normalize_word(word)):
+                lemma = lemma_told(said)
+                readings = tuple(r for r in readings if r.part_of_speech == "noun" and (
+                    lemma in {None, r.lemma}))
+                sure = sum(r.score for r in readings) or 1.0
+                return tuple(replace(r, is_known=True, score=r.score / sure) for r in readings)
         return _likelier_doing(readings)
+
+    def guessed_lemmas(self, word: str, form: tuple[str, str] | None = None) -> tuple[str, ...]:
+        """What a word no dictionary has may be a form of; of this case and number, if given."""
+        return tuple(r.lemma for r in self._parse_word(word, corrected=False)
+                     if r.part_of_speech == "noun" and form in {None, (r.case, r.number)})
 
     def slip_of(self, word: str) -> str | None:
         """The word people use that this one, in no dictionary, is one keystroke away from."""

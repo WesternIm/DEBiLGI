@@ -950,11 +950,20 @@ class SafeMentionReplyService:
     async def _generate_evidence_reply(
         self, event: Event, utterance, *, remember: bool = True
     ) -> str:
+        from debilgi.language.own_talk import knowing
         from debilgi.language.semantic_graph import canonical_meanings
 
         canon = await self._lexicon.canonical_lemmas(event.guild_id) if self._lexicon else {}
-        with canonical_meanings(canon):
+        with canonical_meanings(canon), knowing(await self._told_before(event)):
             return await self._generate_canonical_reply(event, utterance, remember=remember)
+
+    async def _told_before(self, event: Event) -> tuple[str, ...]:
+        """The lines this person said here before, for the new words in them."""
+        from debilgi.config import thought_loose_enabled
+
+        if self._proposition_memory is None or not thought_loose_enabled():
+            return ()
+        return tuple(line for _, line in await self._proposition_memory.own_lines(event))
 
     async def _generate_canonical_reply(
         self, event: Event, utterance, *, remember: bool = True

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language.function_words import SAYS_WHERE
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import (
     ClauseThought,
@@ -252,7 +253,7 @@ def learn(cases) -> Lesson:
     met: dict = defaultdict(lambda: defaultdict(set))
     static = frozenset((a.preposition, _case(a)) for _, state, so in cases if so
                        for role, a in _said_of(state).items()
-                       if role == "location" and a.preposition)
+                       if role == "location" and a.preposition) | frozenset(SAYS_WHERE.items())
     for story, state, so in cases:
         *before, doing = story
         if _tells_of(doing, state) and (

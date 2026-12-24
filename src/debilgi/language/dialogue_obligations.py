@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from debilgi.events.models import Event
+from debilgi.language.function_words import SAYS_WHERE
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -343,7 +344,7 @@ def resolve_dialogue_exchange(prompt: str, context: tuple[str, ...]) -> Dialogue
         allowed = (
             {"для", "из-за"}
             if obligation.expected_role == "cause"
-            else {"в", "на", "под", "над", "около", "возле", "за"}
+            else SAYS_WHERE
         )
         if prep not in allowed:
             return unmatched("not_a_location_preposition")

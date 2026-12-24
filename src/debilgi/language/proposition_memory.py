@@ -1106,6 +1106,16 @@ class PropositionMemory:
         from debilgi.language.run_together import apart
 
         text = apart(text)
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled():
+            return await self._observe_told(event, text)
+        from debilgi.language.own_talk import knowing
+
+        with knowing([line for _, line in await self.own_lines(event)]):
+            await self._observe_told(event, text)
+
+    async def _observe_told(self, event: Event, text: str) -> None:
         await self._observe_relations(event, text)
         await self._observe_dialogue(event)
         await self._observe_meanings(event, text)

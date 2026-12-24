@@ -33,8 +33,23 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
     kept in the hearer's view back to the words of the line («я живу» is kept as «ты живёшь»)."""
     thoughts = tuple(settled(t) for t in thoughts)
     faced = tuple(map(seen_from, thoughts)) if seen_from is not None else thoughts
-    return tuple(t for t, said in zip(thoughts, faced, strict=True)
-                 if not doubts(said, text, faced))
+    return tuple(_none_of(t, text) for t, said in zip(thoughts, faced, strict=True)
+                 if not any(doubts(said, text, faced)))
+
+
+def _none_of(thought, text: str):
+    """«Ни один кот не летает»: of all of them, that they do not; and no «один кот»."""
+    if not thought.negated or not re.search(r"\bни (?:один|одна|одно)\b", text.casefold()):
+        return thought
+
+    def none(argument):
+        one = next((m for m in argument.modifiers if m.lemma == "один" and re.search(
+            rf"\bни {re.escape(m.surface.casefold())}\b", text.casefold())), None)
+        return argument if one is None else replace(argument, modifiers=tuple(
+            replace(m, lemma="никакой", surface=f"ни {m.surface.casefold()}") if m is one else m
+            for m in argument.modifiers))
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=none(d.argument)) for d in thought.dependencies))
 
 
 def _counted_quality(argument):
@@ -935,8 +950,13 @@ def _by_saying(thought, tokens, structure, start: int, names):
     if told.head.part_of_speech == "noun" and subject.head.part_of_speech == "noun" and abs(
             k - (words.index(head) if head in words else k)) == 1 and not subject.modifiers and (
             not told.modifiers and dict(subject.head.features).get("animacy") != "animate"
+            # («Барсик кот.»: the whole of it says who someone is)
             and not (dict(told.head.features).get("animacy") == "animate" and (
-                _small_beside_a_name(structure.text, subject.head, told.head.surface)))) and (
+                sum(t.surface.isalpha() for t in tokens) == 2
+                and structure.text.strip()[:1].isupper() and all(
+                    "nominative" in _cases(a.head) for a in (subject, told))
+                or _small_beside_a_name(
+                    structure.text, subject.head, told.head.surface)))) and (
                 thought.clause_kind != "question" or len(tokens) > 3) and not (
                 # («Барсик рыжий»: like that, though «рыжий» may be someone too)
                 first is not None and first.part_of_speech == "adjective" and first.score >= 0.5
@@ -1521,7 +1541,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             "tense") == "past" and dict(thought.predicate.features).get(
             "gender", "neuter") != "neuter":
         yield "joins_only"  # «ну умерла и что?»
-    for before, after in zip(tokens, tokens[1:], strict=False):
+    for n, (before, after) in enumerate(zip(tokens, tokens[1:], strict=False), 2):
         for role in ("subject", "direct_object", "indirect_object"):
             a = roles.get(role)
             if a is None or a.preposition:
@@ -1529,7 +1549,9 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             if role == "subject" and before.surface.casefold() == a.head.surface.casefold() and (
                     after.part_of_speech == "adjective" and a.head.part_of_speech == "noun"
                     and thought.predicate.lemma == "быть") and any(
-                    x.part_of_speech == "adjective" and x.is_known for x in _readings(a.head)[:2]):
+                    x.part_of_speech == "adjective" and x.is_known for x in _readings(a.head)[:2]) and (
+                    any(t.part_of_speech == "noun" for t in tokens[n:n + 2])):
+                # (in «Дорога мокрая» there is nothing for them to be of)
                 yield "torn"  # «эти жаркие июльские деньки»
             if before.surface.casefold() == a.head.surface.casefold() and (
                     after.part_of_speech == "noun") and _readings(a.head)[:1] and (
