@@ -646,19 +646,16 @@ def _what_may_have_brought(context, question: ClauseThought) -> ClauseThought | 
                        for cause in r.premises for effect in r.conclusions]
                       for kind in ("cause", because.NOT))
     found = because.hunch(question, [t for _, t in facts], causes, denied)
-    if found is None:
-        return None
     from debilgi.language.semantic_graph import read_thoughts
     from debilgi.language.unread_parts import sentences_of
 
     # how they told it («Телефон упал.»), for it to be the cause when they say yes
-    line = next((s for _, text in reversed(context.own_lines) for s in sentences_of(text)
-                 if "?" not in s and [t.predicate.lemma for t in read_thoughts(
-                     s, perspective="user")] == [found.predicate.lemma]
-                 and because.of(found) & because.words_of(s)), "")
-    if not line:
-        return None
-    return because.asks(found, line)
+    lines = [next((s for _, text in reversed(context.own_lines) for s in sentences_of(text)
+                   if "?" not in s and [t.predicate.lemma for t in read_thoughts(
+                       s, perspective="user")] == [one.predicate.lemma]
+                   and because.of(one) & because.words_of(s)), "") for one in found]
+    asked = [(one, line) for one, line in zip(found, lines, strict=True) if line]
+    return because.asks(*zip(*asked, strict=True)) if asked else None
 
 
 def decide_response_mode(context, planning, hypotheses=(), **options):
@@ -761,6 +758,9 @@ def _decide_response_mode(
             for r in state.unresolved_references
             if structure.supported
             and len(structure.clauses) == 1
+            # what is told is heard, not asked back: only a question or a request
+            # hangs on whom the pronoun means
+            and structure.clauses[0].clause_kind in {"question", "command"}
             and r.kind == "explicit_pronoun"
             and len({a.lemma for a in r.alternatives}) >= 2
         ),
