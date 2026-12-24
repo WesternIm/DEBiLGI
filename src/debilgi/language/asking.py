@@ -245,6 +245,13 @@ def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
         return None
     if "?" in last and (any(map(_question_word, words)) or not _names_only(words, known)):
         return _plain_question(last, words, told, known)
+    if "?" in last and _understood(last):
+        # («Глеб младше Бориса?» asks by itself)
+        so = _said_so(words, told, known)
+        return (last, so, True) if so or chosen else None
+    if (bare := _EXPRESSION.fullmatch(last)) and len(re.findall(r"[+*×·÷:]", bare[1])) and (
+            _WORKED.search(bare[1])) and not re.fullmatch(r"\d+[:]\d+", bare[1].strip()):
+        return f"{bare[1].strip()} = ?", None, True  # (nothing but signs to be worked out)
     rest = _requested(last, words)
     if rest is not None:
         return _request(last, rest, words, told, known, chosen)
@@ -255,6 +262,8 @@ def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
     if last.rstrip().endswith((".", "!")) and not is_open:
         return None
     if _names_only(words, known):
+        if "?" in last and (so := _said_so(words, told, known)):
+            return last, so, True
         answer = _fits(words, told, known) if len(_content(words, known)) > 1 or is_open else None
         question = _which(last, words, known)
         return (question, answer, is_open) if answer or is_open else None
@@ -266,6 +275,12 @@ def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
     if is_open:
         return question, answer, True
     return (None, answer, False) if answer and _unfinished(words, answer, known) else None
+
+
+def _understood(line: str) -> bool:
+    from debilgi.language.semantic_graph import read_thoughts
+
+    return bool(read_thoughts(line, perspective="user"))
 
 
 def _told_in(text: str) -> tuple[str, ...]:
@@ -333,7 +348,11 @@ def _plain_question(line, words, told, known: Lesson):
     if at is None or not asked:
         return None
     if not any(_finite(w) and _lemma(w) not in known.joins for w in _main(words)):
-        answer = _fits(asked, told, known)
+        plain = [w for w in _content(asked, known) if _lemma(w) not in known.asks]
+        answer = _fits(plain, told, known) if plain else None
+        if answer and len(plain) == 1 and not _one_of_a_kind(plain[0]) and len(
+                _words(answer.answer)) < 2:
+            answer = None  # («Кит это зверь» does not say what an animal is)
         if answer is None and at + 2 < len(words) and _is(words[at + 1], "noun"):
             # («Какой город столица Кубы?»: that it is a city goes without saying)
             answer = _fits(words[at + 2:], told, known)
@@ -370,6 +389,11 @@ def _names_only(words: Sequence[str], known: Lesson) -> bool:
     return any(_is(w, "noun") for w in main) and not any(
         _finite(w) and _lemma(w) not in known.joins for w in main) and not (
         _is(main[0], "preposition"))
+
+
+def _one_of_a_kind(word: str) -> bool:
+    return any({"Name", "Surn", "Geox", "Patr"} & r.grammemes for r in _readings(
+        word.casefold())[:1]) or word[:1].isupper()
 
 
 def _speaks_of_us(words: Sequence[str]) -> bool:
@@ -427,6 +451,14 @@ def _fits(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | No
             continue
         return Told(line, _span(line, left))
     return None
+
+
+def _said_so(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | None:
+    """«Гавана столица Кубы?»: the very same was told."""
+    asked = _content(asked, known)
+    return next((Told(line, line) for line in reversed(list(told)) if len(asked) > 1 and _left(
+        asked, _content(_words(line), known), frozenset()) == []
+        and not _speaks_of_us(_words(line))), None)
 
 
 def _goes_further(asked: Sequence[str], told: Iterable[str], known: Lesson,

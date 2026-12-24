@@ -2000,6 +2000,11 @@ def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
             return said(f"{option.mark} {option.text}")
     if found is None and asked.told is not None and not _is_no_more(context, asked.told.line):
         return said(asked.told.line.strip())
+    if found is None and asked.question and not any(
+            p.plan.status == "inform" for p in planned.proposals) and (
+            known := _plan_on_records(replace(context, claim_result=None), goal)):
+        # (whatever else the question looked like, what was told here answers it)
+        return PlanningResult(planned.objective, known, known[0].premises, ())
     return planned
 
 
@@ -2776,6 +2781,18 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         held = [*sure, *held]
         moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                  alike=alike if vectors is not None else None, single=single)
+        from debilgi.config import thought_asking_enabled
+
+        if moves[0][0] not in {"answer", "guess"} and thought_asking_enabled():
+            # (asking) told from the other side: «подарила Оле» is what «что получила Оля?» asks
+            from debilgi.language import views
+
+            turned = [(held[at][0], twin) for at, twin in views.twins(
+                asked[0], [t for _, t in held])]
+            seen_so = turned and moves_on_records(asked[0], tuple(
+                t for _, t in (*held, *turned)), rules=rules, single=single)
+            if seen_so and seen_so[0][0] == "answer":
+                moves, held = seen_so, [*held, *turned]
     kind, thought = moves[0]
     from debilgi.language.own_word import not_worth_saying, only_no
 
