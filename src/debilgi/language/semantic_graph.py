@@ -5540,6 +5540,49 @@ def _parts(text: str) -> tuple[str, ...]:
     return pieces if len(pieces) > 1 else (text,)
 
 
+def _who_is_meant(thought: ClauseThought, before: ClauseThought | None) -> ClauseThought:
+    """(own word) «Собаке плохо, потому что она съела шоколад», «Лену уволили, потому что она
+    опоздала»: whoever stands in the first half, in whatever place, when only one fits."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if before is None or not own_word_enabled():
+        return thought
+    named = [d.argument for d in before.dependencies if d.argument.head.part_of_speech in {
+        "noun", "proper_noun"} and d.role not in {"manner", "time", "unread"}]
+
+    def of(argument: ConceptArgument) -> tuple:
+        said = dict(argument.head.features)
+        return ("plural", None) if said.get("number") == "plural" else (
+            "singular", said.get("gender"))
+
+    fits = {"он": ("singular", "masculine"), "она": ("singular", "feminine"),
+            "оно": ("singular", "neuter"), "они": ("plural", None)}
+
+    def meant(d: SemanticDependency) -> SemanticDependency:
+        word = d.argument.head
+        if word.lemma not in fits:
+            return d
+        said = dict(word.features)
+        like = fits["они" if said.get("number") == "plural" else {
+            "feminine": "она", "neuter": "оно"}.get(said.get("gender"), word.lemma)]
+        found = [a for a in named if of(a) == like]
+        if len(found) != 1:
+            return d
+        case = d.argument.grammatical_case or "nominative"
+        own = found[0]
+        form = DEFAULT_MORPHOLOGY.inflect(own.head.lemma, case=case, number=like[0])
+        if form is None:
+            return d
+        large = own.head.surface[:1].isupper()
+        return replace(d, argument=replace(
+            own, preposition=d.argument.preposition, grammatical_case=case, head=replace(
+                own.head, surface=form.capitalize() if large else form, features=tuple(
+                    (k, case if k == "case" else v) for k, v in own.head.features))))
+
+    return replace(thought, dependencies=tuple(map(meant, thought.dependencies)))
+
+
 def _group(
     text: str,
     perspective: str,
@@ -5566,6 +5609,7 @@ def _group(
             if len(being) != 1 or len(parts) > 1:
                 return ()
             return being  # «Маше скучно, потому что …»
+        thought = _who_is_meant(thought, antecedent)
         subject = subject_of(thought)
         if subject.head.lemma in _THIRD_PERSON:
             if fallback is None:
