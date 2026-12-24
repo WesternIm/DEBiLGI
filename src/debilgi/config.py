@@ -428,6 +428,14 @@ def thought_shares_enabled() -> bool:
         "DEBILGI_THOUGHT_SHARES", "").strip().lower() in _ON
 
 
+def thought_tongues_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TONGUES=1``: a line in another language there is a lesson of
+    (``books/book.tongues.tsv``) is read into the same thought as a Russian one
+    (``language/tongues.py``). Off: only Russian is understood."""
+    return thought_loose_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TONGUES", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -637,7 +645,7 @@ THOUGHT_FLAGS = (
     "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
     "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
     "RULES", "SAME_LINE", "SATIATION", "SCALES", "SELF", "SENSES", "SHARES", "SPEECH",
-    "SURPRISE", "TAUGHT", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
+    "SURPRISE", "TAUGHT", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
@@ -667,6 +675,7 @@ THOUGHT_NEEDS = {
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
     "SHARES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
     "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
+    "TONGUES": ("LANGUAGE", "LOOSE"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),
     "WONDER": ("LANGUAGE",),

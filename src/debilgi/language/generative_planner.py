@@ -2005,7 +2005,7 @@ def plan_from_evidence(
         planned = replace(planned, proposals=tuple(
             p for p in planned.proposals if p.operation != "retrieve_proposition"
             or _tells_a_number(p.plan.claim)))
-    if asks and not any(p.plan.status == "inform" for p in planned.proposals) and (
+    if not any(p.plan.status == "inform" for p in planned.proposals) and (
             shown := _plan_shown(context, goal)):
         objective = planned.objective if planned.objective.kind in {"slot", "polar"} else replace(
             planned.objective, kind="slot")
