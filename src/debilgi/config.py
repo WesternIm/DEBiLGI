@@ -174,6 +174,14 @@ def own_word_enabled() -> bool:
     return thought_surprise_enabled() and thought_parts_enabled()
 
 
+def thought_others_enabled() -> bool:
+    """``DEBILGI_THOUGHT_OTHERS=1``: what another one has in mind is what they saw and were told,
+    and not all that the agent knows (``language.who_saw``). Off: such a question is not
+    understood."""
+    return os.environ.get("DEBILGI_THOUGHT_OTHERS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_surprise_enabled() -> bool:
     """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
     person says after it confirms or refutes it, and the agent keeps the record of each way of
@@ -602,7 +610,7 @@ THOUGHT_FLAGS = (
     "AMEND", "ANSWER", "APART", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
     "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS",
     "HEARD", "HOLDING",
-    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER",
+    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER", "OTHERS",
     "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
     "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TAUGHT", "TOPICS", "UNSAID",
     "WEIGHT",
@@ -628,6 +636,7 @@ THOUGHT_NEEDS = {
     "NIGHT": ("LANGUAGE",),
     "NUMBERS": ("LANGUAGE", "PARTS", "BEING", "INFERENCE"),
     "ORDER": ("LANGUAGE",),
+    "OTHERS": ("LANGUAGE", "PARTS", "APPLY"),
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
