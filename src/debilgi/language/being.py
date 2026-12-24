@@ -306,6 +306,12 @@ def _pieces(line: _Clause) -> ClauseThought | None:
             told.none = told.negated = True
             told.be, i = ConceptLexeme("быть", "нет", "verb", (("tense", "present"),)), i + 1
             continue
+        if told.be is None and own_word_enabled() and (came := line.reading(
+                i, lambda r: r.lemma == "стать" and "VERB" in r.grammemes and (
+                    r.features().get("gender") == "neuter"
+                    or r.features().get("person") == "third"))) is not None:
+            told.be, i = line.lexeme(i, came), i + 1  # («Собаке стало плохо»)
+            continue
         if (be := line.reading(i, lambda r: r.lemma == "быть" and "VERB" in r.grammemes
                                and "impr" not in r.grammemes)) is not None:
             if told.be is not None:
@@ -446,6 +452,8 @@ def _whole(line: _Line, told: _Told) -> ClauseThought | None:
     if told.when is not None and told.when.head.lemma in {"сейчас", "теперь"} and len(about) > 1:
         told.when, now = None, True  # «Я сейчас на работе»: what is, is now
     be = told.be or ConceptLexeme("быть", "быть", "verb", (("tense", "present"),))
+    if be.lemma == "стать" and (state is None or thing is not None):
+        return None  # («стало сил», «Оля стала тише»: another thing is told)
     if be.surface in {"есть", "нет"}:
         be = replace(be, features=(("tense", "present"),))
     pieces = [("subject", thing), ("indirect_object", told.whom), (_STATE, state),
@@ -581,6 +589,8 @@ def says_it(thought: ClauseThought, text: str) -> bool:
 def of_being(thought: ClauseThought) -> bool:
     """The thought tells what is (where, when, at whom, how), and no doing."""
     roles = {d.role for d in thought.dependencies}
+    if thought.predicate.lemma == "стать":
+        return "subject" not in roles and _STATE in roles
     return thought.predicate.lemma == "быть" and bool(roles & {"location", "topic", "manner"} or (
         "subject" not in roles and _STATE in roles) or "indirect_object" in roles and any(
             d.role == "subject" and numbered(d.argument) for d in thought.dependencies))
@@ -774,7 +784,8 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     roles = [d.role for d in thought.dependencies]
     if to_whom(thought):
         return _said_to_whom(thought, after_first)
-    if (not thought_being_enabled() or thought.predicate.lemma != "быть"
+    became = thought.predicate.lemma == "стать" and of_being(thought)
+    if (not thought_being_enabled() or thought.predicate.lemma != "быть" and not became
             or thought.predicate_class != "copular" or len(set(roles)) != len(roles)
             or not set(roles) <= {"subject", "indirect_object", _STATE, "topic", "location",
                                   "manner"}):
@@ -802,10 +813,12 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     asks_thing = thing is not None and thing.head.lemma in {"кто", "что"}
     there = at is not None and not tie or only or thought.predicate.surface in {"есть", "нет"} and (
         thing is not None and "location" in held)  # «в холодильнике есть молоко»
-    lacks = thought.negated and there and not asks_thing  # «у Глеба нет машины»
+    lacks = thought.negated and not became and there and not asks_thing  # «у Глеба нет машины»
     be = {"present": "нет" if lacks else "есть" if thought.predicate.surface == "есть" else "",
           "past": "было",
           "future": "будет"}[tense]
+    if became:
+        be = {"past": "стало", "future": "станет"}.get(tense, "")
     if tense != "present" and thing is not None and not lacks:
         of = dict(thing.head.features)
         many = of.get("number") == "plural"

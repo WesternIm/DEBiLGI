@@ -83,3 +83,26 @@ async def test_what_people_named_the_cause_before_is_asked_of_first(chat):
 async def test_what_was_missed_in_talk(chat, told, asked, answer):
     await chat.say(told)
     assert await chat.say(asked) == answer
+
+
+@pytest.mark.parametrize("told, asked, answer", [
+    ("Кошке стало плохо, потому что она съела нитку.", "Почему кошке стало плохо?",
+     "Кошке стало плохо, потому что кошка съела нитку."),
+    ("Свету уволили, потому что она опоздала.", "Почему Свету уволили?",
+     "Свету уволили, потому что Света опоздала."),
+    ("Тимур купил машину, потому что она быстрая.", "Почему Тимур купил машину?",
+     "Тимур купил машину, потому что машина быстрая."),
+    # either of the two may be meant
+    ("Тимур ударил Глеба, потому что он устал.", "Почему Тимур ударил Глеба?",
+     "Я не знаю, почему Тимур ударил Глеба."),
+])
+async def test_who_is_meant_in_the_cause(chat, told, asked, answer):
+    await chat.say(told)
+    assert await chat.say(asked) == answer
+
+
+async def test_how_one_became(chat):
+    await chat.say("Кошка съела нитку. Потом кошке стало плохо.")
+    assert await chat.say("Кому стало плохо?") == "Кошке стало плохо."
+    assert (await chat.say("Почему кошке стало плохо?")).endswith(
+        "Может, потому что кошка съела нитку?")
