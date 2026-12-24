@@ -101,6 +101,7 @@ class Clause:
     sure: float = 1.0
     state: bool = False  # the doing is what someone is («ты добрый», «ты добрый человек»)
     kinds: tuple[str, ...] = ()  # of a state: what stands before it («добрый» человек)
+    act: str | None = None  # the concept done, where the same word also names what someone is
 
 
 # --- Russian, the language the agent reads already: its own table of marks -----------------
@@ -977,11 +978,16 @@ class LanguageMarks:
                 r != "doing" or w == doing)):
             return None
         tokens = self.words(line)
-        state = self.concept(doing, "doing") in self.states
+        state, act = self.concept(doing, "doing") in self.states, None
+        if state and any(r in {"what", "to", "from"} for _, r in said):
+            # to be something is done to nothing: «what does mother cook» is no «mother is a cook»
+            acts = self.senses(doing) & self._deeds - self.states
+            act = next(iter(acts)) if len(acts) == 1 else None
+            state = act is None
         inside, end = self._whole_marks(tokens, tokens.index(doing), state)
         said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
-            doing, said, state=state, kinds=kinds,
+            doing, said, state=state, kinds=kinds, act=act,
             # a word matched to «not» itself says it, however few the lines it was met in
             negated=not self._by_word and (
                 self._not.strongest(inside) == "not" if state
@@ -1102,8 +1108,11 @@ def scene(clause: Clause, lexeme_of, openings: dict[str, str], place=None
         owner, kinds = (), []
     if owner or kinds:
         return None  # a word that belongs to nothing here: the line says more than is read
+    done = lexeme_of(clause.doing, "doing")
+    if clause.act:
+        done = replace(done, lemma=clause.act)
     return ClauseThought(
-        predicate=replace(lexeme_of(clause.doing, "doing"), features=(
+        predicate=replace(done, features=(
             ("tense", clause.tense),) if clause.tense else ()),
         dependencies=tuple(dependencies), negated=clause.negated,
         clause_kind="question" if clause.asking else "statement", focus_role=focus,
