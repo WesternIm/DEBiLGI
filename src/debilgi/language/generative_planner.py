@@ -1967,6 +1967,105 @@ def plan_from_evidence(
     *,
     explore_meanings: bool = False,
 ) -> PlanningResult:
+    planned = _plan_from_evidence(context, analyses, explore_meanings=explore_meanings)
+    if context.asked is not None:
+        planned = _as_asked(context, planned)
+    from debilgi.config import thought_asking_enabled
+
+    goal = reader_goal(context.structure)
+    asks = context.structure is not None and any(
+        c.clause_kind == "question" for c in context.structure.clauses)
+    if thought_asking_enabled() and asks and context.claim_result is not None and not any(
+            p.plan.status == "inform" for p in planned.proposals) and (
+            known := _plan_on_records(replace(context, claim_result=None), goal)):
+        # (whatever else the question looked like, what was told here answers it)
+        return PlanningResult(planned.objective, known, known[0].premises, ())
+    return planned
+
+
+def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
+    """(``DEBILGI_THOUGHT_ASKING``) What was planned to the question a line was heard as, and where
+    nothing answers it, the told line that has the answer in it word for word; where there are
+    things to choose from, the one of them that it names."""
+    from debilgi.language import asking
+    from debilgi.reckoning.written import as_answer
+
+    asked, goal = context.asked, reader_goal(context.structure)
+
+    def said(text: str, premises=()) -> PlanningResult:
+        claim = as_answer(text)
+        plan = DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (
+            SemanticEvidence(context.source_event_id or "current_turn", "told_line",
+                             asked.told.line if asked.told else asked.line, claim), *premises))
+        objective = planned.objective
+        return PlanningResult(objective if objective.kind in {"slot", "polar"} else replace(
+            objective, kind="slot"), (plan,), plan.premises, ())
+
+    found = next((p for p in planned.proposals if p.operation == "infer_on_records"
+                  and p.plan.status == "inform" and "guess" not in p.plan.claim.evidence), None)
+    if asked.options:
+        for text in (*((_named_in(found.plan.claim),) if found else ()),
+                     *((asked.told.answer,) if asked.told else ())):
+            if (option := asking.chosen(asked, text)) is not None:
+                return said(f"{option.mark} {option.text}", found.premises if found else ())
+        if (option := _that_is_so(context)) is not None:
+            return said(f"{option.mark} {option.text}")
+    if found is None and asked.told is not None and not _is_no_more(context, asked.told.line):
+        return said(asked.told.line.strip())
+    return planned
+
+
+def _is_no_more(context: ReplyContext, line: str) -> bool:
+    """Whether what a told line says is so no longer after what was told since."""
+    from debilgi.language.aftermath import lived_through
+    from debilgi.language.semantic_graph import standing_facts
+
+    records = [r for r in context.meaning_records if r.kind == "fact"]
+    told = tuple(t for r in sorted(records, key=lambda r: _told_order(
+        (r.told_last or (r.source_event_id,))[0])) for t in r.conclusions)
+    were, are = ({proposition_key(t) for t in standing_facts(facts)}
+                 for facts in (told, lived_through(told)))
+    at = {event for event, text in context.own_lines if line in text}
+    return any(k in were and k not in are for r in records if r.source_event_id in at
+               for k in map(proposition_key, r.conclusions))
+
+
+def _named_in(claim: ClauseThought) -> str:
+    words = []
+    for d in claim.dependencies:
+        if d.argument.head.part_of_speech == "as_said":  # («12 * 3 - 6 = 30»: what it comes to)
+            words.append(d.argument.head.surface.rpartition("=")[2])
+            continue
+        words += [m.surface for m in d.argument.modifiers] + [d.argument.head.surface] + [
+            m.surface for m in d.argument.postmodifiers]
+    return " ".join(words)
+
+
+def _that_is_so(context: ReplyContext):
+    """The one thing to choose from that is so when it is asked about by itself: «Рекс это зверь?»."""
+    yes, no = [], []
+    for option, text in zip(context.asked.options, context.asked.each, strict=False):
+        text = " ".join(part for part in (context.asked.before, text) if part)
+        alone = replace(context, prompt=text, written_prompt=text, turn_prompt=text,
+                        input_meaning=None, claim_result=None, asked=None)
+        got = _plan_on_records(alone, reader_goal(analyze_structured_utterance(text)))
+        found = next((p for p in got if p.plan.status == "inform"
+                      and "guess" not in p.plan.claim.evidence), None)
+        if found is not None:
+            (no if found.plan.claim.negated or "correction" in found.plan.claim.evidence
+             else yes).append(option)
+    if len(yes) == 1:
+        return yes[0]
+    left = [o for o in context.asked.options if o not in no]
+    return left[0] if not yes and len(left) == 1 and len(no) > 1 else None
+
+
+def _plan_from_evidence(
+    context: ReplyContext,
+    analyses: tuple[WordAnalysis, ...] = (),
+    *,
+    explore_meanings: bool = False,
+) -> PlanningResult:
     context = resolve_evidence_context(context)
     structure = context.structure
     goal, objective = reader_goal(structure), objective_for(structure)
@@ -2689,6 +2788,18 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         held = [*sure, *held]
         moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                  alike=alike if vectors is not None else None, single=single)
+        from debilgi.config import thought_asking_enabled
+
+        if moves[0][0] not in {"answer", "guess"} and thought_asking_enabled():
+            # (asking) told from the other side: «подарила Оле» is what «что получила Оля?» asks
+            from debilgi.language import views
+
+            turned = [(held[at][0], twin) for at, twin in views.twins(
+                asked[0], [t for _, t in held])]
+            seen_so = turned and moves_on_records(asked[0], tuple(
+                t for _, t in (*held, *turned)), rules=rules, single=single)
+            if seen_so and seen_so[0][0] == "answer":
+                moves, held = seen_so, [*held, *turned]
     kind, thought = moves[0]
     from debilgi.language.own_word import not_worth_saying, only_no
 

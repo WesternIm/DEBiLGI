@@ -182,6 +182,14 @@ def thought_others_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_asking_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ASKING=1``: a request, a line with no end and a line with things to choose
+    from under it are heard as what they ask («Укажи столицу Кубы.», «Летучие мыши относятся к»;
+    ``language/asking.py``). Off: only questions ask."""
+    return thought_answer_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_ASKING", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_surprise_enabled() -> bool:
     """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
     person says after it confirms or refutes it, and the agent keeps the record of each way of
@@ -607,7 +615,7 @@ def alternatives_enabled() -> bool:
 
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
-    "AMEND", "ANSWER", "APART", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
+    "AMEND", "ANSWER", "APART", "APPLY", "ASKING", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
     "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS",
     "HEARD", "HOLDING",
     "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER", "OTHERS",
@@ -621,6 +629,7 @@ THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
     "APART": ("LANGUAGE", "PARTS", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
+    "ASKING": ("LANGUAGE", "INFERENCE", "ANSWER"),
     "BEING": ("LANGUAGE", "PARTS"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),
     "DISPUTE": ("LANGUAGE", "FRAGMENTS"),

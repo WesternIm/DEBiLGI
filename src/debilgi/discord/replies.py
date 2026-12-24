@@ -1241,6 +1241,23 @@ class SafeMentionReplyService:
         curiosity = DEBILGI_GENOME.traits()["curiosity"]
         return lambda text: curiosity * sum(drawn(t) for t in set(content_lemmas(text)))
 
+    async def _heard_as_asked(self, event: Event, context):
+        """(``DEBILGI_THOUGHT_ASKING``) «Укажи столицу Кубы.» is heard as «какая столица Кубы?»."""
+        from debilgi.language import asking, taught
+
+        lines = [text for _, text in await self._proposition_memory.own_lines(event)]
+        asked = asking.heard(re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", render_message_content(
+            str(event.payload.get("content") or ""), event.payload)).strip(),
+            (*(taught.lines() if taught.enabled() else ()), *lines))
+        if asked is None:
+            return context
+        context = replace(context, asked=asked)
+        if asked.question is None or asked.question == context.prompt:
+            return context
+        text = " ".join(part for part in (asked.before, asked.question) if part)
+        return replace(context, prompt=text, turn_prompt=text, input_meaning=None,
+                       dialogue_state=None, focus_reason="embedded_question")
+
     async def _canonical_pass(
         self, event: Event, utterance, *, remember: bool = True, repair: str | None = None,
         may_repair: bool = False, may_think: bool = False, generalize: bool = False,
@@ -1309,9 +1326,11 @@ class SafeMentionReplyService:
             partner_hypotheses = await partner.infer(event, context.prompt)
             partner_repair_allowed = await partner.clarification_allowed(event)
             partner_rejected_relations = await partner.rejected_relations(event)
-        from debilgi.config import thought_intent_enabled
+        from debilgi.config import thought_asking_enabled, thought_intent_enabled
 
-        if thought_intent_enabled():
+        if thought_asking_enabled() and self._proposition_memory is not None:
+            context = await self._heard_as_asked(event, context)
+        if thought_intent_enabled() and context.asked is None:
             from debilgi.language.semantic_graph import embedded_question
 
             inner = embedded_question(context.prompt)
@@ -1355,8 +1374,10 @@ class SafeMentionReplyService:
                     context,
                     learned_rules=await self._proposition_memory.server_rules(event),
                     hedges=await self._proposition_memory.server_hedges(event),
-                    written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
-                        str(event.payload.get("content") or ""), event.payload)).strip(),
+                    written_prompt=(
+                        context.asked and context.asked.question and context.prompt
+                        ) or _WHITESPACE_RE.sub(" ", render_message_content(
+                            str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
