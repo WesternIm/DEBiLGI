@@ -32,6 +32,8 @@ def _reads(word: str):
 
 def as_argument(piece: str) -> ConceptArgument | None:
     """«острым ножом» → the thing it is, in the instrumental, with what it is like."""
+    from debilgi.language.time_spans import tells_time
+
     words = _WORD.findall(piece)
     if not words or len(words) > 3 or " ".join(words) != piece.strip():
         return None
@@ -39,7 +41,8 @@ def as_argument(piece: str) -> ConceptArgument | None:
     head = next((r for r in first if r.part_of_speech == "noun" and r.case == "instrumental"), None)
     if head is None or first[0].part_of_speech not in {"noun", "adjective"} or any(
             r.score >= head.score and (r.part_of_speech == "adverb" or r.case and r.case != (
-                "instrumental")) for r in first):
+                "instrumental")) for r in first) or head.lemma == "время" or tells_time(
+                    words[-1].casefold()):
         return None  # («вечером», «верхом»; «сто раз», which may stand in any case)
     like = []
     for word in words[:-1]:
@@ -59,7 +62,8 @@ def as_argument(piece: str) -> ConceptArgument | None:
 def placed(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
     """The pieces kept unread that stand in the instrumental, each put in its place."""
     def put(d: SemanticDependency, thought: ClauseThought) -> SemanticDependency:
-        if d.role != "unread" or thought.predicate_class != "lexical":
+        if d.role != "unread" or thought.predicate_class != "lexical" or (
+                thought.predicate.lemma == "быть"):  # («она была лётчицей» is who she was)
             return d
         found = as_argument(d.argument.head.surface)
         return d if found is None else replace(d, role=_place(thought), argument=found)
@@ -94,7 +98,9 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
         for at in range(len(words) - size, 0, -1):
             start, end = words[at].start(), words[at + size - 1].end()
             before = words[at - 1].group().casefold()
-            if any(r.part_of_speech == "preposition" for r in _reads(before)) or (
+            # («сходство с Римом и пирамидами»: it goes with what stands before the «и»)
+            if before in {"и", "или"} or any(
+                    r.part_of_speech == "preposition" for r in _reads(before)) or (
                     argument := as_argument(line[start:end])) is None:
                 continue
             found = _alone(whole(re.sub(r"\s+([.!?…])", r"\1", " ".join(
@@ -107,7 +113,8 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
 
 def _alone(found: tuple[ClauseThought, ...]) -> ClauseThought | None:
     """The one thought of a doing that was read, with no such place filled yet."""
-    if len(found) != 1 or found[0].predicate_class != "lexical" or any(
+    if len(found) != 1 or found[0].predicate_class != "lexical" or (
+            found[0].predicate.lemma == "быть") or any(
             d.role in {BY, "unread"} or d.argument.grammatical_case == "instrumental" or dict(
                 d.argument.head.features).get("case") == "instrumental"
             for d in found[0].dependencies):

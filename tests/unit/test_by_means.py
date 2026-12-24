@@ -56,3 +56,11 @@ def test_a_comparison_asks_for_no_means(line):
 ])
 def test_when_it_is_so_is_said_before_what_is(line, said):
     assert realize_thought(_read(line)[0])[0].text == said
+
+
+@pytest.mark.parametrize("line", [
+    "Я сто раз проверила замок.", "Тем временем Глеб читал книгу.",
+    "Глеб увидел сходство с Римом и пирамидами."])
+def test_what_is_no_tool_is_not_taken_for_one(line):
+    assert not any(d.role == "instrumental" for t in read_thoughts(line, perspective="user")
+                   for d in t.dependencies)
