@@ -39,8 +39,13 @@ def position(fen: str) -> Position:
     """A position from how chess players write it down."""
     rows, turn, castles, passed, *rest = fen.split()
     at = 0 if passed == "-" else 21 + "abcdefgh".index(passed[0]) + 10 * (8 - int(passed[1]))
-    return Position(_read(rows), int(turn == "b"), castles.replace("-", ""), at,
-                    int(rest[0]) if rest else 0, ())
+    state = Position(_read(rows), int(turn == "b"), castles.replace("-", ""), at,
+                     int(rest[0]) if rest else 0, ())
+    if any(state.board.count(king) != 1 for king in "Kk"):
+        raise ValueError(f"each side has one king: {fen}")
+    if _hit(state.board, state.board.index("kK"[state.turn]), state.turn):
+        raise ValueError(f"no such position is: the king could be taken now: {fen}")
+    return state
 
 
 def square(at: int) -> str:
