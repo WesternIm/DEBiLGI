@@ -86,7 +86,8 @@ def _is_state(thought: ClauseThought) -> bool:
             and dict(thought.predicate.features).get("tense", "present") == "present")
 
 
-def _seen(doing: ClauseThought, state: ClauseThought, before) -> tuple[tuple, After] | None:
+def _seen(doing: ClauseThought, state: ClauseThought, before, static=frozenset()
+          ) -> tuple[tuple, After] | None:
     """How ``state`` comes of ``doing`` in one case, and the way of telling it comes of."""
     from debilgi.language.semantic_graph import proposition_key
 
@@ -95,44 +96,50 @@ def _seen(doing: ClauseThought, state: ClauseThought, before) -> tuple[tuple, Af
                              for b in before):
         thing = _said_of(state).get("subject")
         of = next((r for r, a in had.items() if thing and _one_word(a, thing)), None)
-        return None if of is None else (_way(doing, {}), After(undoes=of, negated=True))
+        return None if of is None else (_way(doing, {}, static), After(undoes=of, negated=True))
     for role, argument in _said_of(state).items():
         of = next((r for r, a in had.items() if _one_word(a, argument)), None)
         if of is None:
             places.append(Place(role, None, word=argument, lemma=argument.head.lemma))
             continue
         same = had[of].preposition == argument.preposition is not None
-        places.append(Place(role, of, "=" if same else argument.preposition, _case(argument)))
-        if had[of].preposition and not same:
-            hangs_on[of] = had[of].preposition
+        stands = same and _case(had[of]) == _case(argument)  # («у подъезда», «в саду»)
+        places.append(Place(role, of, "=" if same else argument.preposition,
+                            "=" if stands else _case(argument)))
+        if had[of].preposition and not stands and (
+                not same or _case(argument) != "prepositional"):
+            hangs_on[of] = had[of].preposition  # («под стол» → «под столом», not «в стол»)
         elif of in _BESIDES:
             hangs_on[of] = ""
     if any(p.of is None for p in places):  # («домой» → «дома»: it hangs on the very word)
         hangs_on |= {r: a.head.lemma for r, a in had.items()
                      if r != "subject" and r not in {p.of for p in places}}
-    return _way(doing, hangs_on), After(tuple(sorted(places, key=lambda p: p.role)),
+    return _way(doing, hangs_on, static), After(tuple(sorted(places, key=lambda p: p.role)),
                                         state.negated, like=state)
 
 
-def _way(doing: ClauseThought, hangs_on: dict[str, str]) -> tuple:
-    """A way of telling: the time of it and its places, with what it hangs on named."""
+def _way(doing: ClauseThought, hangs_on: dict[str, str], static=frozenset()) -> tuple:
+    """A way of telling: the time of it and its places, with what it hangs on named. A place told
+    as things stand somewhere (``static``: «в саду», «у реки», «под столом») is one way."""
     return (_when(doing), tuple(sorted(
-        (role, hangs_on.get(role), _case(a) if a.preposition or role in hangs_on else None)
+        (role, hangs_on.get(role), "there" if role == "location" and (
+            a.preposition, _case(a)) in static else _case(a) if (
+                a.preposition or role in hangs_on) else None)
         for role, a in _said_of(doing).items() if role not in _BESIDES or role in hangs_on)))
 
 
-def _ways(doing: ClauseThought) -> list[tuple]:
+def _ways(doing: ClauseThought, static=frozenset()) -> list[tuple]:
     """Every way of telling a line may be of, the one that hangs on most first."""
     found = [{}]
     for role, a in _said_of(doing).items():
         if role != "subject":
             found += [{**f, role: on} for f in found for on in {
                 a.preposition or "", a.head.lemma, *([""] if role in _BESIDES else [])}]
-    ways = [_way(doing, f) for f in sorted(found, key=len, reverse=True)]
+    ways = [_way(doing, f, static) for f in sorted(found, key=len, reverse=True)]
     if "location" in _said_of(doing) and "direct_object" in _said_of(doing):
         # «нашла ключ в саду»: where it was done may be told besides
         ways += _ways(replace(doing, dependencies=tuple(
-            d for d in doing.dependencies if d.role != "location")))
+            d for d in doing.dependencies if d.role != "location")), static)
     return list(dict.fromkeys(ways))
 
 
@@ -158,12 +165,14 @@ class Lesson:
     shared: dict  # way of telling → what follows whatever the doing, where all went one way
     # ties by which a thing is where another is («мяч у Пети», «Петя в саду»: the ball too)
     along: frozenset = frozenset()
+    static: frozenset = frozenset()  # («в», prepositional), («у», genitive): where things stand
 
     def after(self, doing: ClauseThought, alike=None) -> tuple[After | None, bool] | None:
         """What follows of a doing (``None`` in it: nothing does), and whether that is only a
         guess; ``None`` where no such doing was met."""
         guess = None
-        for way in dict.fromkeys(w for told in _in_each_form(doing) for w in _ways(told)):
+        for way in dict.fromkeys(
+                w for told in _in_each_form(doing) for w in _ways(told, self.static)):
             by = self.known.get(way)
             if by is None:
                 continue
@@ -182,7 +191,8 @@ class Lesson:
 
     def stays(self, doing: ClauseThought) -> bool:
         """Whether one was met to be where one was after such a doing as well."""
-        return self.known.get(_way(doing, {}), {}).get(doing.predicate.lemma, _OPEN) is _NOTHING
+        return self.known.get(_way(doing, {}, self.static), {}).get(
+            doing.predicate.lemma, _OPEN) is _NOTHING
 
     def puts(self, verb: str) -> bool:
         """Whether what it is done to was met to be at the place told with it afterwards."""
@@ -209,6 +219,19 @@ def _by_use(verb: str, known: dict) -> After | None:
         len(near) == 2 and sum(n for n, _ in near) / 2 >= _LIKE and len(follows) == 1) else None
 
 
+def is_met(verb: str) -> bool:
+    """Whether a doing was met at all, in the lesson or in the talk of people."""
+    from debilgi.language.heard_forms import company_path
+
+    told = lesson()
+    if told is not None and any(verb in by for by in told.known.values()):
+        return True
+    try:
+        return verb in _used(company_path(), company_path().stat().st_mtime_ns)
+    except OSError:
+        return False
+
+
 @lru_cache(maxsize=2)
 def _used(path: Path, _changed: int) -> dict:
     """A doing → the company it keeps in all its forms."""
@@ -227,9 +250,13 @@ def _used(path: Path, _changed: int) -> dict:
 def learn(cases) -> Lesson:
     """``cases``: (the thoughts of a story, the state asked of, whether it is so after it)."""
     met: dict = defaultdict(lambda: defaultdict(set))
+    static = frozenset((a.preposition, _case(a)) for _, state, so in cases if so
+                       for role, a in _said_of(state).items()
+                       if role == "location" and a.preposition)
     for story, state, so in cases:
         *before, doing = story
-        if _tells_of(doing, state) and (seen := _seen(doing, state, before)) is not None:
+        if _tells_of(doing, state) and (
+                seen := _seen(doing, state, before, static)) is not None:
             way, follows = seen
             met[way][doing.predicate.lemma].add(follows if so else _NOTHING)
     known = {way: {verb: one for verb, f in by.items() if (one := _agreed(f)) is not _OPEN}
@@ -239,7 +266,7 @@ def learn(cases) -> Lesson:
         every = {None if f and f.maybe else f for f in by.values()}
         if len(every) == 1 and len(by) >= _ENOUGH and None not in every:
             shared[way] = next(iter(every))
-    found = Lesson(known, shared)
+    found = Lesson(known, shared, static=static)
     ties: dict = defaultdict(set)
     for story, state, so in cases:
         for tie in _gone_along(story, state, found):
@@ -470,6 +497,8 @@ def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
         return thing  # «дома»
     of = dict(thing.head.features)
     number = of.get("number") or "singular"
+    if place.case == "=":
+        return thing
     case = place.case or "nominative"
 
     preposition = thing.preposition if place.preposition == "=" else place.preposition

@@ -1981,7 +1981,7 @@ def plan_from_evidence(
         if objective.kind == "content" and not objective.topics and "topic" in bindings:
             objective = replace(objective, topics=(bindings["topic"],))
             goal = replace(goal, topics=objective.topics)
-    if written := _plan_in_signs(context, goal):
+    if written := _plan_on_who_saw(context, goal) or _plan_in_signs(context, goal):
         # («Чему равно F?»: whatever its words look like, an amount is asked)
         asked = objective if objective.kind in {"slot", "polar"} else replace(
             objective, kind="slot")
@@ -2505,6 +2505,25 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     said = recalled(asked, (*(taught.lines() if taught.enabled() else ()),
                             *(text for _, text in context.own_lines))) or answered(
         asked) or abilities.answered(asked, context.dialogue_messages)
+    if said is None:
+        return ()
+    claim = as_answer(said)
+    return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
+        context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
+def _plan_on_who_saw(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_OTHERS``) «Где Салли будет искать мяч?»: where she saw it last."""
+    from debilgi.config import thought_others_enabled
+
+    if not thought_others_enabled():
+        return ()
+    from debilgi.language import who_saw
+    from debilgi.reckoning.written import as_answer
+
+    asked = context.written_prompt or context.prompt
+    words = sorted(context.hedges, key=lambda h: h[1]) or [("наверное", 1)]
+    said = who_saw.answer(asked, [text for _, text in context.own_lines], hedge=words[-1][0])
     if said is None:
         return ()
     claim = as_answer(said)
