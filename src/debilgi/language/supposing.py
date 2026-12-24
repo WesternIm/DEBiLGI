@@ -120,6 +120,11 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
             own[kind] = one
 
     from debilgi.language.nuances import SECOND, sense_of
+    from debilgi.language.what_kind import asked_of as kind_asked
+    from debilgi.language.what_kind import qualities_of
+
+    of_kind = kind_asked(question)     # («Какого цвета …?»)
+    such = qualities_of(of_kind) if of_kind else None
 
     everyone = [t for of in told.values() for _, t in of.values()] + others_told
     kinds = {one: {a[2][0] for (doing, rest), (so, _) in of.items() if so and doing == "быть"
@@ -141,7 +146,7 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
             return None
         if focus is None:
             return (None,) if rest == frame[1] else None
-        there = [r for r in rest if r[0] == focus]
+        there = [r for r in rest if r[0] == focus and (such is None or r[2][0] in such)]
         return (there[0],) if len(there) == 1 and rest - {there[0]} == frame[1] else None
 
     def several(whose) -> bool:
@@ -171,7 +176,10 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
         if not cases:
             continue
         (mostly, times), = Counter(got[:2] for got in cases.values()).most_common(1)
-        if _as_often(times, len(cases), 0.5) > _AS_A_COIN:
+        # (of all the colours there are, one of its kind has this one, and none another)
+        alike = of_kind and times == len(cases) and what[0] == "быть" and any(
+            r[0] == "predicate_complement" for r in what[1])
+        if not alike and _as_often(times, len(cases), 0.5) > _AS_A_COIN:
             continue                   # too few, or so with too few of them
         others = [got[:2] == mostly for one, got in answers.items() if one not in cases]
         # by chance it would be so as often as it is with the ones that do not have it in common

@@ -77,6 +77,16 @@ def _genitive(first: str, second: str) -> tuple[str, str] | None:
     return None
 
 
+def kind_asked(words: Sequence[str]) -> str | None:
+    """«какого цвета» → «цвет», of the kinds people are known to ask of."""
+    for one, other in pairwise(words):
+        if one.casefold().startswith("как") and (
+                found := _genitive(one.casefold(), other.casefold())) is not None and (
+                found[0] == "какой" and qualities_of(found[1])):
+            return found[1]
+    return None
+
+
 def _of(words: Sequence[str], first: int = 0) -> dict[str, str]:
     """Gender or number that a quality takes beside the thing named last («у Оли сумка»).
     ``first``: which of the words opens the line, and has a capital anyway."""

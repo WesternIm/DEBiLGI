@@ -410,6 +410,9 @@ def _left_to_do_it(reads, tokens, word) -> bool:
     if len(said) != 1 or any(t.index == word.index - 1 and t.part_of_speech == "preposition"
                              for t in others):
         return False
+    if all(r.is_known and r.case == "genitive" for r in reads) and any(
+            t.index == said[0].index - 1 and t.surface.casefold() == "не" for t in others):
+        return False  # («Денег не хватает»: of what there is not enough, and no one's name)
     how = dict(said[0].grammatical_features)
     # (of what was, «я» may be left out: «Сабаке купил корм», «Вчера звонил Бильге»)
     past = how.get("tense") == "past" and unlike_any and not _small_talk(word.surface) and (

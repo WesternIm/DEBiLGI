@@ -71,7 +71,8 @@ _UNSUPPORTED = {
 }
 # The reader's own words that say a thing is not sure (a closed class it already refuses to read
 # as a fact); which of them a speaker uses is learned from how people speak.
-_EPISTEMIC = frozenset({"возможно", "наверное", "вероятно", "кажется"})
+_EPISTEMIC = frozenset({"возможно", "наверное", "вероятно", "кажется", "видимо", "похоже",
+                        "пожалуй", "наверно"})
 _RELATIVE = {
     "сейчас",
     "сегодня",
@@ -754,7 +755,7 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
-    from debilgi.config import thought_loose_enabled
+    from debilgi.config import thought_asking_enabled, thought_loose_enabled
 
     freely = freely and not _STRICTLY.get() and thought_loose_enabled()
     if freely and isinstance(text, str) and (to := _TO_SOMEONE.match(text)) and (
@@ -771,6 +772,10 @@ def read_thoughts(
         from debilgi.language import writing
 
         text, written = writing.names_as_words(writing.plain(text))
+        if thought_asking_enabled():
+            from debilgi.language.all_and_some import as_told
+
+            text = as_told(text)  # («Не все птицы летают»: some do not)
         if written:  # («Meg@Tr0n»: one name, and kept as it was written)
             return _named_as_written(read_thoughts(
                 text, perspective=perspective, heard=heard, before=before), written)
@@ -781,8 +786,16 @@ def read_thoughts(
             return _read_turn(
                 line, perspective=perspective, heard=heard, before=before, freely=False)
 
+        def in_any_order(line) -> tuple[ClauseThought, ...]:
+            from debilgi.language import rearranged
+
+            if isinstance(line, StructuredUtterance):
+                return read(line)
+            return rearranged.each_quality(line, read) or read(line) or rearranged.read(line, read)
+
         found = freely and _either(text, read) or freely and _of_new_words(
-            text, read) or read(text)
+            text, read) or (in_any_order(text) if freely else read(text)) or (
+            freely and _of_a_namesake(text, in_any_order))
     finally:
         _STRICTLY.reset(strictly)
     found = found or freely and _read_turn(
@@ -791,6 +804,33 @@ def read_thoughts(
 
 
 _TO_SOMEONE = re.compile(r"((?:RT\s+)?@[\w.\-]+)[:,]?\s+(?![-–—=])(\S.*)", re.S)
+
+
+def _of_a_namesake(text, read) -> tuple[ClauseThought, ...]:
+    """«Лили белая»: the word is a doing too, and the line says nothing with it; so it is read
+    of someone with a name that is nothing else, and told of the one it names."""
+    if not isinstance(text, str):
+        return ()
+    for word in re.findall(r"\b[А-ЯЁ][а-яё]+\b", text):
+        reads = _morphology().parse_word(word.casefold())
+        name = next((r for r in reads if "Name" in r.grammemes and r.case == "nominative"
+                     and r.number != "plural"), None)
+        if name is None or reads[0].part_of_speech == "noun":
+            continue
+        other = "Олег" if name.gender == "masculine" else "Анна"
+        if other in text:
+            continue
+
+        def its(w, word=word, name=name, other=other):
+            return replace(w, surface=word.casefold(), lemma=name.lemma) if (
+                w.lemma == other.casefold()) else w
+
+        if found := read(re.sub(rf"\b{word}\b", other, text)):
+            return tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
+                d.argument, head=its(d.argument.head), modifiers=tuple(
+                    map(its, d.argument.modifiers)), postmodifiers=tuple(
+                    map(its, d.argument.postmodifiers)))) for d in t.dependencies)) for t in found)
+    return ()
 
 
 def _either_or(text: str, perspective: str) -> tuple[str, ...]:
@@ -851,10 +891,20 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
         found = as_written(found, line)
     if not found and freely and not isinstance(text, StructuredUtterance) and not before:
-        from debilgi.language import as_usual, deeds, loose_reading, parted, writing
+        from debilgi.language import (
+            as_usual,
+            deeds,
+            loose_reading,
+            parted,
+            rearranged,
+            writing,
+        )
+
+        def as_it_stands(put: str) -> tuple[ClauseThought, ...]:
+            return read_thoughts(put, perspective=perspective, freely=False)
 
         def plain(put: str) -> tuple[ClauseThought, ...]:
-            return read_thoughts(put, perspective=perspective, freely=False)
+            return as_it_stands(put) or rearranged.read(put, as_it_stands)
 
         # («Кит, самое большое животное, живёт в море»: read around what is put in; «кот рыба
         # съел»: its signs weighed, and kept as a guess)
@@ -894,7 +944,7 @@ def _named_as_written(thoughts, written: dict[str, str]) -> tuple[ClauseThought,
         for d in t.dependencies)) for t in thoughts)
 
 
-_KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
+_KINDS = re.compile(r"\s*(?:(все|некоторые|многие)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
                     r"([а-яё]+)\s*([.!?]*)\s*", re.IGNORECASE)
 
 
@@ -914,7 +964,7 @@ def _kinds_of_kinds(text, perspective: str) -> tuple[ClauseThought, ...]:
         for w in (one, what)]
     if not all(kinds) or not (dash or this or every and kinds[0] & kinds[1]):
         return ()
-    found = _read_full(f"Все {one.lower()} — {'не ' if no else ''}{what}{end}",
+    found = _read_full(f"{(every or 'все').capitalize()} {one.lower()} — {'не ' if no else ''}{what}{end}",
                        perspective=perspective, heard=(), before=())
     return found if every else tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
         d.argument, modifiers=tuple(m for m in d.argument.modifiers if m.lemma != "весь")))
@@ -3659,8 +3709,26 @@ def _moves_on_records(
     from debilgi.language.what_kind import as_named
 
     question = as_named(question, facts)
+    from debilgi.config import own_word_enabled, thought_asking_enabled, thought_scales_enabled
+
+    def of_all_or_some(ones: bool) -> tuple:
+        from debilgi.language import all_and_some
+
+        if not thought_asking_enabled() or (
+                settled := all_and_some.decided(question, with_held, ones)) is None:
+            return ()
+        so, used = settled
+        return (("guess" if "guess" in so.evidence else "answer", made(
+            so, used, all_and_some.RULE, *so.evidence)), *steps(used))
+
+    if settled := of_all_or_some(False):
+        return settled
+    of_a_sort = False
+    if thought_asking_enabled():
+        from debilgi.language.all_and_some import asked_of
+
+        of_a_sort = asked_of(question)
     answers, corrections, asks = search(facts)
-    from debilgi.config import own_word_enabled, thought_scales_enabled
 
     if thought_scales_enabled():
         from debilgi.language.scales import against_one, follows, standing
@@ -3733,6 +3801,8 @@ def _moves_on_records(
         moves = [("conflict", replace(a, evidence=(*a.evidence, "conflict")))
                  for a, _ in answers.values()]
         return (*moves, *dict.fromkeys(m for _, used in answers.values() for m in steps(used)))
+    if of_a_sort:  # («Некоторые соседы не волки?»: that some are says nothing of the others)
+        answers = {k: v for k, v in answers.items() if v[0].negated == question.negated}
     if answers:
         answer, used = next(iter(answers.values()))
         return ("answer", _but_if(answer, used, with_held)), *steps(used)
@@ -3742,14 +3812,20 @@ def _moves_on_records(
                         if "rule:applied" in g.evidence}
         corrections = [c for c in corrections if not {
             f"answer_on:{proposition_key(f)!r}" for f in c[1]} <= follows_from]
+    if of_a_sort:
+        corrections = []  # («Все врачи повары?», by «Все врачи коты»: that is not known by it)
+    if corrections and thought_asking_enabled():
+        from debilgi.language.all_and_some import leaves_open
+
+        corrections = [c for c in corrections if not leaves_open(question, c[0], with_held)]
     if corrections:
         answer, used = corrections[0]
         if any(_guessed(f) for f in used):
             return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
         return ("answer", answer), *steps(used)
-    from debilgi.config import thought_asking_enabled
-
-    if thought_asking_enabled() and thought_apply_enabled() and not applying:
+    if settled := of_all_or_some(True):
+        return settled
+    if thought_asking_enabled() and thought_apply_enabled() and not applying and not of_a_sort:
         from debilgi.language import by_contradiction
 
         def moves(asked: ClauseThought, records) -> tuple:

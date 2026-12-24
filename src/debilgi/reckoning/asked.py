@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
@@ -144,7 +145,8 @@ def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
     """The question with the number found, or ``None`` where the story does not give it."""
     if not asks_how_many(question) or (known := lesson()) is None:
         return None
-    facts = [f for f in facts if f.clause_kind == "statement" and not f.negated]
+    facts = _parts_told([f for f in facts if f.clause_kind == "statement" and not f.negated],
+                        question, known)
     told = heard((*facts, question), known.numbers)
     if not told or not told[-1].asks or any(t.asks for t in told[:-1]) or left_open(
             [*facts, question], told, known.numbers):
@@ -163,6 +165,67 @@ def reckoned(question: ClauseThought, facts) -> ClauseThought | None:
         dependencies=tuple(replace(d, argument=_so_many(d.argument, number, (
             "accusative" if d.role == "direct_object" else "nominative")))
                            if d.role == question.focus_role else d for d in question.dependencies))
+
+
+def _parts_told(facts: list[ClauseThought], question: ClauseThought, known: Lesson
+                ) -> list[ClauseThought]:
+    """«У Пети было 120 рублей. Петя потратил четверть.»: a part of what there was by then, so
+    he spent 30. Told of a part of something else, or not a whole number of them, it is left."""
+    made: list[ClauseThought] = []
+    for fact in facts:
+        part = next(((d, share) for d in fact.dependencies if d.role in {
+            "direct_object", "subject", "unread"} and (share := _share(d.argument)) is not None),
+            None)
+        whole = None if part is None else _there_was(made, question, known)
+        if whole is None or any(
+                w.lemma != whole[0].head.lemma for w in part[0].argument.postmodifiers) or (
+                whole[1] * part[1]).denominator != 1:
+            made.append(fact)
+            continue
+        dep, share = part
+        role = "direct_object" if dep.role == "unread" else dep.role
+        thing = replace(whole[0], modifiers=tuple(
+            m for m in whole[0].modifiers if m.part_of_speech != "number") + (
+            ConceptLexeme("сколько", "сколько", "number"),), postmodifiers=())
+        so_many = _so_many(thing, int(whole[1] * share), (
+            "accusative" if role == "direct_object" else "nominative"))
+        made.append(replace(fact, dependencies=tuple(
+            replace(d, role=role, argument=so_many) if d is dep else d
+            for d in fact.dependencies)))
+    return made
+
+
+def _share(argument: ConceptArgument):
+    """«четверть», «25%»: what part it is, where it is one."""
+    from debilgi.config import thought_shares_enabled
+    from debilgi.reckoning import shares
+
+    if not thought_shares_enabled() or argument.preposition or (
+            signs := shares.lesson()) is None:
+        return None
+    said = " ".join((*(m.surface for m in argument.modifiers), argument.head.surface))
+    values = shares._values(shares.tokens(said), said, signs.signs)
+    return values[0].worth if len(values) == 1 and values[0].name == "%" and (
+        values[0].end == len(shares.tokens(said))) else None
+
+
+def _there_was(before: list[ClauseThought], question: ClauseThought, known: Lesson):
+    """(the thing, how many) of the heap told of last, as it was by then."""
+    counted = [(f, d.argument) for f in before for d in f.dependencies
+               if d.role in {"subject", "direct_object"}
+               and _many(d.argument, known.numbers)[0] not in {None, _ASKED}]
+    if not counted:
+        return None
+    _, thing = counted[0]
+    if len(counted) == 1:
+        return thing, Fraction(_many(thing, known.numbers)[0])
+    told = heard((*before, question), known.numbers)
+    if not told or not told[-1].asks or any(t.asks for t in told[:-1]):
+        return None
+    try:
+        return thing, Fraction(known.stories.answer(told[:-1], told[-1]))
+    except (NotTold, CannotBe):
+        return None
 
 
 def _could_not(told: Told | None, facts, numbers) -> ClauseThought | None:
@@ -269,7 +332,8 @@ def changed_since(question: ClauseThought, told: list[ClauseThought]) -> bool:
     def counted(thought):
         return any(dict(d.argument.head.features).get("count") or any(
             m.part_of_speech == "number" or m.lemma in known.numbers
-            for m in d.argument.modifiers) for d in thought.dependencies)
+            for m in d.argument.modifiers) or _share(d.argument) is not None
+            for d in thought.dependencies)
 
     since = max((i for i, t in enumerate(told) if t.predicate.lemma == "быть" and counted(t)
                  and things & heads(t)), default=None)

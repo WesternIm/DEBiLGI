@@ -41,6 +41,7 @@ _EXPRESSION = re.compile(rf"(?<![\w.,])(\(?\s*[−-]?\d{_SIGNS}*[\d)])\s*[.!]?\s
 _WORKED = re.compile(r"[\d)]\s*[+*/:×·÷^−–-]\s*[(\d]")
 _LONE_MINUS = re.compile(r"\d+\s*[-–−]\s*\d+")
 _DOER = "doer"
+_OF_THEM = frozenset({"все", "некоторые", "ни", "каждый", "каждая", "только", "многие"})
 _POINTS = frozenset({"этот", "тот", "такой"})
 _NAMED = frozenset({"nominative", "accusative"})
 _SAY = frozenset({"noun", "numeral", "number"})
@@ -240,14 +241,38 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
         return None
     *before, last = said
     told = [*(s for one in lines for s in _told_in(one)), *before]
+    if not options and (whole := _how_many_of(last, told)) != last:
+        return Asked(last, whole, " ".join(before), open=True)
     found = _asked(last, told, known, bool(options))
     if found is None and not options:
         return None
     question, answer, is_open = found or (last if last.endswith("?") else None, None, True)
+    if answer is not None and "?" in last and not _who_is_who(_words(last), answer.line):
+        answer = None
     if not options and answer is None and question in {None, last}:
         return None  # (a question in form as it stands: nothing is added to it)
     return Asked(last, question, " ".join(before), options, answer, is_open or bool(options),
                  _put_in(last, options, known) if options else ())
+
+
+def _how_many_of(line: str, told: Sequence[str]) -> str:
+    """«Было 120 рублей. … Сколько осталось?»: how many of what was counted."""
+    words = _words(line)
+    if not line.endswith("?") or len(words) < 2 or words[0].casefold() != "сколько" or not (
+            # («Сколько стоит?», «Сколько будет?» ask of something else)
+            any(r.part_of_speech == "verb" and r.tense == "past" and r.gender == "neuter"
+                for r in _readings(words[1].casefold()))) or _understood(line) or any(
+            r.part_of_speech == "noun" and r.case == "accusative" for w in words[1:]
+            for r in _readings(w.casefold())[:1]):
+        return line
+    for one in reversed(told):
+        for number, thing in pairwise(_WORD.findall(one)):
+            if number.isdigit() and any(r.part_of_speech == "noun" and r.case == "genitive"
+                                        for r in _readings(thing.casefold())):
+                many = DEFAULT_MORPHOLOGY.inflect(
+                    _lemma(thing), case="genitive", number="plural")
+                return re.sub(r"(?i)^(\W*сколько)\b", rf"\1 {many}", line) if many else line
+    return line
 
 
 def _in_numbers(text: str, lines: Sequence[str]) -> bool:
@@ -374,6 +399,18 @@ def _request(line, rest, words, told, known: Lesson, chosen: bool):
 
 def _plain_question(line, words, told, known: Lesson):
     """A question in form, whose answer stands in a told line no thought was made of."""
+    from debilgi.language import what_kind
+
+    found = _by_its_words(line, words, told, known)
+    kind = what_kind.kind_asked(words)
+    if found is None or found[1] is None or kind is None or any(
+            _lemma(w) == kind or r.lemma in what_kind.qualities_of(kind)
+            for w in _words(found[1].line) for r in _readings(w.casefold())):
+        return found
+    return found[0], None, found[2]  # («Какого цвета Бернард?»: not that he is a swan)
+
+
+def _by_its_words(line, words, told, known: Lesson):
     asked = [w for w in words if not _question_word(w)]
     at = next((i for i, w in enumerate(words) if _question_word(w)), None)
     if at is None or not asked:
@@ -505,11 +542,20 @@ def _fits(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | No
 
 def _said_so(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | None:
     """«Гавана столица Кубы?»: the very same was told."""
+    whole = asked
     asked = _content(asked, known)
     return next((Told(line, line) for line in reversed(list(told)) if len(asked) > 1 and _left(
         asked, _content(_words(line), known), frozenset()) == []
         and _same_whose(asked, _words(line), _plain)
-        and not _speaks_of_us(_words(line))), None)
+        and not _speaks_of_us(_words(line)) and _who_is_who(whole, line)), None)
+
+
+def _who_is_who(asked: Sequence[str], line: str) -> bool:
+    """«Все звери коты?» is not told by «Все коты звери»: of whom it is said counts."""
+    if any(map(_question_word, asked)) or not any(w.casefold() in _OF_THEM for w in asked):
+        return True
+    return [_plain(w) for w in asked if w.isalpha()] == [
+        _plain(w) for w in _words(line) if w.isalpha()]
 
 
 def _goes_further(asked: Sequence[str], told: Iterable[str], known: Lesson,
