@@ -351,6 +351,9 @@ def test_what_was_done_with_it_since_makes_the_amount_told_unknown(since, change
     ("Один ящик весит 12 килограммов.", "Сколько весят 7 ящиков?", "84"),
     ("В одной коробке 6 яиц.", "Сколько яиц в 4 коробках?", "24"),
     ("На одной полке 9 книг.", "Сколько книг на шести полках?", "54"),
+    # how many so much is enough for
+    ("Один билет стоит 300 рублей.", "Сколько билетов можно купить на 900 рублей?", "3"),
+    ("Булка стоит 40 рублей.", "Сколько булок можно купить за 200 рублей?", "5"),
     # so many of them together: one is found first
     ("3 билета стоят 900 рублей.", "Сколько стоит один билет?", "300"),
     ("3 билета стоят 900 рублей.", "Сколько стоят 5 билетов?", "1500"),
@@ -388,3 +391,25 @@ def test_of_two_counted_things_one_does_it(line, doer, done_to):
 def test_a_form_of_two_verbs_is_the_one_that_tells_so_much():
     assert [t.predicate.lemma for t in read("3 билета стоят 900 рублей.")] == ["стоить"]
     assert [t.predicate.lemma for t in read("3 машины стоят во дворе.")] == ["стоять"]
+
+
+@pytest.mark.parametrize("line", [
+    "Сколько груш купила Оля на 60 рублей?", "Сколько билетов можно купить на 900 рублей?"])
+def test_the_other_amount_stays_in_the_question(line):
+    (thought,) = read(line)
+    assert thought.clause_kind == "question" and thought.focus_role == "direct_object"
+    assert [d.argument.head.surface for d in thought.dependencies if d.role == "unread"] == [
+        "на 60 рублей" if "60" in line else "на 900 рублей"]
+
+
+def test_what_was_bought_for_so_much_is_not_told_of_another_amount():
+    from debilgi.language.semantic_graph import moves_on_records
+
+    facts = tuple(read("Оля купила 3 груши на 6 рублей."))
+
+    def asked_of(line):
+        kind, thought = moves_on_records(read(line)[0], facts, single=frozenset())[0]
+        return kind, [d.argument.head.surface for d in thought.dependencies if d.role == "unread"]
+
+    assert asked_of("Сколько груш купила Оля на 6 рублей?") == ("answer", ["на 6 рублей"])
+    assert asked_of("Сколько груш купила Оля на 60 рублей?")[0] == "unknown"

@@ -828,11 +828,27 @@ def _done_first(rest: str) -> str:
             return ""
         return " ".join(["Пять", words[1], words[0], *words[2:]]) + "?"
     at = doing[0]
-    return " ".join([*words[at + 1:], words[at], "пять", *words[:at]]) + "?"
+    # («… купила Оля на 6 рублей?»: what a preposition brings stays after the doing)
+    end = next((i for i in range(at + 1, len(words))
+                if tokens[i].part_of_speech == "preposition"), len(words))
+    return " ".join([*words[at + 1:end], words[at], "пять", *words[:at], *words[end:]]) + "?"
 
 
 def _is_number(word: str) -> bool:
     return word.isdigit() or any("NUMR" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(word))
+
+
+def _for_so_much(rest: str, perspective: str) -> tuple[ClauseThought, ...]:
+    """«билетов можно купить на 900 рублей?»: how many it is hangs on the other amount, which is
+    kept in the question as it was said, and it is read as one that tells."""
+    if not re.search(r"\d", rest):
+        return ()
+    for put in (f"Пять {rest}", _done_first(rest)):
+        told = read_thoughts(f"{put.rstrip(' ?')}.", perspective=perspective) if put else ()
+        if len(told) == 1 and any(d.role == "unread" and re.search(
+                r"\d", d.argument.head.surface) for d in told[0].dependencies):
+            return (replace(told[0], clause_kind="question"),)
+    return ()
 
 
 def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
@@ -842,7 +858,8 @@ def _how_many_do(line: str, perspective: str) -> tuple[ClauseThought, ...]:
     rest = re.fullmatch(r"(?i)\s*сколько\s+([^?]+\?)\s*", line)
     if rest is None or not thought_parts_enabled():
         return ()
-    asked = read_thoughts(f"Пять {rest[1]}", perspective=perspective)
+    asked = _for_so_much(rest[1], perspective) or read_thoughts(
+        f"Пять {rest[1]}", perspective=perspective)
     if not asked and (put := _done_first(rest[1])):
         asked = read_thoughts(put, perspective=perspective)  # («Сколько билетов купила Оля?»)
     if not asked and (words := rest[1].rstrip(" ?").split())[2:] and not (
@@ -2572,9 +2589,8 @@ def _filled(question: ClauseThought, fact: ClauseThought) -> ClauseThought:
                 m.part_of_speech == MARK for m in held[d.role].postmodifiers) or any(
                 m.part_of_speech == "adverb" for m in held[d.role].modifiers))
         else d for d in question.dependencies) + tuple(
-        d for d in fact.dependencies if d.role == "unread" != question.focus_role or (
-            d.role == TIME) and not any(
-            q.role == TIME for q in question.dependencies))
+        d for d in fact.dependencies if d.role in {"unread", TIME} and d.role not in {
+            question.focus_role, *(q.role for q in question.dependencies)})
     if "subject" in held and (
             question.focus_role == "subject" or "count" in dict(held["subject"].head.features)):
         question = replace(question, predicate=fact.predicate)  # «кто спит?»: two cats «спят»
