@@ -50,6 +50,9 @@ def tells_time(word: str) -> bool:
 
 
 _SPELLED = {"во": "в", "ко": "к", "со": "с"}
+_AT_AN_HOUR = frozenset({"в", "к", "до", "после", "с"})
+_PARTS_OF_HOUR = frozenset({"половина", "четверть"})
+_MANY = frozenset({"сколько", "столько", "много", "мало", "несколько", "оба", "обе"})
 _NEARLY = frozenset({"уже", "почти", "примерно", "ещё", "еще", "целых", "около", "где-то"})
 _COUNTED_BACK = frozenset({"тому", "назад", "спустя", "подряд"})
 _WORD = re.compile(r"\d+(?:[:.,]\d+)*|[^\W\d_]+(?:-[^\W\d_]+)*|[^\w\s]")
@@ -95,7 +98,8 @@ def time_spans(text: str) -> tuple[tuple[int, int], ...]:
     """Where in a line of one doing it is said when and how long (start, end)."""
     words = _words(text)
     if not any(w.as_noun() or w.as_noun({_TIMES}) or _CLOCK.fullmatch(w.text)
-               or _YEAR.fullmatch(w.text) for w in words):
+               or _YEAR.fullmatch(w.text) or w.low in _AT_AN_HOUR or w.low in _SPELLED
+               for w in words):
         return ()
     found, i = [], 0
     while i < len(words):
@@ -210,13 +214,32 @@ def _with_preposition(words, i) -> int | None:
         if words[at].text.isdigit() if at < len(words) else False:
             part = at + 1 < len(words) and any(
                 r.case == "genitive" for r in words[at + 1].as_noun(_PARTS_OF_DAY | {"день"}))
-            return at + 2 if part else None
-        return None
+            if part:
+                return at + 2
+        return _hour(words, at, cases) if preposition in _AT_AN_HOUR else None
     end, said = phrase
     if preposition == "в" and not said and words[at].as_noun(_DAYS) and not any(
             r.case == "accusative" for r in words[at].as_noun(_DAYS)):
         return None  # «в среде»: not the day
     return end
+
+
+def _hour(words, at, cases) -> int | None:
+    """«в 6», «к шести», «до девяти», «в половине шестого»: a count with nothing counted, at the
+    end of what is said."""
+    if at >= len(words):
+        return None
+    word, end = words[at], at + 1
+    if word.as_noun(_PARTS_OF_HOUR) and end < len(words) and words[end].describes and any(
+            r.case == "genitive" and "Anum" in r.grammemes for r in words[end].readings):
+        end += 1
+    elif not (word.text.isdigit() and int(word.text) <= 24 or word.readings
+              and word.low not in _MANY and any(
+                  r.part_of_speech == "number" and r.case in cases for r in word.readings)):
+        return None
+    # «с девяти до шести»
+    return end if end == len(words) or not words[end].text[:1].isalnum() or (
+        words[end].low in _AT_AN_HOUR and _hour(words, end + 1, _WITH[words[end].low])) else None
 
 
 def _bare(words, i) -> int | None:

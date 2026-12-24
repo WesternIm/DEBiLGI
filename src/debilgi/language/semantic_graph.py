@@ -2462,14 +2462,17 @@ def called(word: ConceptLexeme) -> bool:
 _COMPARED = ("degree", "comparative")
 
 
+_ONLY = frozenset({"только", "этот"})  # (they point at a thing, and make it no other one)
+
+
 def _same_thing(a: ConceptArgument, b: ConceptArgument) -> bool:
     # («только Витя» is Vitya; «умный?» asks of «очень умный» too, not the other way round)
     far = any(m.part_of_speech == "adverb" for m in a.modifiers)
     if (_COMPARED in a.head.features) != (_COMPARED in b.head.features):
         return False  # who is older than someone is not yet old
-    return (a.head.lemma, a.preposition, tuple(m.lemma for m in a.modifiers if m.lemma != "только"),
-            tuple(m.lemma for m in a.postmodifiers)) == (
-        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers if m.lemma != "только" and (
+    return (a.head.lemma, a.preposition, tuple(
+        m.lemma for m in a.modifiers if m.lemma not in _ONLY), tuple(m.lemma for m in a.postmodifiers)) == (
+        b.head.lemma, b.preposition, tuple(m.lemma for m in b.modifiers if m.lemma not in _ONLY and (
             far or m.part_of_speech != "adverb")),
         tuple(m.lemma for m in b.postmodifiers))
 
@@ -2569,6 +2572,9 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
         if asked.head.lemma != told.head.lemma or not fact.negated and not any(
                 m.part_of_speech == "number" for m in told.modifiers):
             return None  # («Сколько собак у Дани?» is not answered by his three cats)
+    if question.focus_role == "topic" and not _same_tie(
+            next(d.argument for d in question.dependencies if d.role == "topic"), held["topic"]):
+        return None
     if question.focus_role is not None and not _same_case(
             next(d.argument for d in question.dependencies if d.role == question.focus_role),
             held[question.focus_role]):
@@ -2658,6 +2664,15 @@ def _asks_when(question: ClauseThought, told: ConceptArgument) -> ClauseThought:
         for d in question.dependencies)) if question.focus_role == "manner" and any(
         d.role == "manner" and d.argument.head.lemma == "когда"
         for d in question.dependencies) else question
+
+
+def _same_tie(asked: ConceptArgument, found: ConceptArgument) -> bool:
+    """«У кого письмо?» is not answered by «Письмо от Ани»; «О чём книга?» is by «Книга про
+    космос»."""
+    from debilgi.language.being import _TIES
+
+    of, told = (("о" if a.preposition in {"об", "про"} else a.preposition) for a in (asked, found))
+    return of == told or not ({of, told} & _TIES.keys())
 
 
 def _same_case(asked: ConceptArgument, found: ConceptArgument) -> bool:
