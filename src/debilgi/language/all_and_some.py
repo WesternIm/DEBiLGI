@@ -86,7 +86,9 @@ def _claim(thought: ClauseThought) -> _Claim | None:
     if how is None:
         if qualities:
             return None
-        if many:  # («Коты звери»: said of them at large)
+        if many:  # («Коты звери»: said of them at large; «Собаки съели котлету» is of a few)
+            if what[0] == "does" and what[2]:
+                return None
             return _Claim("none" if no else "all", has, what, fact=thought, sure=False)
         return _Claim("one", has, what, not no, thing.head.lemma, thought, sure)
     if how == "none":

@@ -61,7 +61,9 @@ def _large(half: str) -> str:
 def _apart_in_one(one: ClauseThought, two: ClauseThought, whole: bool) -> bool:
     """The two say the same but for one piece; or each is a clause of its own."""
     if one.clause_kind != "statement" or two.clause_kind != "statement" or (
-            one.negated or two.negated) or "modal" in {one.predicate_class, two.predicate_class}:
+            # («Захар не пьёт чай или кофе»: neither of them, mostly)
+            not whole and (one.negated or two.negated)) or (
+            "modal" in {one.predicate_class, two.predicate_class}):
         return False  # («ты можешь петь или читать»: they are free to, the one or the other)
     if whole:
         return True
@@ -77,6 +79,10 @@ def _apart_in_one(one: ClauseThought, two: ClauseThought, whole: bool) -> bool:
 def _denied(clause: str) -> str | None:
     """«Захар пьёт чай» → «Захар не пьёт чай»; with no doing, «не» goes before what is told."""
     words = clause.split()
+    if nots := [i for i, w in enumerate(words) if w.casefold() == "не"]:
+        # («Захар не спит» → «Захар спит»)
+        return None if len(nots) > 1 else " ".join(
+            w for i, w in enumerate(words) if i != nots[0])
     readings = [DEFAULT_MORPHOLOGY.parse_word(w) for w in words]
     at = next((i for i, r in enumerate(readings) if r and r[0].part_of_speech == "verb"), None)
     if at is None and len(words) > 1:

@@ -1573,8 +1573,8 @@ def _but_if(answer: ClauseThought, used, told) -> ClauseThought:
         return answer
     against = []
     for fact in told:
-        if not conditional(fact) or fact.negated == used[0].negated:
-            continue
+        if not conditional(fact) or fact.negated == used[0].negated or "either" in fact.evidence:
+            continue  # («Захар поёт или Руслан спит» sets no terms for his singing)
         under = next(d for d in fact.dependencies if d.role == CONDITION_ROLE)
         bare = replace(fact, clause_kind="statement", dependencies=tuple(
             d for d in fact.dependencies if d is not under))
@@ -3716,8 +3716,8 @@ def _moves_on_records(
     def of_all_or_some(ones: bool) -> tuple:
         from debilgi.language import all_and_some
 
-        if not thought_asking_enabled() or (
-                settled := all_and_some.decided(question, with_held, ones)) is None:
+        if not thought_asking_enabled() or ones and not thought_apply_enabled() or (
+                settled := all_and_some.decided(question, facts, ones)) is None:
             return ()
         so, used = settled
         return (("guess" if "guess" in so.evidence else "answer", made(
