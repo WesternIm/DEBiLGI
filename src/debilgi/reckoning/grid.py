@@ -160,8 +160,15 @@ def _is_doing(lemma: str) -> bool:
     return read is not None and read.part_of_speech == "verb"
 
 
-def _lemmas(line: str) -> list[str]:
-    return [_lemma(w) for w in re.findall(r"[^\W\d_]+", line)]
+def _lemmas(line: str, names: Iterable[str] = ()) -> list[str]:
+    """The words of a line; one that may be a form of a thing already named is that thing («Ромы»
+    is of «Рома» too, not only of «ром»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    words = re.findall(r"[^\W\d_]+", line)
+    return [next((n for n in names if any(
+        r.lemma == n for r in DEFAULT_MORPHOLOGY.parse_word(w.casefold()))), _lemma(w))
+        for w in words]
 
 
 # --- how big it is
@@ -339,7 +346,7 @@ def _of_going(asked: str, before: Sequence[str], known: Lesson) -> str | None:
     if "?" not in told_here[-1]:
         return None
     goers = _walked([*before[-_BACK:], *told_here[:-1]], known)
-    lemmas = _lemmas(told_here[-1])
+    lemmas = _lemmas(told_here[-1], goers)
     who = next((w for w in lemmas if w in goers), None)
     if who is None:
         return None
@@ -382,7 +389,7 @@ def _on_which_side(side: str, goer: _Goer, lemmas: list[str], before: Sequence[s
     things = [w for w in lemmas if _is_thing(w) and w != name]
     told = [s for line in before[-_BACK:] for s in re.split(r"(?<=[.!?])\s+", line)]
     for line in reversed(told):
-        there = _lemmas(line)
+        there = _lemmas(line, (name,))
         way = next((w for w in there if w in known.way), None)
         if way and name in there and things and things[0] in there and there.index(
                 things[0]) < there.index(name):
