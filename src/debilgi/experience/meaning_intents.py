@@ -704,6 +704,8 @@ class MeaningIntentRepository:
             # (speech) whose thought the asked one is, told on the asker's own records: it
             # answers what was asked without claiming either answer
             or p.operation == "tell_held_thought" and p.premises
+            # (loose) the place where this was told, shown and not claimed to be understood
+            or p.operation == "show_place" and p.premises
             or p.plan.speech_act == "smalltalk" and reactive_act(
                 request_text or event.meaning.text) == "smalltalk"
             or conditional_answer(p)

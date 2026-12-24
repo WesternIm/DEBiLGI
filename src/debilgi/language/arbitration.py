@@ -631,7 +631,8 @@ class ResponseArbitrator:
                 if item.candidate.metadata.get("communicative_status") == "express_limit"
                 # (asking) nor does it silence what was found out for the one who asked
                 or thought_asking_enabled()
-                and item.candidate.metadata.get("derivation") == "infer_on_records"
+                and item.candidate.metadata.get("derivation") in {
+                    "infer_on_records", "show_place"}
                 and item.candidate.text not in recent_replies)
         sleep_trial = any(s.candidate.metadata.get("reader_checked")
                           and (s.candidate.metadata.get("sleep_hypothesis_id")

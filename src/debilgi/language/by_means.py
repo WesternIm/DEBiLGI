@@ -135,6 +135,7 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
             ("case", "instrumental"),)), grammatical_case="instrumental")
         return (replace(found, focus_role=_place(found), dependencies=(
             *found.dependencies, SemanticDependency(_place(found), asked))),)
+    could = []
     for size in (3, 2, 1):
         for at in range(len(words) - size, 0, -1):
             start, end = words[at].start(), words[at + size - 1].end()
@@ -144,11 +145,15 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
                     r.part_of_speech == "preposition" for r in _reads(before)) or (
                     argument := as_argument(line[start:end])) is None:
                 continue
-            found = _alone(whole(re.sub(r"\s+([.!?…])", r"\1", " ".join(
-                (line[:start] + line[end:]).split()))))
-            if found is not None:
-                return (replace(found, dependencies=(
-                    *found.dependencies, SemanticDependency(_place(found), argument))),)
+            could.append((start, end, argument))
+    if any(a[1] <= b[0] for a in could for b in could):
+        return ()  # (put one of them aside, and the other still stands in the way: ``_alone``)
+    for start, end, argument in could:
+        found = _alone(whole(re.sub(r"\s+([.!?…])", r"\1", " ".join(
+            (line[:start] + line[end:]).split()))))
+        if found is not None:
+            return (replace(found, dependencies=(
+                *found.dependencies, SemanticDependency(_place(found), argument))),)
     return ()
 
 
