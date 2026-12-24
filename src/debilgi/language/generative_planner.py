@@ -2521,15 +2521,33 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             (MeaningRecord(now, now, text, "fact", (), (t,)), t) for t in told]
         own_lines = (*own_lines, (now, " ".join(
             s for s in sentences_of(text) if "?" not in s)))
-    from debilgi.language import taught
+    from debilgi.config import own_word_enabled
+    from debilgi.language import shelf, taught
 
-    known_too = taught.bearing_on(asked[0], (t for _, t in held)) if taught.enabled() and not any(
-        _about(t, _YOU) for t in asked) else ()
-    if not held and not known_too:
+    known_too, read_too, by_name = (), (), asked[0]
+    if taught.enabled() and not any(_about(t, _YOU) for t in asked):
+        known_too = taught.bearing_on(asked[0], (t for _, t in held))
+        # (shelf) what is told of a thing is thought of under the one name books give it
+        read_too = shelf.bearing_on(called := shelf.under_one_name(asked[0]), (
+            t for _, t in held))
+        if read_too:
+            asked[0], held = called, [(r, shelf.under_one_name(t)) for r, t in held]
+    if not held and not known_too and not read_too:
         return ()
+    if own_word_enabled() and (turned := _the_other_way(asked[0])) is not None:
+        every = tuple(t for _, t in held) + tuple(
+            t for r in (*known_too, *read_too) for t in r.conclusions)
+        first, other = (moves_on_records(q, every)[0] for q in (asked[0], turned))
+        what = next(d.argument.head.lemma for d in turned.dependencies if d.role == "direct_object")
+        if first[0] != "answer" == other[0]:
+            asked[0] = by_name = turned
+        if asked[0] is turned or first[0] == "answer" and any(
+                d.role == "direct_object" and d.argument.head.lemma == what
+                for d in first[1].dependencies):
+            goal = replace(goal, subject=(), known_roles=())  # (it was taken the first way)
     if offered:
         return _either_on_records(asked, [*held, *(
-            (r, t) for r in known_too for t in r.conclusions)], goal)
+            (r, t) for r in (*known_too, *read_too) for t in r.conclusions)], goal)
     rules = tuple(context.learned_rules) if thought_rules_enabled() else ()
     vectors = context.word_vectors
     from debilgi.language.distributional import SOFT_MATCH
@@ -2548,24 +2566,31 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             item[0].source_event_id == now, _told_order((item[0].told_last or (
                 item[0].source_event_id,))[0]), (item[0].told_last or (0, 0))[1]))
         single = frozenset((verb, role) for verb, role, _ in context.single_places)
-    people, sure = held, [(r, t) for r in known_too for t in r.conclusions]
-    if sure and (own := moves_on_records(asked[0], tuple(t for _, t in sure), single=frozenset())[
-            0])[0] == "answer":
-        # (taught) the developers' data say it: so it is, and people who say otherwise are heard
+    people, sure, own = held, [], None
+    for more in (known_too, read_too):
+        # (taught, shelf) the developers' data say it, or the books: so it is, and people who
+        # say otherwise are heard
+        sure = [*sure, *((r, t) for r in more for t in r.conclusions)]
+        if more and (own := moves_on_records(
+                asked[0], tuple(t for _, t in sure), single=frozenset())[0])[0] == "answer":
+            break
+        own = None
+    if own is not None:
         moves = (own,)
         held = sure
         theirs = moves_on_records(asked[0], tuple(t for _, t in people), single=single)[0] if (
             people) else ("unknown", None)
-        if theirs[0] == "answer" and taught.against(
-                replace(theirs[1], clause_kind="statement", evidence=())) is not None:
-            return (_both_said(own[1], theirs[1], [*sure, *people], goal),)
+        said = theirs[1] and replace(theirs[1], clause_kind="statement", evidence=())
+        if theirs[0] == "answer" and (taught.against(said) or taught.against(
+                said, shelf.bearing_on(said))) is not None:
+            return (_both_said(shelf.as_asked(own[1], by_name), shelf.as_asked(
+                theirs[1], by_name), [*sure, *people], goal),)
         known = False
     else:
         held = [*sure, *held]
         moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                  alike=alike if vectors is not None else None, single=single)
     kind, thought = moves[0]
-    from debilgi.config import own_word_enabled
     from debilgi.language.own_word import not_worth_saying, only_no
 
     only_denied = {at for at, text in context.own_lines if only_no(text)} if (
@@ -2627,8 +2652,9 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
             r.source_event_id,)))
         for r, t in held if repr(proposition_key(t)) in used)
-    return (DerivedPlan(MessagePlan(goal, replace(thought, clause_kind="statement")),
-                        "infer_on_records", premises, goal.question_word),)
+    return (DerivedPlan(MessagePlan(goal, replace(
+        shelf.as_asked(thought, by_name), clause_kind="statement")),
+        "infer_on_records", premises, goal.question_word),)
 
 
 def _both_said(known, theirs, held, goal) -> DerivedPlan:
@@ -2646,6 +2672,28 @@ def _both_said(known, theirs, held, goal) -> DerivedPlan:
                     recalled=replace(theirs, clause_kind="statement"),
                     follow_up=replace(known, clause_kind="statement")),
         "tell_held_thought", premises, goal.question_word)
+
+
+def _the_other_way(asked):
+    """«Что поддерживает горение?» asks what it keeps up as well as what keeps it up: the question
+    the other way round, where its form tells neither."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    places = {d.role: d.argument for d in asked.dependencies}
+    who, what = places.get("subject"), places.get("direct_object")
+    if asked.focus_role != "direct_object" or None in {who, what} or what.head.lemma != "что" or (
+            who.modifiers and who.modifiers[0].part_of_speech == "pronoun"):
+        return None
+    now = dict(who.head.features)
+    if now.get("animacy") == "animate" or now.get("number") != "singular" or not any(
+            r.lemma == who.head.lemma and r.case == "accusative"
+            for r in DEFAULT_MORPHOLOGY.parse_word(who.head.surface)):
+        return None
+    return replace(asked, focus_role="subject", dependencies=tuple(
+        replace(d, argument=replace(
+            {"subject": what, "direct_object": who}[d.role], grammatical_case={
+                "subject": "nominative", "direct_object": "accusative"}[d.role]))
+        if d.role in {"subject", "direct_object"} else d for d in asked.dependencies))
 
 
 def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
@@ -2952,6 +3000,14 @@ def remembering_thought(confidence: float, evidence: tuple) -> ClauseThought:
             "я", "я", "pronoun", (("case", "nominative"), ("number", "singular"),
                                   ("person", "first"))), grammatical_case="nominative")),),
         confidence=confidence, evidence=evidence)
+
+
+def having_read(confidence: float, evidence: tuple) -> ClauseThought:
+    """«Я читал»: what it knows from a book, and from no one's word."""
+    return replace(remembering_thought(confidence, evidence), predicate=ConceptLexeme(
+        "читать", "читал", "verb", (
+            ("aspect", "imperfective"), ("gender", "masculine"), ("mood", "indicative"),
+            ("number", "singular"), ("tense", "past"))))
 
 
 def judgment_grounds(kind: str, records, steps: int, missing=()) -> dict:
