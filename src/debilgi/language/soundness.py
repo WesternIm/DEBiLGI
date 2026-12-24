@@ -1524,7 +1524,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             # («Что поглощают растения?»: right after «что» stands what is done, and then who does)
             thought.clause_kind == "question" and dict(thought.predicate.features).get(
                 "tense") != "past" and re.match(
-                rf"\W*что\s+{re.escape(thought.predicate.surface)}\s+(?:\S+\s+)?"
+                rf"\W*что\s+{re.escape(thought.predicate.surface)}\s+(?:\S+\s+){{0,3}}"
                 rf"{re.escape(subject.head.surface)}\W*$", structure.text, re.IGNORECASE)):
         yield "which_is_which"  # «а что ключи уже отменили?»
     if thing is not None and thing.head.lemma in {"это", "этот"} and any(
