@@ -87,5 +87,5 @@ def test_the_more_the_better_names_no_tool():
 
 def test_what_is_asked_beside_the_more_is_kept():
     heard = read_thoughts("Чем больше масса, тем больше сила. От чего зависит сила?", perspective="user")
-    assert any(d.argument.preposition == "от" for t in heard if t.speech_act == "question"
+    assert any(d.argument.preposition == "от" and d.argument.head.lemma == "что" for t in heard
                for d in t.dependencies)
