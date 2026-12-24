@@ -12,6 +12,7 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -2339,15 +2340,48 @@ def _concepts() -> bool:
     return thought_concepts_enabled()
 
 
+# the names people here gave to someone, though a dictionary holds them for things («Жучка»)
+NAMES_HERE: ContextVar[frozenset] = ContextVar("names_here", default=frozenset())
+
+
+def names_told(records: Iterable[MeaningRecord],
+               lines: Iterable[tuple[str, str]]) -> frozenset[str]:
+    """«Жучка собака.», «Мурка кошка.»: told in so many words to be someone, and said by people
+    far less often than what it is («сосед», «мама» are said as often as «врач»): a name. Not
+    where anyone wrote it small in the middle of a line, as one writes of things."""
+    from debilgi.language.heard_forms import heard
+
+    book, told = heard(), {}
+    said = {at: re.findall(r"[^\W\d_]+", text) for at, text in lines}
+    small = {w for words in said.values() for w in words if w.islower()}
+    for record in records:
+        words = said.get(record.source_event_id, ())
+        if len(words) != 2 or not words[0].istitle() or not words[1].islower() or len(
+                record.conclusions) != 1 or book is None:
+            continue
+        places = {d.role: d.argument for d in record.conclusions[0].dependencies}
+        one, what = places.get("subject"), places.get("predicate_complement")
+        # («Карась рыба» may be taken so too: till it is written small)
+        if (one is None or what is None or one.head.part_of_speech != "noun"
+                or what.head.part_of_speech != "noun"
+                or dict(what.head.features).get("animacy") != "animate"):
+            continue
+        if 10 * book.said.get(one.head.lemma, 0) < book.said.get(what.head.lemma, 0):
+            told[one.head.lemma] = words[0].casefold()
+    return frozenset(lemma for lemma, word in told.items() if not {lemma, word} & small)
+
+
 def named(lemma: str) -> bool:
     """The word, as its own lemma, is a name of a person or a place («Света», not «свет»)."""
-    return any(r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(
-        r.grammemes) for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
+    return lemma in NAMES_HERE.get() or any(
+        r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(r.grammemes)
+        for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
 
 
 def called(word: ConceptLexeme) -> bool:
     """The word is a name here: it can be one, and it was not written as a thing («радий»)."""
-    return ("written", "small") not in word.features and named(word.lemma)
+    return ("written", "small") not in word.features and (
+        ("written", "name") in word.features or named(word.lemma))
 
 
 _COMPARED = ("degree", "comparative")

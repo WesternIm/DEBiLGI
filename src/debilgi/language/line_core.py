@@ -432,7 +432,8 @@ def _left_to_be_it(reads, tokens, word) -> bool:
     like: so it is the name of the one it is said of."""
     said = _said_by_people(reads)
     if _small_talk(word.surface) or said and any(
-            r.case in {None, "nominative"} or "anim" in r.grammemes for r in reads):
+            # («Шарик собака»: a thing is not told to be someone, so it is no thing here)
+            r.part_of_speech != "noun" or "anim" in r.grammemes for r in reads):
         return False
     others = [t for t in tokens if t.index != word.index and t.surface.isalpha()
               and t.surface.casefold() not in {"это", "не", "тоже", "а", "и", "ведь", "очень"}]
@@ -518,6 +519,7 @@ def named_again(thought, names: dict[str, str]):
 
 
 WRITTEN_SMALL = ("written", "small")
+WRITTEN_AS_NAME = ("written", "name")
 
 
 def things_not_names(thought, line: str):

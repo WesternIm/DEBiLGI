@@ -1211,7 +1211,8 @@ def _render_argument(
         # (inference) a name as its own lemma («Света», not «свет»), a place's name too
         from debilgi.language.semantic_graph import named
 
-        proper_name = proper_name or named(inflection_base) or any(
+        proper_name = proper_name or named(inflection_base) or (
+            ("written", "name") in argument.head.features) or any(
             m.part_of_speech == "as_said" and m.surface[:1].isupper()
             for m in argument.modifiers)  # «Генри Кавендиш»
     if ("written", "small") in argument.head.features:  # «открыла радий»: a thing, no Радий

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from debilgi.config import THOUGHT_FLAGS
@@ -46,6 +48,19 @@ def test_a_book_is_read_once(books):
     assert shelf.records() == () and shelf.names() == {}
 
 
+def test_what_a_lesser_reader_made_of_a_book_is_not_kept(books, monkeypatch):
+    whole = len(shelf.records())
+    monkeypatch.setenv("DEBILGI_THOUGHT_PARTS", "0")
+    assert shelf.stale()  # another reader
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.delenv(f"DEBILGI_THOUGHT_{flag}")
+    (books / shelf.SHELF).unlink()
+    monkeypatch.setattr("os.environ", dict(os.environ))
+    shelf.main()  # started with nothing turned on, it reads as it does for the talk
+    monkeypatch.setenv("DEBILGI_THOUGHT_TAUGHT", "1")
+    assert whole and len(shelf.records()) == whole and not shelf.stale()
+
+
 def test_what_leans_on_other_sentences_is_left():
     told = {r.text for r in shelf.records()}
     assert "Все металлы проводят ток." in told and "Медь — это металл." in told
@@ -55,6 +70,7 @@ def test_what_leans_on_other_sentences_is_left():
 
 @pytest.mark.parametrize("line, kept", [
     ("Кит — это млекопитающее.", 1), ("Это млекопитающее.", 0), ("Кит дышит лёгкими.", 0),
+    ("Золото не ржавеет.", 1), ("Все металлы блестят.", 1), ("Растения есть.", 0),
     ("Почему кит дышит?", 0), ("Полученные результаты были опубликованы в этой статье.", 0),
 ])
 def test_what_is_understood(line, kept):
@@ -90,3 +106,12 @@ def test_what_people_say_is_held_against_a_book():
     told = read_thoughts("Медь не проводит ток.", perspective="other")[0]
     instead = taught.against(told, shelf.bearing_on(told))
     assert instead is not None and not instead.negated
+
+
+def test_what_a_book_writes_as_a_name_is_one():
+    from debilgi.language.semantic_graph import called
+
+    earth, air = (shelf.understood(line)[0] for line in (
+        "Атмосфера защищает Землю.", "Дождь смывает землю."))
+    assert [called(d.argument.head) for t in (earth, air) for d in t.dependencies
+            if d.role == "direct_object"] == [True, False]

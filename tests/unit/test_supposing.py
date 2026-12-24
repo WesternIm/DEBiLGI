@@ -29,7 +29,7 @@ DOCTORS = ("Олег врач.", "Иван врач.", "Глеб врач.", "М
 def test_what_was_so_in_every_case_may_be_so_again():
     found = supposed("Марат любит чай?", *DOCTORS, "Олег любит чай.", "Иван любит чай.",
                      "Глеб любит чай.")
-    assert not found.thought.negated and found.cases == 3
+    assert not found.thought.negated and len(found.cases) == 3
     assert own_word.way_of(found.thought.evidence) == own_word.SUPPOSED
     assert "guess" in found.thought.evidence
     found = supposed("Марат любит чай?", *DOCTORS, "Олег не любит чай.", "Иван не любит чай.",
@@ -76,14 +76,14 @@ def test_what_was_told_a_while_ago_is_a_case_and_what_only_followed_is_none():
     known = [t for line in lines for t in read_thoughts(line, perspective="user")]
     question = read_thoughts("Марат любит чай?", perspective="user")[0]
     faded = [replace(t, evidence=(*t.evidence, "guess", "told_long_ago")) for t in known]
-    assert suppose(question, faded).cases == 3
+    assert len(suppose(question, faded).cases) == 3
     assert suppose(question, [replace(t, evidence=(*t.evidence, "guess")) for t in known]) is None
 
 
 @pytest.mark.parametrize("question", ["Врачи любят чай?", "Все врачи любят чай?"])
 def test_a_whole_kind_is_supposed_of_by_those_of_it(question):
     likes = ("Олег любит чай.", "Иван любит чай.", "Глеб любит чай.")
-    assert supposed(question, *DOCTORS, *likes).cases == 3
+    assert len(supposed(question, *DOCTORS, *likes).cases) == 3
     assert supposed(question, *DOCTORS, *likes, "Марат не любит чай.") is None
     assert supposed("Моряки любят чай?", *DOCTORS, *likes) is None
 
