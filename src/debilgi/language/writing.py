@@ -162,8 +162,9 @@ def _plainly(token: str) -> bool:
     body = _parts(token)[1]
     if (within := re.sub(r"^\W+|\W+$", "", body)) != body and (_known(within) or not within):
         return True  # («Бывает😂»)
-    return bool(re.fullmatch(r"\d+(?:[.,:/-]\d+)*-?[а-яё]{0,4}\.?|\d{2,}-?[а-яё]+|[а-яё]+(?:[-/.][а-яё]+)+|"
-                             r"[а-яё]+-?\d+", body, re.I)) or bool(re.search(r"://|\.\w{2,}/", body))
+    return bool(re.fullmatch(r"\d+(?:[.,:/-]\d+)*-?[а-яё]{0,4}\.?|\d{2,}-?[а-яё]+|"
+                             r"[а-яё]+(?:[-/.][а-яё]+)+|[а-яё]+-?\d+", body, re.I)) or (
+        bool(re.search(r"://|\.\w{2,}/", body)))
 
 
 def _bounds(token: str) -> tuple[str, str, str]:
@@ -295,8 +296,8 @@ def plain(line: str) -> str:
         if body and _odd(token) and _WORD.fullmatch(body) and not (
                 body.isupper() and not line.isupper()) and (  # («ТАИИ»: first letters)
                 once := _said_once(body.casefold())):
-            words[n] = before + (once.capitalize() if body[0].isupper() and not body.isupper() else (
-                once)) + after
+            capital = body[0].isupper() and not body.isupper()
+            words[n] = before + (once.capitalize() if capital else once) + after
     return " ".join(words)
 
 
