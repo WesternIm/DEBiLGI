@@ -22,6 +22,7 @@ MARK = "supposed_from:"
 _CASES = 3       # as few cases as may show anything
 _BY_CHANCE = 0.1  # so likely, at most, are such cases where nothing goes together at all
 _SKIP = frozenset({"unread", "content", "condition", "time"})
+_EVERY = frozenset({"весь", "каждый", "любой"})
 _ANYONE = frozenset({"я", "ты", "мы", "вы", "кто", "кто-то", "он", "она", "оно", "они", "это"})
 
 
@@ -48,10 +49,34 @@ def _told_of(thought: ClauseThought) -> tuple | None:
             or who.head.lemma in _ANYONE
             # (what was told a while ago was a case, whether or not it still holds)
             or "guess" in thought.evidence and "told_long_ago" not in thought.evidence
-            or any(m.lemma in {"весь", "каждый", "любой"} for m in who.modifiers)):
+            or any(m.lemma in _EVERY for m in who.modifiers)):
         return None
     return _named(who), (thought.predicate.lemma, frozenset(
         (role, a.preposition or "", _named(a)) for role, a in places.items()))
+
+
+def not_all(question: ClauseThought, known: Iterable[ClauseThought]) -> tuple | None:
+    """«Все кошки любят рыбу?», and one it knows to be a cat was told not to: (that it was told
+    not to, that it is a cat). One such case settles it, however many are the other way."""
+    who = next((d.argument for d in question.dependencies if d.role == "subject"), None)
+    if question.focus_role is not None or who is None or not any(
+            m.lemma in _EVERY for m in who.modifiers):
+        return None
+    kind = _named(replace(who, modifiers=tuple(
+        m for m in who.modifiers if m.lemma not in _EVERY)))
+    asked = (question.predicate.lemma, frozenset(
+        (d.role, d.argument.preposition or "", _named(d.argument))
+        for d in question.dependencies if d.role != "subject"))
+    of_kind, so = {}, {}
+    for thought in known:
+        if "guess" in thought.evidence or (of := _told_of(thought)) is None:
+            continue
+        if of[1] == ("быть", frozenset({("predicate_complement", "", kind)})):
+            of_kind[of[0]] = thought
+        elif of[1] == asked:
+            so[of[0]] = thought
+    return next(((so[one], of_kind[one]) for one in so if one in of_kind
+                 and not of_kind[one].negated and so[one].negated != question.negated), None)
 
 
 def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposition | None:
@@ -70,6 +95,14 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
         if (of := _told_of(thought)) is not None:
             told[of[0]][of[1]] = (not thought.negated, thought)
     own = {what: thought for what, (so, thought) in told.get(asked_of, {}).items() if so}
+    if focus is None and dict(who.head.features).get("number") == "plural" and (
+            who.head.part_of_speech == "noun"):
+        # «Кошки любят рыбу?», «Все кошки любят рыбу?»: of the ones it knows to be cats
+        kind = ("быть", frozenset({("predicate_complement", "", _named(replace(
+            who, modifiers=tuple(m for m in who.modifiers if m.lemma not in _EVERY))))}))
+        if (one := next((of[kind][1] for of in told.values() if of.get(kind, (False,))[0]),
+                        None)) is not None:
+            own[kind] = one
 
     def as_asked(what) -> tuple | None:
         """What is told, as an answer to the question: (the asked place, in it)."""

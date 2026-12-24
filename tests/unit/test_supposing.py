@@ -9,7 +9,7 @@ import pytest
 from debilgi.config import THOUGHT_FLAGS
 from debilgi.language import own_word
 from debilgi.language.semantic_graph import read_thoughts
-from debilgi.language.supposing import suppose
+from debilgi.language.supposing import not_all, suppose
 
 
 @pytest.fixture(autouse=True)
@@ -78,3 +78,22 @@ def test_what_was_told_a_while_ago_is_a_case_and_what_only_followed_is_none():
     faded = [replace(t, evidence=(*t.evidence, "guess", "told_long_ago")) for t in known]
     assert suppose(question, faded).cases == 3
     assert suppose(question, [replace(t, evidence=(*t.evidence, "guess")) for t in known]) is None
+
+
+@pytest.mark.parametrize("question", ["Врачи любят чай?", "Все врачи любят чай?"])
+def test_a_whole_kind_is_supposed_of_by_those_of_it(question):
+    likes = ("Олег любит чай.", "Иван любит чай.", "Глеб любит чай.")
+    assert supposed(question, *DOCTORS, *likes).cases == 3
+    assert supposed(question, *DOCTORS, *likes, "Марат не любит чай.") is None
+    assert supposed("Моряки любят чай?", *DOCTORS, *likes) is None
+
+
+def test_one_case_against_settles_that_not_all_do():
+    known = [t for line in (*DOCTORS, "Олег любит чай.", "Рома моряк.", "Рома не любит чай.")
+             for t in read_thoughts(line, perspective="user")]
+    question = read_thoughts("Все врачи любят чай?", perspective="user")[0]
+    assert not_all(question, known) is None  # he is no doctor
+    known += read_thoughts("Марат не любит чай.", perspective="user")
+    told, kind = not_all(question, known)
+    assert told.negated and not kind.negated
+    assert not_all(read_thoughts("Врачи любят чай?", perspective="user")[0], known) is None

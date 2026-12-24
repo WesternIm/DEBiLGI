@@ -2820,8 +2820,9 @@ class DialogueStructureLearning:
         found = {}
         for item in (prior.get("basis") or {}).get("premises", ()):
             thought = thought_from_data(item["thought"])
-            if item["kind"] not in {"learned_fact", "canonical_claim"} or thought.clause_kind != "statement" or any(
-                    str(i).startswith("seed:") for i in (item["evidence_id"], *thought.evidence)):
+            if (item["kind"] not in {"learned_fact", "canonical_claim"}
+                    or thought.clause_kind != "statement" or any(
+                    str(i).startswith("seed:") for i in (item["evidence_id"], *thought.evidence))):
                 continue
             if not world_thought(thought):
                 row = await self._database.fetchone(

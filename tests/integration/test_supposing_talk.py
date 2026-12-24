@@ -21,6 +21,8 @@ CATS = ["Муся кошка.", "Мурка кошка.", "Алиса кошка
     # a case taken back takes the supposition back
     ([*CATS, "Ася любит рыбу?", "Мурка не любит рыбу.", "Ася любит рыбу?"],
      "Я не знаю, любит ли Ася рыбу."),
+    ([*CATS, "Все кошки любят рыбу?"], "Наверное, все кошки любят рыбу."),
+    ([*CATS, "Мурка не любит рыбу.", "Все кошки любят рыбу?"], "Мурка не любит рыбу."),
     # what was told is over what was supposed
     ([*CATS, "Ася любит рыбу?", "Нет.", "Ася любит рыбу?"], "Ася не любит рыбу."),
     # asked again it is still only supposed, and nothing follows from it

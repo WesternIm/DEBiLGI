@@ -2616,9 +2616,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             kind, thought = "guess", felt
     if own_word_enabled() and not counting and (
             kind not in {"answer", "guess"} or "correction" in thought.evidence):
-        from debilgi.language.supposing import suppose
+        from debilgi.language.supposing import not_all, suppose
 
-        if (found := suppose(asked[0], [t for _, t in held])) is not None:
+        if (case := not_all(asked[0], [t for _, t in held])) is not None:
+            kind, thought = "answer", replace(case[0], evidence=tuple(
+                "answer_on:" + repr(proposition_key(t)) for t in case))
+        elif (found := suppose(asked[0], [t for _, t in held])) is not None:
             kind, thought = "guess", replace(found.thought, evidence=(
                 *found.thought.evidence, *("answer_on:" + repr(proposition_key(t))
                                            for t in found.like)))
