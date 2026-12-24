@@ -567,6 +567,78 @@ def _only(line: _Line) -> ClauseThought | None:
     return line.told(be, [SemanticDependency("subject", found[0])], bool(i))
 
 
+def told_what(text: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
+    """«Стены белые», «Клара ворона»: two words that may each stand in another form too («у
+    стены», «крыло ворона»), and together only tell what the first is or is like."""
+    from debilgi.language.soundness import sound
+
+    if len(text) > 60 or not 2 <= len(re.findall(r"[\w-]+", text)) <= 3:
+        return ()
+    return sound(_read(text, text, perspective, _two_words, single=True), text)
+
+
+_WHAT_IS = re.compile(r"\s*(что\s+такое|кто\s+так(?:ой|ая|ое|ие))\s+(.{3,80}?)\s*(\?+)\s*", re.I)
+
+
+def asked_what(text: str, read) -> tuple[ClauseThought, ...]:
+    """«Что такое виртуальное адресное пространство?»: what is asked about is read as it is told
+    of anywhere else, however many words name it, and then asked about."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if (asked := _WHAT_IS.fullmatch(text)) is None:
+        return ()
+    what, thing, mark = asked.groups()
+    for ending in ("ет", "ют"):
+        told = read(f"{thing[:1].upper()}{thing[1:]} существу{ending}.")
+        places = {d.role: d.argument for d in told[0].dependencies} if len(told) == 1 else {}
+        if set(places) != {"subject"} or told[0].predicate.lemma != "существовать":
+            continue
+        named = places["subject"]
+        held = [w for x in (named.head, *named.modifiers, *named.postmodifiers)
+                for w in re.findall(r"[\w-]+", x.surface)]
+        if len(held) != len(re.findall(r"[\w-]+", thing)) or not any(
+                r.part_of_speech == "noun"
+                for r in DEFAULT_MORPHOLOGY.parse_word(named.head.surface)):
+            return ()
+        short = read(f"{what} {named.head.surface}{mark}")
+        if len(short) == 1 and short[0].focus_role == "predicate_complement":
+            return (replace(short[0], dependencies=tuple(
+                replace(d, argument=named) if d.role == "subject" else d
+                for d in short[0].dependencies)),)
+    return ()
+
+
+def _two_words(line: _Line) -> ClauseThought | None:
+    negated = len(line.tokens) == 3 and line.word(1) == "не"
+    if len(line.tokens) != 2 + negated:
+        return None
+    words = line.readings[0], line.readings[1 + negated]
+    pairs = [(one, other) for one in words[0] for other in words[1]
+             if one.case == other.case == "nominative" and one.number == other.number
+             and one.is_known and other.is_known and one.part_of_speech == "noun" and (
+                 other.part_of_speech == "adjective" and (
+                     one.number == "plural" or not one.gender or one.gender == other.gender)
+                 or other.part_of_speech == "noun" and one.grammemes & {"Name", "Surn"}
+                 # («Петра брат»: first of all whose brother it is)
+                 and one.case == words[0][0].case and "anim" in other.grammemes)]
+    if not pairs or not any(  # what is no riddle was read, or doubted, with the rest
+            r.case not in {None, "nominative"} or r.part_of_speech == "verb"
+            for reads in words for r in reads):
+        return None
+    one, other = max(pairs, key=lambda p: p[0].score * p[1].score)
+
+    def argument(read, i: int) -> ConceptArgument:
+        surface = line.tokens[i].surface
+        name = bool(read.grammemes & {"Name", "Surn"})
+        return ConceptArgument(ConceptLexeme(
+            read.lemma, surface if name else surface.casefold(), read.part_of_speech,
+            tuple(sorted(read.features().items()))), grammatical_case="nominative")
+
+    return line.told(ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)), [
+        SemanticDependency("subject", argument(one, 0)),
+        SemanticDependency(_STATE, argument(other, 1 + negated))], negated)
+
+
 # --- what stands -----------------------------------------------------------------------------
 
 def _role(thought: ClauseThought, role: str) -> ConceptArgument | None:
@@ -776,6 +848,7 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     from debilgi.config import thought_being_enabled
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.productive_nlg import realize_argument
+    from debilgi.language.semantic_graph import called
 
     if thought.focus_role == "cause":  # «почему тебе грустно»
         rest = said(replace(thought, focus_role=None, dependencies=tuple(
@@ -841,8 +914,9 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
     first = thought.focus_role
     if state is not None:
         order = ["manner", "location", "indirect_object", "be", _STATE]
-    elif only or tie:
-        order = ["subject", "be", "topic"]
+    elif only or tie or at is not None and thing is not None and not lacks and (
+            be != "есть" and called(thing.head)):  # («Глеб у реки»: no one has him there)
+        order = ["subject", "be", "topic", "location", "manner"]
     elif "indirect_object" in held:
         order = ["indirect_object", "manner", "be", "subject"]  # «Тебе 25 лет»
     elif there:

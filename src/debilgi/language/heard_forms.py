@@ -435,6 +435,8 @@ class HeardForms:
     no_ones: dict[str, list[int]] = field(default_factory=dict)
     of_missing: frozenset[str] = frozenset()  # «врача не оказалось»: nobody does it
     holding: frozenset[str] = frozenset()     # words a thought is told after («думать, что …»)
+    # what kind of quality it is («цвет»: «серый», «рыжий»), by how people talk (``what_kind``)
+    kinds: dict[str, list[str]] = field(default_factory=dict)
 
     def put_right(self, text: str) -> str:
         """The line with the forms written for another word written in full. A form that is a word
@@ -567,7 +569,7 @@ class HeardForms:
                 "asides": sorted(self.asides), "degrees": sorted(self.degrees), "chain": chain,
                 "said": dict(sorted(self.said.items())), "said_hardly": self.said_hardly,
                 "said_as_two": dict(sorted(self.said_as_two.items())), "no_ones": self.no_ones,
-                "of_missing": sorted(self.of_missing), "holding": sorted(self.holding),
+                "of_missing": sorted(self.of_missing), "holding": sorted(self.holding), "kinds": self.kinds,
                 "lines": self.lines, "built_at": self.built_at}
         temporary = path.with_name(path.name + ".tmp")
         with gzip.open(temporary, "wt", encoding="utf-8") as out:
@@ -593,7 +595,8 @@ class HeardForms:
                    chain, data["lines"], data["built_at"], frozenset(data.get("degrees", ())),
                    data.get("said", {}), data.get("said_hardly", 0),
                    data.get("said_as_two", {}), data.get("no_ones", {}),
-                   frozenset(data.get("of_missing", ())), frozenset(data.get("holding", ())))
+                   frozenset(data.get("of_missing", ())), frozenset(data.get("holding", ())),
+                   data.get("kinds", {}))
 
 
 _OFTEN, _HARDLY = 40, 0.006
@@ -648,6 +651,30 @@ def said_aside(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
     return frozenset(found)
 
 
+def foreign_aside(lines: Sequence[Sequence[str]]) -> frozenset[str]:
+    """Words in other letters that name nothing («xd», «lol»): said at an end of a line, and hardly
+    ever behind a word that asks for a thing («в steam», «на youtube»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    met, ends, governed = Counter(), Counter(), Counter()
+    for line in lines:
+        words = [w for w in line if w[0].isalpha()]
+        if all(w.isascii() for w in words):
+            continue
+        for i, word in enumerate(words):
+            if word.isascii() and len(word) > 1:
+                met[word] += 1
+                ends[word] += i in {0, len(words) - 1}
+                if i and any(r.part_of_speech == "preposition"
+                             for r in DEFAULT_MORPHOLOGY.parse_word(words[i - 1])[:1]):
+                    governed[word] += 1
+    return frozenset(w for w, n in met.items() if n >= _FEW_FOREIGN
+                     and governed[w] * 50 < n and ends[w] >= _SET_OFF * n)
+
+
+_FEW_FOREIGN = 5
+
+
 _BESIDE_QUALITY = 0.17
 
 
@@ -693,6 +720,7 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
     from debilgi.language.no_doer import learn as learn_no_ones
     from debilgi.language.no_doer import learn_missing
     from debilgi.language.own_word import learn_holding
+    from debilgi.language.what_kind import learn_kinds
 
     lines = [t[:60] for line in said if (t := line_tokens(line))]
     met = Counter(w for line in lines for w in line)
@@ -718,11 +746,13 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
                       frozenset(w for w in words if not sorts[w][1]),
                       frozenset(w for w in words if sorts[w][1]),
                       said_alone(lines, {w for w in words if sorts[w][1]}),
-                      said_aside(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
+                      said_aside(lines, {w for w in words if sorts[w][1]}) | foreign_aside(lines),
+                      chain, len(lines),
                       datetime.now(UTC).isoformat(),
                       said_of_quality(lines, {w for w in words if sorts[w][1]}),
                       *counts(lines, met), learn_no_ones(lines),
-                      frozenset(learn_missing(lines)), frozenset(learn_holding(lines)))
+                      frozenset(learn_missing(lines)), frozenset(learn_holding(lines)),
+                      learn_kinds(lines))
 
 
 def counts(lines: Sequence[Sequence[str]], met: Mapping[str, int]):

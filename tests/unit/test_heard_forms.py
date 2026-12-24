@@ -118,3 +118,11 @@ def test_two_names_are_not_torn_by_what_is_said_aside(book):
 def test_a_name_and_a_question_word_are_not_doubted(heard):
     assert read_thoughts("Маша теперь любит рыбу", perspective="other")
     assert read_thoughts("Как тебя зовут?", perspective="other")
+
+
+def test_a_foreign_word_said_at_the_end_of_lines_names_nothing():
+    from debilgi.language.heard_forms import foreign_aside, line_tokens
+
+    lines = ["он упал xd", "ну и ладно xd", "вот это да xd", "она ушла xd", "мы дома xd",
+             "я сижу в steam", "пойду в steam", "он в steam", "опять steam", "люблю steam"]
+    assert foreign_aside([line_tokens(line) for line in lines]) == {"xd"}

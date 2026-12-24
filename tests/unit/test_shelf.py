@@ -115,3 +115,22 @@ def test_what_a_book_writes_as_a_name_is_one():
         "Атмосфера защищает Землю.", "Дождь смывает землю."))
     assert [called(d.argument.head) for t in (earth, air) for d in t.dependencies
             if d.role == "direct_object"] == [True, False]
+
+
+@pytest.mark.parametrize("text, short", [
+    # made of the words before it, letter by letter
+    ("Центральный процессор (ЦП) выполняет команды.", {"цп": "процессор"}),
+    ("Больного лечат по совету всемирной организации здравоохранения (ВОЗ).",
+     {"воз": "организация"}),
+    # not made of them, but the text brings it in there, and always of one thing
+    ("Оперативная память (ОЗУ) хранит данные. Данные лежат в оперативной памяти (ОЗУ).",
+     {"озу": "память"}),
+    ("Графический процессор (GPU) рисует. Кофеварка (GPU) варит кофе.", {}),
+    # a place, a person, a note
+    ("Завод (СССР) выпускал тракторы. Игорь (США) любит чай.", {}),
+    ("Акула (см. рис. 2) плавает быстро. Рыба (ОНА) плавает.", {}),
+])
+def test_a_short_name_in_brackets_is_a_name(text, short):
+    found = {name.head.lemma: thing.head.lemma for thing, name in shelf.shortened(
+        shelf.sentences(text)) if not name.postmodifiers}
+    assert found == short

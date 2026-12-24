@@ -1529,7 +1529,12 @@ class PropositionMemory:
             (event.event_id,),
         ):
             return
-        from debilgi.config import thought_being_enabled, thought_parts_enabled
+        from debilgi.config import (
+            own_word_enabled,
+            thought_being_enabled,
+            thought_parts_enabled,
+        )
+        from debilgi.language.semantic_graph import as_written
 
         structure = event.meaning
         thoughts = self._told_in(event)
@@ -1588,6 +1593,8 @@ class PropositionMemory:
 
             thoughts = [of_its_gender(things_not_names(t, _written(event) or structure.text))
                         for t in thoughts]
+        if own_word_enabled():
+            thoughts = as_written(thoughts, _written(event) or structure.text)
         for thought in thoughts:
             # Legacy thoughts already use the reader's grammatical perspective.
             # Bind only explicit participant pronouns; never map an unknown 'ты'

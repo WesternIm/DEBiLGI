@@ -180,6 +180,10 @@ class Lesson:
                 guess = near
         return None if guess is None else (guess, True)
 
+    def stays(self, doing: ClauseThought) -> bool:
+        """Whether one was met to be where one was after such a doing as well."""
+        return self.known.get(_way(doing, {}), {}).get(doing.predicate.lemma, _OPEN) is _NOTHING
+
     def puts(self, verb: str) -> bool:
         """Whether what it is done to was met to be at the place told with it afterwards."""
         return any(isinstance(f := by.get(verb), After) and not f.negated and (
@@ -366,7 +370,8 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
             out += [replace(t, negated=True, evidence=marks) for t in stood.values()
                     if not t.negated]
         elif (state := _made(after, told)) is not None:
-            if not state.negated and (thing := _whereabouts(state)):
+            if not state.negated and (thing := _whereabouts(state)) and not (
+                    known.stays(fact)):  # («подошёл к окну»: and is in the same room)
                 out = [t for t in out if _whereabouts(t) != thing or t.negated]
             out.append(replace(state, evidence=marks, confidence=fact.confidence))
         out = _with_those_along(out, known, marks)

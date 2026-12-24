@@ -148,10 +148,97 @@ def named_alike(sentence: str) -> tuple[ConceptArgument, ConceptArgument] | None
     return (found[0], found[1]) if None not in found else None
 
 
+_SHORT = re.compile(r"\s*\(([A-ZА-ЯЁ][A-ZА-ЯЁ\d-]{1,7})\)")
+_CASES = ("nominative", "genitive", "dative", "accusative", "instrumental", "prepositional")
+
+
+def shortened(told: Iterable[str]) -> list[tuple[ConceptArgument, ConceptArgument]]:
+    """The short names a text gives to things: «Центральный процессор (ЦП) выполняет …». What
+    stands in brackets is a name when it is made of the words before it, letter by letter; else
+    («библиотека динамической компоновки (DLL)») when the text brings it in there and says it of
+    nothing else. «Завод (СССР)» is where, and a place is no name of a thing."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    given: dict[str, dict] = {}
+    seen: set[str] = set()
+    for sentence in told:
+        for found in _SHORT.finditer(sentence):
+            short = found[1]
+            words, made = _named_before(sentence[:found.start()], short)
+            thing = None if words is None else _thing(" ".join(words), *_CASES)
+            if thing is not None and _core(thing) in given.get(short, ()):
+                continue
+            if thing is not None and (made or short not in seen and not any(
+                    r.grammemes & {"Geox", "Orgn"} or r.is_known and r.part_of_speech != "noun"
+                    for r in DEFAULT_MORPHOLOGY.parse_word(short.casefold()))):
+                given.setdefault(short, {}).setdefault(_core(thing), thing)
+            elif not made:
+                given.setdefault(short, {})[None] = None  # (of something else as well)
+        seen.update(re.findall(r"[A-ZА-ЯЁ][A-ZА-ЯЁ\d-]+", sentence))
+    pairs = []
+    for short, things in given.items():
+        if len(things) != 1 or None in things:
+            continue
+        (thing,) = things.values()
+        if (alone := _exists(short, "ет")) is None:
+            continue
+        beside = _exists(f"{thing.head.surface.capitalize()} {short}", "ет")
+        pairs += [(thing, name) for name in (alone, beside)
+                  if name is not None]
+    return pairs
+
+
+def _named_before(before: str, short: str) -> tuple[list[str] | None, bool]:
+    """The words a short name in brackets stands for, and whether it is made of them."""
+    words = _WORD.findall(re.split(r"[,;:()«»]|\s[—–-]\s", before)[-1])
+    letters = re.sub(r"[^а-яёa-z]", "", short.casefold())
+    for count in range(1, len(words) + 1):
+        if _made_of(letters, [w.casefold() for w in words[-count:]]):
+            return words[-count:], True
+    longest = None
+    for count in range(1, min(len(words), 6) + 1):
+        if _thing(" ".join(words[-count:]), *_CASES) is not None:
+            longest = words[-count:]
+        elif longest is not None and count > len(longest) + 2:
+            break
+    return longest, False
+
+
+def _made_of(letters: str, words: list[str]) -> bool:
+    """«озу» of «оперативное запоминающее устройство»: the first letter of each word, in turn; a
+    word may give more of its letters, and a small one («и», «по») none."""
+    if not letters:
+        return not any(len(w) > 3 for w in words)
+    if not words:
+        return False
+    word, rest = words[0], words[1:]
+    if len(word) <= 3 and _made_of(letters, rest):
+        return True
+    return any(word.startswith(letters[:1]) and _within(letters[:n], word) and _made_of(
+        letters[n:], rest) for n in range(1, min(len(letters), len(word)) + 1))
+
+
+def _within(letters: str, word: str) -> bool:
+    at = iter(word)
+    return all(letter in at for letter in letters)
+
+
+def _exists(name: str, ending: str) -> ConceptArgument | None:
+    """What «… существует» tells of, when all of the name is of it."""
+    from debilgi.language.semantic_graph import read_thoughts
+
+    told = read_thoughts(f"{name} существу{ending}.", perspective="other")
+    places = {d.role: d.argument for d in told[0].dependencies} if len(told) == 1 else {}
+    if set(places) != {"subject"}:
+        return None
+    of = places["subject"]
+    said = [w for x in (of.head, *of.modifiers, *of.postmodifiers) for w in _WORD.findall(x.surface)]
+    return of if len(said) == len(_WORD.findall(name)) else None
+
+
 def _thing(words: str, *cases: str) -> ConceptArgument | None:
     """«поваренной солью» → what it names."""
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-    from debilgi.language.semantic_graph import read_thoughts
 
     said, head = words.casefold().split(), None
     for at, word in enumerate(said):
@@ -177,23 +264,25 @@ def _thing(words: str, *cases: str) -> ConceptArgument | None:
         if i <= at else w for i, w in enumerate(said)]
     if None in named:
         return None
-    line = f"{' '.join(named).capitalize()} существу{'ет' if noun.number == 'singular' else 'ют'}."
-    told = read_thoughts(line, perspective="other")
-    places = {d.role: d.argument for d in told[0].dependencies} if len(told) == 1 else {}
-    return places["subject"] if set(places) == {"subject"} else None
+    return _exists(" ".join(named).capitalize(), "ет" if noun.number == "singular" else "ют")
 
 
 def read(path: Path) -> dict:
     """What one text tells: thoughts and names, with the sentence each is from."""
-    thoughts, names = [], []
     text = path.read_text(encoding="utf-8")
-    for number, sentence in enumerate(sentences(text), 1):
+    thoughts, told = [], sentences(text)
+    short = shortened(told)
+    names = [[identity_graph(a) for a in pair] for pair in short]
+    known = {name.head.surface for _, name in short}
+    for number, sentence in enumerate(told, 1):
+        # (what a thing is called for short is told apart, and is no part of what is said of it)
+        sentence = _SHORT.sub(lambda m: "" if m[1] in known else m[0], sentence)
         if (pair := named_alike(sentence)) is not None:
             names.append([identity_graph(a) for a in pair])
         for at, thought in enumerate(understood(sentence)):
             thoughts.append({"id": f"book:{path.stem}:{number}.{at}", "said": sentence,
                              "thought": identity_graph(replace(thought, evidence=()))})
-    return {"thoughts": thoughts, "names": names, "of": len(sentences(text))}
+    return {"thoughts": thoughts, "names": names, "of": len(told)}
 
 
 def mark(path: Path) -> str:

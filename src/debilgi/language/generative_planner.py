@@ -2581,12 +2581,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                  for t in asked]
     elif len(asked) != 1:
         return ()
-    from debilgi.config import thought_being_enabled
+    from debilgi.config import own_word_enabled, thought_being_enabled
     from debilgi.language import purpose
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            counting or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
+            counting or own_word_enabled() or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)
                 # («Зачем я купил молоко?»: they told what for)
                 or t.focus_role in {"cause", "topic"} and purpose.asked(t) and any(
@@ -2607,7 +2607,6 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             (MeaningRecord(now, now, text, "fact", (), (t,)), t) for t in told]
         own_lines = (*own_lines, (now, " ".join(
             s for s in sentences_of(text) if "?" not in s)))
-    from debilgi.config import own_word_enabled
     from debilgi.language import shelf, taught
 
     known_too, read_too, by_name = (), (), asked[0]
@@ -2682,11 +2681,17 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     nuance = None  # what holds otherwise with a few of those it is supposed of
     if own_word_enabled() and not counting:
         from debilgi.language.nuances import as_yours, goes, said_shortly, senses
+        from debilgi.language.productive_nlg import NAMES_IT
+
+        names_it = (NAMES_IT,) if asked[0].predicate.lemma == "быть" and any(
+            d.role == asked[0].focus_role == "predicate_complement"
+            and d.argument.head.lemma == "что" for d in asked[0].dependencies) else ()
 
         if told_so := senses(asked[0], [t for _, t in held]):
             return (DerivedPlan(MessagePlan(
-                goal, replace(told_so[0], evidence=("answer_on:general",)),
-                follow_up=replace(told_so[1], clause_kind="statement")),
+                goal, replace(told_so[0], evidence=("answer_on:general", *names_it)),
+                follow_up=replace(told_so[1], clause_kind="statement", evidence=(
+                    *told_so[1].evidence, *names_it))),
                 "infer_on_records", tuple(
                     SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
                         r.source_event_id,))) for r, t in held if any(
@@ -2708,7 +2713,7 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     and not d.role.startswith("beside")})
             if premises:
                 return (DerivedPlan(MessagePlan(
-                    goal, replace(general, evidence=("answer_on:general",)),
+                    goal, replace(general, evidence=("answer_on:general", *names_it)),
                     follow_up=as_yours(replace(said_shortly(partly), clause_kind="statement"))
                     if partly else None),
                     "infer_on_records", premises, goal.question_word),)
@@ -3110,9 +3115,10 @@ def _plan_own_taste(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         if taste is None or not taste.known or taste.lift == 1:
             return ()
         thought = replace(asked, negated=taste.lift < 1)
-    elif asked.focus_role is not None and not things:
+    elif asked.focus_role not in {None, "manner"} and not things:
+        # (some choices are of what to do, by a name of its own that is no word of theirs)
         liked = [(t.lift, thing) for thing, t in tastes.items() if t.known and t.lift > 1
-                 and any(r.part_of_speech == "noun" and r.lemma == thing
+                 and any(r.part_of_speech == "noun" and r.lemma == thing and r.is_known
                          for r in DEFAULT_MORPHOLOGY.parse_word(thing))]
         if not liked:
             return ()
