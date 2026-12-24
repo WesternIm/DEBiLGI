@@ -27,6 +27,7 @@ from debilgi.language.loose_reading import _book, near
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import ClauseThought
 
+_TWO_STROKES = re.compile(r"(?<=[^\s-])\s+--\s+(?=[^\s-])")
 _LETTER = re.compile(r"[а-яё]", re.I)
 _WORD = re.compile(r"[а-яё]+(?:-[а-яё]+)*", re.I)
 _EDGE = ".,!?…:;()\"'«»„“”–—-*~"
@@ -282,6 +283,7 @@ def _inside(word: str, one: str) -> bool:
 @lru_cache(maxsize=8192)
 def plain(line: str) -> str:
     """The line in the usual writing, where only the way it is written was odd."""
+    line = _TWO_STROKES.sub(" — ", line)  # («Искусство -- это память»)
     if len(line) > 400 or "://" in line or not any(map(_odd, line.split())) and not re.search(
             r"(?<![^\W_])[^\W_](\W|_)[^\W_]\1[^\W_](?![^\W_])", line):
         return line

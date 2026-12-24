@@ -71,7 +71,8 @@ _UNSUPPORTED = {
 }
 # The reader's own words that say a thing is not sure (a closed class it already refuses to read
 # as a fact); which of them a speaker uses is learned from how people speak.
-_EPISTEMIC = frozenset({"возможно", "наверное", "вероятно", "кажется"})
+_EPISTEMIC = frozenset({"возможно", "наверное", "вероятно", "кажется", "видимо", "похоже",
+                        "пожалуй", "наверно"})
 _RELATIVE = {
     "сейчас",
     "сегодня",
@@ -781,8 +782,15 @@ def read_thoughts(
             return _read_turn(
                 line, perspective=perspective, heard=heard, before=before, freely=False)
 
+        def in_any_order(line) -> tuple[ClauseThought, ...]:
+            from debilgi.language import rearranged
+
+            if isinstance(line, StructuredUtterance):
+                return read(line)
+            return rearranged.each_quality(line, read) or read(line) or rearranged.read(line, read)
+
         found = freely and _either(text, read) or freely and _of_new_words(
-            text, read) or read(text)
+            text, read) or (in_any_order(text) if freely else read(text))
     finally:
         _STRICTLY.reset(strictly)
     found = found or freely and _read_turn(
@@ -851,10 +859,20 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
         found = as_written(found, line)
     if not found and freely and not isinstance(text, StructuredUtterance) and not before:
-        from debilgi.language import as_usual, deeds, loose_reading, parted, writing
+        from debilgi.language import (
+            as_usual,
+            deeds,
+            loose_reading,
+            parted,
+            rearranged,
+            writing,
+        )
+
+        def as_it_stands(put: str) -> tuple[ClauseThought, ...]:
+            return read_thoughts(put, perspective=perspective, freely=False)
 
         def plain(put: str) -> tuple[ClauseThought, ...]:
-            return read_thoughts(put, perspective=perspective, freely=False)
+            return as_it_stands(put) or rearranged.read(put, as_it_stands)
 
         # («Кит, самое большое животное, живёт в море»: read around what is put in; «кот рыба
         # съел»: its signs weighed, and kept as a guess)

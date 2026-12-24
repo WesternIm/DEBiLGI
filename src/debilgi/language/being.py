@@ -122,13 +122,18 @@ def _word(lemma: str, part: str = "adverb") -> ConceptArgument:
     return ConceptArgument(ConceptLexeme(lemma, lemma, part))
 
 
+# (how many, with no number: «В лесу много грибов»)
+_MANY = frozenset({"много", "мало", "немного", "немало", "несколько"})
+
+
 def _how_many(line: _Line, i: int, asks: bool):
     """«три кота», «5 окон», asked «сколько … котов» → (thing with its number, next)."""
+    from debilgi.config import thought_loose_enabled
     from debilgi.language.whole_line import place_in
 
     word = line.word(i)
-    if not asks and not word.isdigit() and line.reading(i, lambda r: "NUMR" in r.grammemes
-                                                        and r.case == "nominative") is None:
+    if not asks and not word.isdigit() and not (word in _MANY and thought_loose_enabled()) and (
+            line.reading(i, lambda r: "NUMR" in r.grammemes and r.case == "nominative") is None):
         return None
     at, qualities = i if asks else i + 1, []
     while len(qualities) < 2 and (quality := line.reading(
@@ -333,7 +338,7 @@ def _pieces(line: _Clause) -> ClauseThought | None:
             i += 1
             continue
         if (state := line.reading(i, lambda r: "Prdx" in r.grammemes)) is not None and (
-                word != "рядом" and line.word(i + 1) not in _BESIDE):
+                word not in _MANY | {"рядом"} and line.word(i + 1) not in _BESIDE):
             if not told.put("state", _word(state.lemma)):
                 return None
             i += 1
