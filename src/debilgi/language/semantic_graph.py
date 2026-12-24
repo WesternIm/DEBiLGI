@@ -808,6 +808,18 @@ def read_thoughts(
     if not found and freely and isinstance(text, str) and (led := _LED_IN.match(text)):
         # («а что такое любовь?»: the small word only leads in)
         return read_thoughts(led[1], perspective=perspective, heard=heard, before=before)
+    if not found and freely and isinstance(text, str) and text.strip() and (
+            text.rstrip()[-1].isalnum()):
+        # («где кит», «что такое любовь»: it begins with the word that asks, only the mark is not
+        # there)
+        first = text.split()[0].casefold()
+        asked = read_thoughts(text.rstrip() + "?", perspective=perspective, heard=heard,
+                              before=before)
+        if len(asked) == 1 and asked[0].clause_kind == "question" and any(
+                d.argument.head.surface.casefold() == first and (
+                    d.role == asked[0].focus_role or d.argument.head.part_of_speech in {
+                        "pronoun", "adverb"}) for d in asked[0].dependencies):
+            return asked
     return found
 
 

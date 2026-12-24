@@ -2802,7 +2802,11 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language import purpose
     from debilgi.language.being import of_being
 
-    if any(_about(t, _ME) or _about(t, _YOU) and not (
+    from debilgi.language import taught
+
+    # «Ты бот?»: only the developers' word of it counts (taught), not what a person says it is
+    itself = taught.of_itself() if taught.enabled() and any(_about(t, _ME) for t in asked) else ()
+    if any(_about(t, _ME) and not itself or _about(t, _YOU) and not (
             counting or own_word_enabled() or not known and _not_the_doer(t, _YOU)
             or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)
@@ -2811,7 +2815,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     d.role == "purpose" for r in context.meaning_records for f in r.conclusions
                     for d in f.dependencies)) for t in asked):
         return ()
-    held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
+    held = [] if itself else [
+        (r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
     own_lines, now = context.own_lines, context.source_event_id or "current_turn"
     if told and asked and thought_numbers_enabled() and (
             context.written_prompt or context.prompt).rstrip().endswith("?"):
@@ -2825,10 +2830,15 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             (MeaningRecord(now, now, text, "fact", (), (t,)), t) for t in told]
         own_lines = (*own_lines, (now, " ".join(
             s for s in sentences_of(text) if "?" not in s)))
-    from debilgi.language import shelf, taught
+    from debilgi.language import shelf
 
     known_too, read_too, by_name = (), (), asked[0]
-    if taught.enabled() and not any(_about(t, _YOU) for t in asked):
+    if itself:
+        known_too = (*itself, *taught.bearing_on(asked[0], (r.conclusions[0] for r in itself)))
+        if moves_on_records(asked[0], tuple(t for r in known_too for t in r.conclusions),
+                            single=frozenset())[0][0] != "answer":
+            return ()
+    elif taught.enabled() and not any(_about(t, _YOU) for t in asked):
         known_too = taught.bearing_on(asked[0], (t for _, t in held))
         # (shelf) what is told of a thing is thought of under the one name books give it
         read_too = shelf.bearing_on(called := shelf.under_one_name(asked[0]), (

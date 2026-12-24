@@ -50,3 +50,15 @@ def test_a_small_word_only_leads_in():
 def test_one_is_the_other():
     assert _so("Дружба это чувство.") == [
         ("statement", [("subject", "дружба", 0), ("predicate_complement", "чувство", 0)])]
+
+
+@pytest.mark.parametrize("asked", ["что такое любовь", "где кит", "где лев", "кто пришёл"])
+def test_a_question_needs_no_mark(asked):
+    told = read_thoughts(asked)
+    assert len(told) == 1 and told[0].clause_kind == "question" and told == read_thoughts(
+        asked + "?")
+
+
+@pytest.mark.parametrize("said", ["кит в море", "когда придёт Оля, поедим", "дом стоит"])
+def test_no_question_is_heard_where_none_is_asked(said):
+    assert not [t for t in read_thoughts(said) if t.clause_kind == "question"]
