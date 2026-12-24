@@ -368,7 +368,8 @@ def _set_before_a_thing(readings, alternatives, large) -> None:
         by_thing = next((a for a in alternatives[i] if a.part_of_speech == "preposition"), None)
         whose = [a for a in alternatives[i + 1] if a.part_of_speech == "noun"
                  and a.features().get("case") == "genitive"]
-        if by_thing is None or not whose or i + 1 not in large and (
+        if by_thing is None or not whose or any(
+                "COMP" in a.grammemes for a in alternatives[i]) or i + 1 not in large and (
                 after.part_of_speech != "noun" or max(a.score for a in whose) < 0.5):
             continue
         readings[i], readings[i + 1] = by_thing, whose[0]

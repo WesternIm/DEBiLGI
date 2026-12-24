@@ -203,7 +203,7 @@ def _place(line: _Line, i: int):
     if word == "рядом":
         return _word(word), i + 1
     if all(line.reading(i, lambda r, part=part: r.part_of_speech == part) is not None
-           for part in ("adverb", "preposition")) and (found := line.thing(i + 1, "genitive")):
+           for part in ("adverb", "preposition")) and line.compared(i) is None and (found := line.thing(i + 1, "genitive")):
         return replace(found[0], preposition=word), found[1]  # «позади дивана»
     return None
 

@@ -801,6 +801,12 @@ class Lesson:
     ways: dict[tuple[str, ...], list[Way_]] = field(default_factory=dict)
     idle: dict[tuple[str, ...], tuple[Counter, int]] = field(default_factory=dict)
 
+    def _always(self, percent: bool) -> set[str]:
+        """The words that no request answered so was ever told without («процент»)."""
+        every = [{w for w, met in way.met.items() if met >= way.many}
+                 for ways in self.ways.values() for way in ways if way.percent == percent]
+        return set.intersection(*every) if every else set()
+
     def way_of(self, request: Request) -> Way_ | None:
         ways = self.ways.get(request.names, ())
         if not ways or _tells_more(request, ways):
@@ -820,6 +826,8 @@ class Lesson:
                 scores[best] - s < math.log(_SURE) for n, s in enumerate(scores) if n != best):
             return None
         way = ways[best]
+        if way.percent and not self._always(True) <= words:
+            return None  # («В минуте 60 секунд. В часе 60 минут.»: nobody asks what part)
         units = {t.key for v in request.values for t in tokens(request.line)[v.end:v.end + 1]}
         # (a doing or a small word that never stood in such a request may turn all of it)
         free = {"letter"} if request.names == ("=",) else {"noun", "letter", *_TELLING}

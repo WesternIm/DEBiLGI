@@ -952,7 +952,8 @@ def _by_saying(thought, tokens, structure, start: int, names):
             not told.modifiers and dict(subject.head.features).get("animacy") != "animate"
             # («Барсик кот.»: the whole of it says who someone is)
             and not (dict(told.head.features).get("animacy") == "animate" and (
-                sum(t.surface.isalpha() for t in tokens) == 2
+                [t.surface.isalpha() for t in tokens if t.surface not in {".", "!", "?"}] == [
+                    True, True]
                 and structure.text.strip()[:1].isupper() and all(
                     "nominative" in _cases(a.head) for a in (subject, told))
                 or _small_beside_a_name(

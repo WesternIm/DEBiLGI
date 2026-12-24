@@ -766,11 +766,38 @@ def read_thoughts(
     # (what is told by no guess about any piece of the line goes before what a guess is part of)
     strictly = _STRICTLY.set(True)
     try:
-        found = _read_turn(text, perspective=perspective, heard=heard, before=before, freely=False)
+        def read(line) -> tuple[ClauseThought, ...]:
+            return _read_turn(
+                line, perspective=perspective, heard=heard, before=before, freely=False)
+
+        found = freely and _either(text, read) or freely and _of_new_words(
+            text, read) or read(text)
     finally:
         _STRICTLY.reset(strictly)
     return found or freely and _read_turn(
         text, perspective=perspective, heard=heard, before=before, freely=True) or ()
+
+
+def _either_or(text: str, perspective: str) -> tuple[str, ...]:
+    from debilgi.config import thought_asking_enabled
+    from debilgi.language import either
+
+    return either.as_conditions(text, lambda line: read_thoughts(
+        line, perspective=perspective)) if thought_asking_enabled() else ()
+
+
+def _either(text, read) -> tuple[ClauseThought, ...]:
+    from debilgi.config import thought_asking_enabled
+    from debilgi.language import either
+
+    return () if isinstance(text, StructuredUtterance) or not thought_asking_enabled() else (
+        either.read(text, lambda line: _of_new_words(line, read) or read(line)))
+
+
+def _of_new_words(text, read) -> tuple[ClauseThought, ...]:
+    from debilgi.language import new_words
+
+    return () if isinstance(text, StructuredUtterance) else new_words.read(text, read)
 
 
 def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[ClauseThought, ...]:
@@ -3705,6 +3732,17 @@ def _moves_on_records(
         if any(_guessed(f) for f in used):
             return ("guess", replace(answer, evidence=(*answer.evidence, "guess"))), *steps(used)
         return ("answer", answer), *steps(used)
+    from debilgi.config import thought_asking_enabled
+
+    if thought_asking_enabled() and thought_apply_enabled() and not applying:
+        from debilgi.language import by_contradiction
+
+        def moves(asked: ClauseThought, records) -> tuple:
+            return _moves_on_records(asked, records, rules=rules, alike=alike, single=single)
+
+        if (so := by_contradiction.follows(question, with_held, moves)) is not None and (
+                settled := moves(question, (*with_held, so))) and settled[0][0] == "answer":
+            return settled
     on_condition = _on_condition(question, with_held)
     if on_condition:
         return on_condition
@@ -5803,6 +5841,10 @@ def extract_meanings(
         return bool(told)
 
     for sentence in sentences_of(text) if parts else re.split(r"(?<=[.!?])\s+", text.strip()):
+        if parts and sentence and (either := _either_or(sentence, perspective)):
+            results += [r for one in either for r in extract_meanings(
+                one, source_event_id, perspective=perspective)]
+            continue
         if (
             not sentence
             or "?" in sentence
