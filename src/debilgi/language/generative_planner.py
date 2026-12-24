@@ -3150,7 +3150,7 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     shown = f"«{line.strip().rstrip('.!…')}»"
     claim = told(f"Ты написал {shown}." if clear else f"Может быть, ответ тут: {shown}.")
     plan = MessagePlan(goal, claim)
-    if (piece := pointed.piece(asked, line)) is not None:
+    if clear and (piece := pointed.piece(asked, line)) is not None:
         # («Наверное, в 1968 году. Ты написал «…».»)
         plan = MessagePlan(goal, told(f"{_unsure_word(context).capitalize()}, {piece}."),
                            follow_up=claim)

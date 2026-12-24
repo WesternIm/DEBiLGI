@@ -38,8 +38,11 @@ def lemmas(text: str) -> list[str]:
 def judged(reply: str | None, golds: list[str], question: str) -> str:
     if not reply or re.search(r"(?i)\bне знаю\b", reply) or reply.rstrip().endswith("?"):
         return "молчит"
-    shown = re.fullmatch(r"[^«]{0,20}«.+»\.?", reply, re.S) is not None
-    said = Counter(lemmas(reply))
+    # («Наверное, в 1968 году. Ты написал «…».»: what it answers counts, not what it shows)
+    answer, place = re.fullmatch(
+        r"(.*?)((?:Ты написал|Может быть, ответ тут:) «.+»\.?)?", reply, re.S).groups()
+    shown = not answer.strip()
+    said = Counter(lemmas(answer if not shown else place))
     asked = Counter(lemmas(question))
     for gold in golds:
         want = Counter(w for w in lemmas(gold) if len(w) > 2 or w.isdigit()) or Counter(

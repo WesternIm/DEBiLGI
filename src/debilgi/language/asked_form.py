@@ -124,6 +124,14 @@ def _asks(words: list[str]):
     return None
 
 
+def undergone(question: str, line: str) -> bool:
+    """The deed asked of is told in the line of the one it was done to («была похищена»)."""
+    asked = {r.lemma for w in _TOKEN.findall(question) for r in _reads(w.casefold())[:1]
+             if r.part_of_speech == "verb" and "VERB" in r.grammemes}
+    return any({"PRTS", "pssv"} <= set(r.grammemes) and r.lemma in asked
+               for w in _TOKEN.findall(line) for r in _reads(w.casefold())[:1])
+
+
 def told(question: str, line: str) -> str | None:
     """The words of the line that stand in the form asked for, when only one thing does."""
     from debilgi.language.pointed import _in_it, _lemma, words_of
@@ -158,6 +166,12 @@ def told(question: str, line: str) -> str | None:
             return (f"{thing.before} " if before and thing.before == before else "") + text(
                 thing.a, thing.b)
         return None
+    if undergone(question, line):
+        # («Кто похитил Аню?», «Аня была похищена разбойниками»: who did it stands as the tool)
+        if cases <= {"nominative"}:
+            cases = {"instrumental"}
+        elif before is None and "accusative" in cases:
+            cases = {"nominative"}
     fit = [t for t in things if not any(said[k] for k in range(t.a, t.b))
            and {c for c, _ in t.cases} & cases]
     # («к увеличению посёлков и обезлесению»: both, with one word before them)
@@ -172,4 +186,4 @@ def told(question: str, line: str) -> str | None:
     return (f"{before} " if before else "") + text(one[0].a, upto)
 
 
-__all__ = ["told"]
+__all__ = ["told", "undergone"]

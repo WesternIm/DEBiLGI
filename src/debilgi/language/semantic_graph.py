@@ -737,12 +737,21 @@ _TO_WHOM: ContextVar[str] = ContextVar("said_to_whom", default="")
 _STRICTLY: ContextVar[bool] = ContextVar("read_strictly", default=False)
 
 
+# How often one line may be tried in one way or another before what is not found is left: a long
+# line has thousands of ways through it, and of the lines understood at all 199 of 200 took fewer.
+_MOST_TRIES = 300  # for each sentence
+_TRIES: ContextVar[list[int] | None] = ContextVar("tries", default=None)
+
+
+def tired() -> bool:
+    """The line being read was tried so often that what is found of a piece of it now is no word
+    on the piece itself."""
+    return (tries := _TRIES.get()) is not None and tries[0] > tries[1]
+
+
 @read_once
 def read_thoughts(
-    text: str | StructuredUtterance, *, perspective: str = "user",
-    heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
-    freely: bool = True,
-) -> tuple[ClauseThought, ...]:
+    text: str | StructuredUtterance, **named) -> tuple[ClauseThought, ...]:
     """A turn read into the thoughts it carries, one per clause (``DEBILGI_THOUGHT_LANGUAGE``).
 
     People put several things in one line: «Привет! Как дела?», «Я студент, а ты чем
@@ -757,6 +766,21 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    if _TRIES.get() is not None:
+        return _read_freely(text, **named)
+    said = text.text if isinstance(text, StructuredUtterance) else text
+    token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
+    try:
+        return _read_freely(text, **named)
+    finally:
+        _TRIES.reset(token)
+
+
+def _read_freely(
+    text: str | StructuredUtterance, *, perspective: str = "user",
+    heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
+    freely: bool = True,
+) -> tuple[ClauseThought, ...]:
     from debilgi.config import thought_asking_enabled, thought_loose_enabled
 
     freely = freely and not _STRICTLY.get() and thought_loose_enabled()
@@ -928,11 +952,17 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             loose_reading,
             parted,
             rearranged,
+            run_together,
             writing,
         )
 
         def as_it_stands(put: str) -> tuple[ClauseThought, ...]:
-            return read_thoughts(put, perspective=perspective, freely=False)
+            # (a piece is not cut again: its words were set apart with the whole line)
+            whole = run_together._CHOOSING.set(True)
+            try:
+                return read_thoughts(put, perspective=perspective, freely=False)
+            finally:
+                run_together._CHOOSING.reset(whole)
 
         def plain(put: str) -> tuple[ClauseThought, ...]:
             return as_it_stands(put) or rearranged.read(put, as_it_stands)
@@ -1646,6 +1676,10 @@ def _read_thoughts(
 
     if not thought_language_enabled():
         return ()
+    if (tries := _TRIES.get()) is not None:
+        tries[0] += 1
+        if tired():
+            return ()
     if thought_rules_enabled() and isinstance(text, str) and (unsure := _guess_read(text)):
         # (rules) «Наверное, сын Кати живёт в Омске»: what is said is a guess, and stays one
         word, rest = unsure

@@ -459,6 +459,9 @@ def world_thought(thought) -> bool:
     )
 
 
+_ASKED_SHORT = 15
+
+
 def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, object] | None:
     """(``DEBILGI_THOUGHT_FRAGMENTS``) A bare answer to the question just put to the speaker.
 
@@ -489,7 +492,10 @@ def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, obj
         return words.strip()
 
     def asks(event: Event) -> tuple:
-        heard = read_thoughts(said(event), perspective="agent")
+        words = said(event)
+        if "?" not in words and len(words.split()) > _ASKED_SHORT:
+            return ()  # (a long line with no mark tells; it takes long to read once more)
+        heard = read_thoughts(words, perspective="agent")
         return heard if heard and heard[-1].clause_kind == "question" else ()
 
     reply_to = current.payload.get("reply_to_message_id")

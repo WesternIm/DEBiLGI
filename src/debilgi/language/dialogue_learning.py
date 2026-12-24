@@ -471,6 +471,10 @@ def restate_reciprocal(text: str, turns: tuple[str, ...]) -> str | None:
     return None
 
 
+_ELLIPTIC = 12  # so many words at most lean on the turn before
+_TAKEN_UP = 200  # a longer turn is not put back whole by «а ты?»
+
+
 def restate_on_records(text: str, turns: tuple[str, ...]) -> str | None:
     """Thinking, «переформулировать» on records (``DEBILGI_THOUGHT_LANGUAGE``, Я3).
 
@@ -483,13 +487,15 @@ def restate_on_records(text: str, turns: tuple[str, ...]) -> str | None:
     from debilgi.language.productive_nlg import realize_thought
     from debilgi.language.semantic_graph import read_thoughts, turned_thought
 
+    if len(text.split()) > _ELLIPTIC:
+        return None  # (it says what it says by itself)
     heard: tuple = ()
     before: tuple = ()
     for turn in reversed(turns[-3:]):
         speaker, separator, said = turn.partition(": ")
         if separator and speaker == "agent" and not heard:
             heard = read_thoughts(said, perspective="agent")
-        elif separator and speaker == "user" and not before:
+        elif separator and speaker == "user" and not before and len(said) <= _TAKEN_UP:
             before = read_thoughts(said, perspective="user")
     elliptic = [t for t in read_thoughts(text, perspective="user", heard=heard, before=before)
                 if any(e.startswith("ellipsis:return") for e in t.evidence)]

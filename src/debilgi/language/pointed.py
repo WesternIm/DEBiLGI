@@ -139,7 +139,8 @@ def piece(question: str, line: str) -> str | None:
     if (many := re.search(r"\bскольк\w*\s+(.+)", low)) is None:
         from debilgi.language import asked_form
 
-        return _name(question, line) or asked_form.told(question, line)
+        return not asked_form.undergone(question, line) and _name(
+            question, line) or asked_form.told(question, line)
     of = words_of(many[1])[:3]
     asked = set(words_of(question))
     amounts = []
