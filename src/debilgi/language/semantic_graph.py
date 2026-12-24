@@ -767,6 +767,8 @@ def read_thoughts(
 
         line = text.text if isinstance(text, StructuredUtterance) else text
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or by_means.read_we(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
     return found
 
@@ -2236,7 +2238,30 @@ def _told_of_doing(token, tokens, doing) -> ConceptLexeme | None:
             after.surface.casefold() == "всего" and token.surface.casefold() != "скорее"):
         said = f"{token.surface.casefold()} всего"
         return ConceptLexeme(said, said, "adverb")
+    ends = token.index > doing.index and not (after and after.surface.isalpha())
+    if "COMP" in token.grammemes and (after is doing or ends) and token.index and (
+            token.part_of_speech == "adjective"):
+        # («дед раньше жил в Омске», «Оля лучше поёт», «Дима бегает быстрее»)
+        return ConceptLexeme(token.surface.casefold(), token.surface.casefold(), "adverb")
     return None
+
+
+def _named_by_quality(properties, tokens, doing, dependencies) -> bool:
+    """«Аня учит английский»: a quality with no thing after it, where the doing wants one, names
+    the thing by itself."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.soundness import _takes
+
+    if not own_word_enabled() or len(properties) != 1 or doing is None or any(
+            d.role == "direct_object" for d in dependencies):
+        return False
+    word = properties[0]
+    after = [t for t in tokens if t.index > word.index and t.surface.isalpha()]
+    return word.part_of_speech == "adjective" and not after and word.index > doing.index and (
+        _takes(doing) is True) and any(
+        r.part_of_speech == "adjective" and r.case == "accusative" and (
+            r.features().get("animacy") != "animate")
+        for r in DEFAULT_MORPHOLOGY.parse_word(word.surface))
 
 
 def _counted(token, tokens, dependencies) -> list | None:
@@ -5094,7 +5119,16 @@ def parse_proposition(
             len(subjects) == 1)
         if len(properties) != 1 or (predicate_class != "copular" and not copular_action
                                     and not was):
-            return None
+            if not _named_by_quality(properties, tokens, predicate, dependencies):
+                return None
+            named = _lexeme(properties[0], perspective, possessive_deixis)
+            dependencies.append(SemanticDependency("direct_object", ConceptArgument(replace(
+                named, features=tuple(sorted({**dict(named.features), "indeclinable": "true",
+                                              "case": "accusative"}.items()))),
+                grammatical_case="accusative")))
+            used.add(properties[0].index)
+            properties = []
+    if properties:
         prop = properties[0]
         dependencies.append(
             SemanticDependency(

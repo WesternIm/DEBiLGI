@@ -102,6 +102,9 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
             index
             for index in clause.direct_object_indices
             if not _continues_prepositional_complement(structure, clause, index)
+            # («работал шахтёром»: that is as whom, and nothing is done to him)
+            and {r.case for r in DEFAULT_MORPHOLOGY.parse_word(structure.tokens[index].surface)
+                 if r.part_of_speech == "noun"} != {"instrumental"}
         )
         inferred_subject = False
         if (
@@ -195,8 +198,9 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
             (direct_object_indices, "direct_object", "accusative"),
             (clause.indirect_object_indices, "indirect_object", "dative"),
         ):
-            if not indices or role_name in valency.unexpected_roles:
-                continue
+            if not indices or role_name in valency.unexpected_roles or any(
+                    action < indices[-1] for action in clause.action_complement_indices):
+                continue  # («хочет стать врачом»: the second doing has a say in the form)
             expected_case = governed_object_case(predicate, role_name, default_case)
             head = structure.tokens[indices[-1]]
             head_features = dict(head.grammatical_features)

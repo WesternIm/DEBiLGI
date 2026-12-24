@@ -247,8 +247,11 @@ def _by_form(thought):
                 and head.surface.isalpha() and (
                     head.lemma not in _TALKERS or head.lemma == "свой")):
             # («работает врачом»: the reader keeps what one is or does with in the same place)
+            # («хочет стать врачом»: it goes with the last of the doings)
+            doing = next((a.head for role, a in _roles(thought).items()
+                          if role == "action_complement"), thought.predicate)
             with_it = d.role == "direct_object" and "instrumental" in cases and (
-                _takes(thought.predicate) is not True or thought.predicate.lemma == "быть")
+                _takes(doing) is not True or doing.lemma == "быть")
             # («брата зовут Петя»: whom they call so)
             called = d.role == "subject" and "predicate_complement" in _roles(thought) and (
                 "accusative" in cases)

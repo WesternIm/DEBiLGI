@@ -68,13 +68,31 @@ def placed(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
         found = as_argument(d.argument.head.surface)
         return d if found is None else replace(d, role=_place(thought), argument=found)
 
+    def with_what(t: ClauseThought) -> ClauseThought:
+        """«Чем режет мама?»: with what, and not what is cut."""
+        if t.focus_role != "direct_object" or not any(
+                d.role == "direct_object" and d.argument.grammatical_case == "instrumental"
+                for d in t.dependencies):
+            return t
+        rest = tuple(d for d in t.dependencies if d.role != "direct_object")
+        role = _place(replace(t, dependencies=rest))
+        return replace(t, focus_role=role, dependencies=tuple(
+            replace(d, role=role) if d.role == "direct_object" else d for d in t.dependencies))
+
+    thoughts = tuple(map(with_what, thoughts))
     return tuple(replace(t, dependencies=tuple(put(d, t) for d in t.dependencies))
                  if sum(d.role == "unread" for d in t.dependencies) == 1 else t for t in thoughts)
 
 
 def _place(thought: ClauseThought) -> str:
-    """The reader puts the one thing a doing goes with («пахнет хлебом») where any such stands."""
-    return BY if any(d.role == "direct_object" for d in thought.dependencies) else "direct_object"
+    """The reader puts the one thing a doing goes with («пахнет хлебом») where any such stands;
+    what is done to something may leave that unsaid («кормит грудью»)."""
+    from debilgi.language.soundness import _takes
+
+    doing = next((d.argument.head for d in thought.dependencies if d.role == "action_complement"),
+                 thought.predicate)
+    return BY if _takes(doing) or any(
+        d.role == "direct_object" for d in thought.dependencies) else "direct_object"
 
 
 def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
@@ -109,6 +127,20 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
                 return (replace(found, dependencies=(
                     *found.dependencies, SemanticDependency(_place(found), argument))),)
     return ()
+
+
+_WE = re.compile(r"(?i)^(мы|вы)\s+(со?)\s+([^\W\d_]+)\s+(?=\S)")
+
+
+def read_we(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
+    """«Мы с Димой друзья»: who the other of us is, put back beside what is told of us."""
+    if (we := _WE.match(line)) is None or (other := as_argument(we[3])) is None:
+        return ()
+    found = whole(f"{we[1]} {line[we.end():]}")
+    if len(found) != 1 or any(d.argument.preposition for d in found[0].dependencies):
+        return ()
+    return (replace(found[0], dependencies=(*found[0].dependencies, SemanticDependency(
+        "topic", replace(other, preposition=we[2].casefold())))),)
 
 
 def _alone(found: tuple[ClauseThought, ...]) -> ClauseThought | None:

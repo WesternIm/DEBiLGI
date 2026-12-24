@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 
 from debilgi.language.function_words import QUESTION_WORDS
 
@@ -56,6 +57,17 @@ def _a_name(word: str) -> bool:
     reads = [r for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.is_known]
     return word[:1] != word[:1].casefold() and (not reads or any(
         {"Name", "Surn", "Patr", "Geox"} & r.grammemes for r in reads))
+
+
+def small_inside(thought):
+    """The thing that opened a bare answer («Мелом.») no longer opens the line it is told in."""
+    def small(argument):
+        word = argument.head.surface
+        return argument if _a_name(word) else replace(argument, head=replace(
+            argument.head, surface=word[:1].casefold() + word[1:]))
+
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=small(d.argument)) for d in thought.dependencies))
 
 
 def _counted(before: list[str], answer: str, after: list[str]) -> Iterator[str]:
