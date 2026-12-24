@@ -50,16 +50,32 @@ async def test_a_new_question_is_not_the_old_one_again(chat):
     ("Где живёт Тимур?", "В Самаре.", "Тимур живёт в Самаре."),
     ("Чем Тимур красит забор?", "Кистью.", "Тимур красит забор кистью."),
     ("Кто красит забор?", "Тимур.", "Тимур красит забор."),
+    ("Когда приедет Тимур?", "Завтра.", "Тимур приедет завтра."),
+    ("Когда приедет Тимур?", "В пятницу.", "Тимур приедет в пятницу."),
+    ("Сколько лет Тимуру?", "Десять.", "Тимуру десять лет."),
+    ("Сколько у Тимура кошек?", "Три.", "У Тимура три кошки."),
+    ("Сколько стоит хлеб?", "40 рублей.", "Хлеб стоит 40 рублей."),
+    ("Как зовут кота?", "Барсик.", "Кота зовут Барсик."),
+    ("Почему Тимур плачет?", "Потому что он упал.", "Тимур плачет, потому что Тимур упал."),
 ])
 async def test_the_answer_to_it_is_taken_in(chat, asked, told, answer):
-    for line in (asked, told):
+    # (with nothing heard yet at all, it does not say what it does not know)
+    for line in ("Света пьёт чай.", asked, told):
         await chat.say(line)
     assert await chat.say(asked) == answer
 
 
-@pytest.mark.parametrize("told", ["Кошмар.", "Не знаю.", "Привет.", "Ладно."])
-async def test_what_answers_nothing_is_no_answer(chat, told):
-    for line in ("Кто красит забор?", told):
+@pytest.mark.parametrize("asked", ["Кто красит забор?", "Когда приедет Тимур?", "Как зовут кота?",
+                                   "Почему Тимур плачет?", "Сколько у Тимура кошек?"])
+@pytest.mark.parametrize("told", ["Не знаю.", "Привет.", "Ладно."])
+async def test_what_answers_nothing_is_no_answer(chat, asked, told):
+    for line in ("Света пьёт чай.", asked, told):
+        await chat.say(line)
+    assert (await chat.say(asked)).startswith("Я не знаю")
+
+
+async def test_a_nightmare_paints_no_fence(chat):
+    for line in ("Кто красит забор?", "Кошмар."):
         await chat.say(line)
     assert (await chat.say("Кто красит забор?")).startswith("Я не знаю")
 
