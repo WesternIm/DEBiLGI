@@ -150,11 +150,12 @@ def _lower_start(text: str) -> str:
     is a name («…, что Тимур врёт», «…, что ты не спишь»)."""
     from debilgi.config import thought_speech_enabled
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.semantic_graph import NAMES_HERE
 
     first = text.split(" ", 1)[0].strip(",.!?") if text else ""
-    if thought_speech_enabled() and first and any(
+    if thought_speech_enabled() and first and (first.lower() in NAMES_HERE.get() or any(
             r.is_known and {"Name", "Surn", "Patr", "Geox"} & set(r.grammemes)
-            for r in DEFAULT_MORPHOLOGY.parse_word(first.lower())):
+            for r in DEFAULT_MORPHOLOGY.parse_word(first.lower()))):
         return text[:1].upper() + text[1:]
     return text[:1].lower() + text[1:]
 

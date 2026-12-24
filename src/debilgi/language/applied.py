@@ -373,6 +373,20 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
         link = is_a(fact)
         if link is not None and link[0].head.lemma != link[1]:
             links.setdefault(_one(link[0]), (link[0], []))[1].append((link[1], fact))
+    from debilgi.config import own_word_enabled
+
+    unsettled: list = []  # (the record that it is of a kind, which has another sense too)
+    if own_word_enabled():
+        from debilgi.language.nuances import SECOND, UNSURE, sense_of
+
+        for key, (one, kinds) in list(links.items()):
+            # («Дима человек. Дима волк», where a group goes by «волки»: no beast)
+            senses = [sense_of(one, kind, [k for k, _ in kinds], told) for kind, _ in kinds]
+            links[key] = one, [k for k, (sense, _) in zip(kinds, senses, strict=True)
+                               if sense != SECOND]
+            unsettled += [(fact, "guess" if sense else f"{UNSURE}{kind}")
+                          for (kind, fact), (sense, told_so) in zip(kinds, senses, strict=True)
+                          if sense != SECOND and not told_so]
     lines = []  # (one, kind, the records that say so), nearer kinds first
     for one, kinds in links.values():
         seen, frontier = {one.head.lemma}, [(k, (f,)) for k, f in kinds]
@@ -390,20 +404,37 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
         if fact.clause_kind == "statement" and fact.predicate.lemma in doings and (
                 of := _of_kind(fact)) is not None and (fact.negated or is_a(fact) is None):
             general.setdefault(of[0], []).append((fact, of[1]))
+    found = []  # (from how many records it follows, what follows)
     for one, _kind, why in lines if "быть" in doings else ():
         if len(why) > 1:  # «Барсик — кошка», «Кошки — животные»: so is he
-            guess = any(map(_may_differ, why[1:])) or any("guess" in f.evidence for f in why)
-            add(replace(_is_too(why[-1], one), evidence=_based_on(
-                why, *(("guess",) if guess else ())), confidence=round(
-                    min(f.confidence for f in why) * (0.5 if guess else 0.8), 3)))
+            open_ = [mark for f, mark in unsettled if any(f is w for w in why)]
+            guess = open_ or any(map(_may_differ, why[1:])) or any(
+                "guess" in f.evidence for f in why)
+            found.append((len(why), replace(_is_too(why[-1], one), evidence=_based_on(
+                why, *(("guess", *open_) if guess else ())), confidence=round(
+                    min(f.confidence for f in why) * (0.5 if guess else 0.8), 3))))
     for one, kind, why in lines:
         for fact, every in general.get(kind, ()):
             used = (*why, fact)
-            guess = not every or any("guess" in f.evidence for f in used) or any(
+            open_ = [mark for f, mark in unsettled if any(f is w for w in why)]
+            guess = open_ or not every or any("guess" in f.evidence for f in used) or any(
                 map(_may_differ, why[1:]))
-            add(replace(_said_of(fact, kind, one), evidence=_based_on(
-                used, *(("guess",) if guess else ())), confidence=round(
-                    min(f.confidence for f in used) * (0.5 if guess else 0.8), 3)))
+            found.append((len(used), replace(_said_of(fact, kind, one), evidence=_based_on(
+                used, *(("guess", *open_) if guess else ())), confidence=round(
+                    min(f.confidence for f in used) * (0.5 if guess else 0.8), 3))))
+    if own_word_enabled():
+        # «Люди не звери», «Волки звери», and Дима was told to be both: one of the two was said
+        # in some other sense of the word, and which one is not known
+        nearest: dict = {}  # what → from how many records, and both ways or one
+        for far, thought in found:
+            key = proposition_key(thought, signed=False)
+            if key not in nearest or far < nearest[key][0]:
+                nearest[key] = far, {thought.negated}
+            elif far == nearest[key][0]:
+                nearest[key][1].add(thought.negated)
+        known |= {key for key, (_, ways) in nearest.items() if len(ways) > 1}
+    for _, thought in found:
+        add(thought)
 
     cases = []  # (what holds under it, the condition's parts, the records behind, a guess)
     for thought, parts in under:

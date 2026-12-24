@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from debilgi.config import own_word_enabled
 from debilgi.language.abbreviations import (
     abbreviation_mentions,
     is_abbreviation_candidate,
@@ -2367,10 +2368,17 @@ def bind_utterance(
             )
             if parent is not None and parent < len(clauses):
                 subject_ref = clauses[parent].subject_ref
+        if subject_ref is None and clause.subject_indices and own_word_enabled() and (
+                tokens[clause.subject_indices[0]].part_of_speech == "noun"):
+            # («Наша группа называет себя …»: whoever is named does it to themselves)
+            itself = ParticipantRef(f"{source_event_id}:named:"
+                                    f"{tokens[clause.subject_indices[0]].lemma}", resolved=False)
+        else:
+            itself = subject_ref
         for i in range(clause.token_start, clause.token_end):
             if tokens[i].lemma in {"себя", "свой"}:
-                if subject_ref is not None:
-                    tokens[i] = replace(tokens[i], participant=subject_ref)
+                if itself is not None:
+                    tokens[i] = replace(tokens[i], participant=itself)
                 else:
                     unresolved.append(
                         UnresolvedSlot(

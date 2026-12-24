@@ -83,7 +83,7 @@ def _long(word: str) -> bool:
 def cuts(book: HeardForms, line: str, most: int = 6) -> list[tuple[float, str]]:
     """The likeliest readings of the line by where its words end, the best first, each with how
     likely it is (in logs). Only what is no word already is cut."""
-    if not book.said:  # a book that never counted
+    if not book.said or book.chain is None:  # a book that never counted
         return [(0.0, line)]
     pieces: list[tuple[str, bool]] = []  # (what is written, may it be several words)
     end = 0

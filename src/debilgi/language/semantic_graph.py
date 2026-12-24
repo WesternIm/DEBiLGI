@@ -12,6 +12,7 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -744,7 +745,34 @@ def read_thoughts(
     if not found and (put := _without_slips(text)) is not text:
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
-    return found
+    return found or _kinds_of_kinds(text, perspective)
+
+
+_KINDS = re.compile(r"\s*(?:(все)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
+                    r"([а-яё]+)\s*([.!?]*)\s*", re.IGNORECASE)
+
+
+def _kinds_of_kinds(text, perspective: str) -> tuple[ClauseThought, ...]:
+    """(own word) «Утки это птицы», «Утки — птицы», «Все утки птицы»: the form of the second is
+    also that of whose the first are («крылья птицы»). They are parted by a dash or «это», or it
+    is said of all of them, who are living as those are; then it tells what they are."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    line = text.text if isinstance(text, StructuredUtterance) else text
+    if not own_word_enabled() or (told := _KINDS.fullmatch(line)) is None:
+        return ()
+    every, one, dash, this, no, what, end = told.groups()
+    kinds = [{r.animacy for r in DEFAULT_MORPHOLOGY.parse_word(w.casefold()) if (
+        r.part_of_speech, r.case, r.number) == ("noun", "nominative", "plural")}
+        for w in (one, what)]
+    if not all(kinds) or not (dash or this or every and kinds[0] & kinds[1]):
+        return ()
+    found = _read_full(f"Все {one.lower()} — {'не ' if no else ''}{what}{end}",
+                       perspective=perspective, heard=(), before=())
+    return found if every else tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
+        d.argument, modifiers=tuple(m for m in d.argument.modifiers if m.lemma != "весь")))
+        for d in t.dependencies)) for t in found)
 
 
 def _read_full(text, *, perspective, heard, before) -> tuple[ClauseThought, ...]:
@@ -2339,15 +2367,48 @@ def _concepts() -> bool:
     return thought_concepts_enabled()
 
 
+# the names people here gave to someone, though a dictionary holds them for things («Жучка»)
+NAMES_HERE: ContextVar[frozenset] = ContextVar("names_here", default=frozenset())
+
+
+def names_told(records: Iterable[MeaningRecord],
+               lines: Iterable[tuple[str, str]]) -> frozenset[str]:
+    """«Жучка собака.», «Мурка кошка.»: told in so many words to be someone, and said by people
+    far less often than what it is («сосед», «мама» are said as often as «врач»): a name. Not
+    where anyone wrote it small in the middle of a line, as one writes of things."""
+    from debilgi.language.heard_forms import heard
+
+    book, told = heard(), {}
+    said = {at: re.findall(r"[^\W\d_]+", text) for at, text in lines}
+    small = {w for words in said.values() for w in words if w.islower()}
+    for record in records:
+        words = said.get(record.source_event_id, ())
+        if len(words) != 2 or not words[0].istitle() or not words[1].islower() or len(
+                record.conclusions) != 1 or book is None:
+            continue
+        places = {d.role: d.argument for d in record.conclusions[0].dependencies}
+        one, what = places.get("subject"), places.get("predicate_complement")
+        # («Карась рыба» may be taken so too: till it is written small)
+        if (one is None or what is None or one.head.part_of_speech != "noun"
+                or what.head.part_of_speech != "noun"
+                or dict(what.head.features).get("animacy") != "animate"):
+            continue
+        if 10 * book.said.get(one.head.lemma, 0) < book.said.get(what.head.lemma, 0):
+            told[one.head.lemma] = words[0].casefold()
+    return frozenset(lemma for lemma, word in told.items() if not {lemma, word} & small)
+
+
 def named(lemma: str) -> bool:
     """The word, as its own lemma, is a name of a person or a place («Света», not «свет»)."""
-    return any(r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(
-        r.grammemes) for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
+    return lemma in NAMES_HERE.get() or any(
+        r.is_known and r.lemma == lemma and {"Name", "Surn", "Patr", "Geox"} & set(r.grammemes)
+        for r in DEFAULT_MORPHOLOGY.parse_word(lemma))
 
 
 def called(word: ConceptLexeme) -> bool:
     """The word is a name here: it can be one, and it was not written as a thing («радий»)."""
-    return ("written", "small") not in word.features and named(word.lemma)
+    return ("written", "small") not in word.features and (
+        ("written", "name") in word.features or named(word.lemma))
 
 
 _COMPARED = ("degree", "comparative")
@@ -3296,7 +3357,8 @@ def _moves_on_records(
         return replace(answer, evidence=(*question.evidence, *marks, *(
             f"answer_on:{proposition_key(f)!r}" for f in used), *(
             e for f in used if any(m.startswith("rule:") for m in f.evidence)
-            for e in f.evidence if e.startswith("answer_on:") or e == "rule:applied")),
+            for e in f.evidence if e.startswith(("answer_on:", "sense_open:"))
+            or e == "rule:applied")),
             confidence=round(min(f.confidence for f in used) * 0.9, 3))
 
     def steps(used: tuple[ClauseThought, ...]) -> list[tuple[str, ClauseThought]]:
@@ -3366,7 +3428,7 @@ def _moves_on_records(
     if outlived:  # it was told so, and something was done since
         question = replace(question, evidence=(*question.evidence, "outlived"))
     answers, corrections, asks = search(facts)
-    from debilgi.config import thought_scales_enabled
+    from debilgi.config import own_word_enabled, thought_scales_enabled
 
     if thought_scales_enabled():
         from debilgi.language.scales import against_one, follows, standing
@@ -3436,6 +3498,12 @@ def _moves_on_records(
     if answers:
         answer, used = next(iter(answers.values()))
         return ("answer", _but_if(answer, used, with_held)), *steps(used)
+    if corrections and guesses and own_word_enabled():
+        # («Рекс зверь?», by «Рекс волк» and «Волки звери»: that he is a wolf sets nothing right)
+        follows_from = {e for g, _ in guesses.values() for e in g.evidence
+                        if "rule:applied" in g.evidence}
+        corrections = [c for c in corrections if not {
+            f"answer_on:{proposition_key(f)!r}" for f in c[1]} <= follows_from]
     if corrections:
         answer, used = corrections[0]
         if any(_guessed(f) for f in used):
