@@ -518,6 +518,36 @@ def things_not_names(thought, line: str):
             told(m, "") for m in d.argument.postmodifiers))) for d in thought.dependencies))
 
 
+def of_its_gender(thought):
+    """«Мурка серая», «Мурка кошка», «Мурка уснула»: of a word nobody knows the form alone may tell
+    a he as well as a she, and what agrees with it in the line tells which."""
+    at = next((i for i, d in enumerate(thought.dependencies) if d.role == "subject"), None)
+    if at is None:
+        return thought
+    thing = thought.dependencies[at].argument
+    own = dict(thing.head.features)
+    if thing.head.part_of_speech != "noun" or own.get("number") == "plural":
+        return thought
+    reads = _readings(thing.head)
+    if any(r.is_known for r in reads):
+        return thought
+    is_ = next((d.argument.head for d in thought.dependencies
+                if d.role == "predicate_complement"), None)
+    said = [thought.predicate, *(m for m in thing.modifiers if m.part_of_speech != "noun")]
+    if is_ is not None and (is_.part_of_speech != "noun" or (
+            # («врач» is said of anyone, «кошка» of a she)
+            dict(is_.features).get("gender") == "feminine")):
+        said.append(is_)
+    told = {g for w in said if (g := dict(w.features).get("gender"))}
+    if len(told) != 1 or own.get("gender") in told or not any(
+            r.gender in told and r.case == "nominative" for r in reads):
+        return thought
+    head = replace(thing.head, features=tuple(sorted({**own, "gender": told.pop()}.items())))
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=replace(thing, head=head)) if i == at else d
+        for i, d in enumerate(thought.dependencies)))
+
+
 def _many(text: str, analyze) -> bool:
     return any(("genitive", "plural") in _forms(t, "noun") for t in analyze(text).tokens)
 
