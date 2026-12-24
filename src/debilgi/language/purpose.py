@@ -65,15 +65,64 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
     return (replace(told[0], dependencies=(*told[0].dependencies, place)),)
 
 
+def fetched(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
+    """«Антон пошёл в магазин за хлебом»: of one who goes somewhere, what stands with «за» is not
+    where he is but what he goes for («сидит за столом» goes nowhere)."""
+    return tuple(_fetches(t) if t.predicate_class == "lexical" else t for t in thoughts)
+
+
+def _fetches(thought: ClauseThought) -> ClauseThought:
+    behind = [d for d in thought.dependencies if d.role in {"location", "topic"}
+              and d.argument.preposition == "за" and _case(d.argument) == "instrumental"]
+    if len(behind) != 1 or any(d.role == FOR for d in thought.dependencies):
+        return thought
+    to = any(d.role == "location" and d.argument.preposition in {"в", "на"} and _case(
+        d.argument) == "accusative" for d in thought.dependencies)
+    living = dict(behind[0].argument.head.features).get("animacy") == "animate"
+    if not to and (living or not _goes(thought)):  # («пошёл за Олей»: after her)
+        return thought
+    return replace(thought, focus_role=FOR if thought.focus_role == behind[0].role and (
+        behind[0].argument.head.lemma in {"что", "кто"}) else thought.focus_role,
+        dependencies=tuple(replace(d, role=FOR) if d is behind[0] else d
+                           for d in thought.dependencies))
+
+
+def _case(argument: ConceptArgument) -> str | None:
+    return argument.grammatical_case or dict(argument.head.features).get("case")
+
+
+def _goes(thought: ClauseThought) -> bool:
+    """Whether the lesson of told cases has this very doing take one somewhere."""
+    from debilgi.language.aftermath import lesson
+
+    known = lesson()
+    place = ConceptArgument(ConceptLexeme("сад", "сад", "noun", (
+        ("animacy", "inanimate"), ("case", "accusative"), ("number", "singular"))),
+        preposition="в", grammatical_case="accusative")
+    doing = replace(thought, clause_kind="statement", focus_role=None, dependencies=(
+        *(d for d in thought.dependencies if d.role in {"subject", "direct_object"}),
+        SemanticDependency("location", place)))
+    follows = known.after(doing) if known is not None else None
+    return follows is not None and not follows[1] and follows[0] is not None and any(
+        p.role == "location" for p in follows[0].places)
+
+
 def said(thought: ClauseThought, bare: Callable[[ClauseThought], tuple]) -> tuple | None:
     """The doing in words, and then what it is for."""
-    what = next((d for d in thought.dependencies if d.role == FOR and (
-        d.argument.head.part_of_speech == "clause")), None)
+    from debilgi.language.productive_nlg import realize_argument
+
+    what = next((d for d in thought.dependencies if d.role == FOR), None)
     if what is None:
         return None
+    if thing := what.argument.head.part_of_speech != "clause":
+        words = realize_argument(what.argument, predicate_lemma=thought.predicate.lemma,
+                                 role="topic")
+        if thought.clause_kind == "question" or not words:
+            return None
     rest = replace(thought, dependencies=tuple(
         d for d in thought.dependencies if d is not what))
-    return tuple(replace(s, text=f"{s.text.rstrip(' .!?…')}, {what.argument.head.surface}.")
+    end = f" {words}." if thing else f", {what.argument.head.surface}."
+    return tuple(replace(s, text=s.text.rstrip(" .!?…") + end)
                  for s in bare(rest))
 
 
@@ -87,6 +136,8 @@ def asked(question: ClauseThought) -> tuple[ClauseThought, ...]:
     word = next((d for d in question.dependencies if d.role == question.focus_role), None)
     if word is None:
         return ()
+    if question.focus_role == FOR:  # («За чем он пошёл?»)
+        return (question,)
     if (word.argument.preposition, word.argument.head.lemma) == ("для", "что"):
         return (replace(question, focus_role=FOR, dependencies=tuple(  # «Для чего он уехал?»
             SemanticDependency(FOR, ConceptArgument(word.argument.head)) if d is word else d

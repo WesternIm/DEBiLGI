@@ -492,10 +492,13 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     Reparse only verifies explicit contradictions; an ambiguous morphological
     reading does not justify changing the intended proposition.
     """
+    from debilgi.language import because
     from debilgi.language.being import says_it
     from debilgi.language.no_doer import says_it as says_of_none
     from debilgi.language.together import says_it as says_change
 
+    if (cause := because.bare(thought)) is not None:
+        thought, text = cause, because.unsaid(text)
     if says_it(thought, text) or says_change(thought, text) or says_of_none(thought, text):
         return ()
     structure = analyze_structured_utterance(text)
@@ -593,7 +596,10 @@ def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     reader cannot read at all is not heard wrong: that is a gap of the ear, not of the mouth.
     Off: ``()``."""
     from debilgi.config import thought_ear_enabled
+    from debilgi.language import because
 
+    if (cause := because.bare(thought)) is not None:
+        thought, text = cause, because.unsaid(text)
     if not thought_ear_enabled() or not text:
         return ()
     from debilgi.language.semantic_graph import read_thoughts
