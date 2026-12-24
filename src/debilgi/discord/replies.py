@@ -2558,7 +2558,7 @@ class SafeMentionReplyService:
         reading = ledger.reading(
             behavior_key=alternative.get("behavior_key"), operation=proposal.operation,
             terms=claim_terms(proposal.plan.claim), text=text,
-            scope=limit_scope(limit.query, limit.question) if limit is not None else None,
+            scope=limit_scope(limit.query, getattr(limit, "question", None)) if limit is not None else None,
             material=goal_material(goal) if (goal := getattr(proposal.plan, "goal", None))
             else frozenset())
         report = proposal.operation == "verify_reported_position" and any(
@@ -2579,7 +2579,7 @@ class SafeMentionReplyService:
         from debilgi.language.dialogue_learning import delivered_report_plan
 
         limit = proposal.plan.knowledge_limit
-        scope = limit_scope(limit.query, limit.question)
+        scope = limit_scope(limit.query, getattr(limit, "question", None))
         said = [r for r in ledger.rows if r.scope == scope and r.operation == proposal.operation]
         if len(said) < 1 or ledger.reading(
                 operation=proposal.operation, scope=scope).repeats < TIRED_REPEATS:

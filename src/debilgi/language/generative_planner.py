@@ -343,7 +343,8 @@ def _whether_it_is(context: ReplyContext) -> ClauseThought | None:
 
     if not thought_asking_enabled():
         return None
-    asked = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
+    asked = read_thoughts(text, perspective="user")
     if len(asked) != 1 or asked[0].clause_kind != "question" or asked[0].negated or (
             asked[0].predicate_class != "copular") or asked[0].focus_role is not None or (
             "guess" in asked[0].evidence) or _about(asked[0], _ME) or _about(asked[0], _YOU) or {
@@ -2859,6 +2860,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 moves, held = (("guess", replace(meant_so[0][1], evidence=(
                     *meant_so[0][1].evidence, "guess"))), *meant_so[1:]), put
     kind, thought = moves[0]
+    if kind == "cannot_be":
+        return _cannot_be(thought, held, goal)
     from debilgi.language.own_word import not_worth_saying, only_no
 
     only_denied = {at for at, text in context.own_lines if only_no(text)} if (
@@ -3064,6 +3067,31 @@ def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
         MessagePlan(goal, says, recalled=replace(denied, clause_kind="statement", evidence=()),
                     follow_up=replace(general, clause_kind="statement")),
         "tell_held_thought", tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(
+            t, evidence=(r.source_event_id,))) for r, t in on), goal.question_word),)
+
+
+def _cannot_be(asked, held, goal) -> tuple[DerivedPlan, ...]:
+    """«Это противоречит себе. Глеб бреет себя, если Глеб не бреет себя.»: what was told does not go
+    together whichever way it is, and the first of it is named."""
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
+    used = {e[len("answer_on:"):] for e in asked.evidence if e.startswith("answer_on:")}
+    on = [(r, t) for r, t in held if repr(proposition_key(t)) in used]
+    if not on:
+        return ()
+    from debilgi.language.whoever import told_of_each
+
+    each = told_of_each(asked, tuple(t for _, t in held))
+    named = next((one for rule, one in each if rule is on[0][1] and any(
+        d.role == "subject" and d.argument.head.lemma == a.argument.head.lemma
+        for d in one.dependencies for a in asked.dependencies if a.role == "subject")
+        and all(any(b.role == a.role and b.argument.head.lemma == a.argument.head.lemma
+                    for b in one.dependencies) for a in asked.dependencies)), on[0][1])
+    so = replace(next(iter(read_thoughts("Это противоречит себе.", perspective="user"))), evidence=(
+        "cannot_be", *(f"answer_on:{key}" for key in used)))
+    return (DerivedPlan(
+        MessagePlan(goal, so, follow_up=replace(named, clause_kind="statement")),
+        "infer_on_records", tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(
             t, evidence=(r.source_event_id,))) for r, t in on), goal.question_word),)
 
 
