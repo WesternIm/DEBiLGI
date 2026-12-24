@@ -11,6 +11,7 @@ Also counted: which little word people put before a thing when they tell a place
 
 from __future__ import annotations
 
+import functools
 import gzip
 import json
 import multiprocessing
@@ -130,9 +131,28 @@ def main() -> None:
             things.setdefault(thing, {})[f"{before} {case}"] = n
     book = {"signs": signs, "little": little, "things": things, "where": where,
             "words": words, "slips": {k: n for k, n in slips.items() if n > 1},
+            "holds": _holds(lines),
             "doings": {k: v for k, v in doings.items() if sum(v.values()) > 1}, "lines": many}
     with open(target, "w", encoding="utf-8") as f:
         json.dump(book, f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _holds(lines) -> list[str]:
+    """Words that hold an opinion or what one knows: people put «, что» after them often."""
+
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    @functools.cache
+    def lemma(word: str) -> str:
+        best = DEFAULT_MORPHOLOGY.best(word)
+        return word if best is None else best.lemma
+
+    met, held = Counter(), Counter()
+    for line in lines:
+        line = line.casefold()
+        met.update({lemma(w) for w in re.findall(r"[а-яё]+", line)})
+        held.update({lemma(w) for w in re.findall(r"([а-яё]+)\s*,\s*(?:что|будто)\b", line)})
+    return sorted(w for w, n in held.items() if n > 4 and n / met[w] > 0.04)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,7 @@ _ODD = tuple(Fraction(n, 7) for n in (1, 10, 24, 40, 66, -12, -31))  # nobody's 
 _SURE = 3.0  # so many times likelier than that something else is asked
 _MAY = 0.2
 NOTHING = "-"
+_WHOLE = "the whole"  # asked how many there are of what a part was told of
 
 
 class NotKnown(Exception):
@@ -202,7 +203,7 @@ def tokens(text: str) -> list[Token]:
         elif part["word"]:
             many = _counted(said) if len(said) > 2 else None
             found.append(Token("num" if many is not None else "word", said, _lemma(said) if len(
-                said) > 1 else said, start, end, many))
+                said) > 1 else said.casefold(), start, end, many))
         else:
             sign = _SPELLED.get(said, said)
             found.append(Token("sign", sign, sign, start, end))
@@ -461,7 +462,7 @@ class Signs:
 
     def _all_one(self, one, other) -> bool:
         """Whether it never matters which of the two is done first («2 + 3 + 4»)."""
-        if not (one, _BETWEEN) in self.known or (other, _BETWEEN) not in self.known:
+        if (one, _BETWEEN) not in self.known or (other, _BETWEEN) not in self.known:
             return False
         do, then = self.known[one, _BETWEEN].way, self.known[other, _BETWEEN].way
         for a, b, c in ((3, 2, 5), (7, 3, 2), (Fraction(1, 2), 4, 3), (6, 5, 1)):
@@ -507,7 +508,7 @@ class Signs:
     # equations
 
     def solved(self, left: Node, right: Node) -> list[Fraction] | None:
-        """Every number that the one letter of the two may be, or ``None`` where that is not sure."""
+        """Every number that the one letter of the two may be; ``None`` where that is not sure."""
         letters = {*left.letters, *right.letters}
         if len(letters) != 1:
             raise NotKnown(", ".join(sorted(letters)))
@@ -772,11 +773,15 @@ def _told_apart(words, values, line) -> list[tuple[str, str, bool]]:
         marks = [(f"new {w}", "mark", True) for w, sort, asked in words
                  if asked and sort == "noun" and w not in told]
     asked = [(w, sort) for w, sort, asked in words if asked]
-    at = next((n for n, (_, sort) in enumerate(asked) if sort == "question"), None)
-    thing = None if at is None else next((w for w, sort in asked[at + 1:] if sort == "noun"), None)
+    # («Сколько в саду |деревьев|?»: where they are is not asked)
+    thing = next((w for (_, before), (w, sort) in itertools.pairwise(asked)
+                  if sort == "noun" and before != "preposition"), None)
+    like = {w for w, sort, asked in words if sort in {*_TELLING, "verb"} and not asked}
+    if any(w in like for w, _ in asked):
+        thing = None  # («10% марок старые. Сколько |старых| марок?», «Половину конфет |съели|.»)
     for v in values:  # («20% |деревьев| яблони. Сколько |деревьев|?»)
         if v.name == "%" and thing and v.end < len(line) and line[v.end].key == thing:
-            marks.append(("the whole", "mark", True))
+            marks.append((_WHOLE, "mark", True))
     return marks
 
 
@@ -805,7 +810,10 @@ class Lesson:
         met = [(w.met, w.many) for w in ways] + ([(idle, times)] if times else [])
         known = {w for of, _ in met for w in of}
         anywhere = {w: sum(of[w] / many for of, many in met) / len(met) for w in words & known}
-        scores = [sum(math.log(of[w] / many + _MAY * anywhere[w]) for w in anywhere)
+        marks = {w for w, sort, _ in request.words if sort == "mark"}
+        # (a mark that such requests always have is missed where it is not)
+        scores = [sum(math.log(of[w] / many + _MAY * anywhere[w]) for w in anywhere) + sum(
+            math.log(1 - of[w] / many + _MAY) for w in of if w == _WHOLE and w not in marks)
                   for of, many in met]
         best = max(range(len(met)), key=scores.__getitem__)
         if best >= len(ways) or any(
@@ -814,7 +822,8 @@ class Lesson:
         way = ways[best]
         units = {t.key for v in request.values for t in tokens(request.line)[v.end:v.end + 1]}
         # (a doing or a small word that never stood in such a request may turn all of it)
-        return way if all(w in way.met or sort in {"noun", "letter"} or sort in _TELLING or (
+        free = {"letter"} if request.names == ("=",) else {"noun", "letter", *_TELLING}
+        return way if all(w in way.met or sort in free or (
             sort == "unknown" and w in units)
                           for w, sort, _ in request.words) else None
 
@@ -968,7 +977,7 @@ def _said(request: Request, known: Lesson) -> str | None:
     bare = not request.words and len(request.values) == 1
     if bare and one.sides is None:
         if one.name != "=" or _may_be_no_sum(one.said):
-            return None
+            return None  # («777-55-77»: a telephone)
     elif not bare:
         if not (way := known.way_of(request)):
             return None
@@ -996,7 +1005,8 @@ def _said(request: Request, known: Lesson) -> str | None:
 
 def _may_be_no_sum(said: str) -> bool:
     """«5-10», «3/4», «12:30»: a stretch, a date, a time."""
-    return len(re.findall(r"\d+", said)) < 3 and not re.search(r"[*^√²³×·+(]", said)
+    return not re.search(r"[*^√²³×·+(]|\d\s+[-–−:/]\s+\d", said) or len(
+        re.findall(r"\d+", said)) < 3 and not re.search(r"[*^√²³×·+(]", said)
 
 
 def _bids(request: Request) -> bool:

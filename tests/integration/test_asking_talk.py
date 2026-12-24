@@ -62,3 +62,14 @@ async def test_what_was_told_is_found(tmp_path, said, has):
 async def test_what_was_not_told_is_not_made_up(tmp_path, said, never):
     reply = await _talk(tmp_path, said)
     assert reply is None or never not in reply.casefold() or "не знаю" in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said, has", [
+    (["Курить вредно.", "Что вредно?"], "Курить"),
+    (["Диван стоил 20000 рублей.", "Цена снизилась на 5%.", "Сколько стоит диван?"], "19000"),
+    (["Решите уравнение 7x - 4 = 3x + 12"], "x = 4"),
+    (["Найдите число, если 15% от него равны 6"], "40"),
+])
+async def test_worked_out_and_told_of_deeds(tmp_path, said, has):
+    assert has in (await _talk(tmp_path, said) or "")

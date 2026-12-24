@@ -788,14 +788,16 @@ def read_thoughts(
         from debilgi.config import thought_loose_enabled
 
         if thought_loose_enabled():
-            from debilgi.language import loose_reading, parted
+            from debilgi.language import as_usual, deeds, loose_reading, parted
 
             def plain(put: str) -> tuple[ClauseThought, ...]:
                 return read_thoughts(put, perspective=perspective, freely=False)
 
             # («Кит, самое большое животное, живёт в море»: read around what is put in; «кот
             # рыба съел»: its signs weighed, and kept as a guess)
-            found = parted.of_a_line(text, plain) or loose_reading.read(text, plain)
+            found = deeds.read(text, plain) or parted.of_a_line(
+                text, plain) or as_usual.read(
+                text, plain) or loose_reading.read(text, plain)
     return found
 
 

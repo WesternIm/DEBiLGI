@@ -233,14 +233,8 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
     if doing is None or doing.person in {"first", "second"} and not any(
             r.person == doing.person for i in things for r in _nouns(words[i])):
         return ()  # («смотрите афтер-шоу» is no one's doing told of)
-    if doing.number == "plural" and doing.tense != "past" or doing.number == "plural" and any(
-            {r.case for r in _nouns(words[i])} == {"accusative"} or _nouns(words[i])[0].case == (
-                "accusative") for i in things if i not in little):
-        if not any(r.number == "plural" and r.case == "nominative" for i in things
-                   for r in _nouns(words[i])) and any(
-                i not in little and all(r.case != "nominative" for r in _nouns(words[i]))
-                for i in things):
-            return ()  # («Меня зовут Олег», «Оля копали колодец»: they do it, whoever they are)
+    if doing.number == "plural" and _done_by_them(words, things, little, doing):
+        return ()  # («Меня зовут Олег», «Они копали»: they do it, whoever they are)
     ranked = sorted(_ways(book, words, doings[0], doing, things, little), reverse=True,
                     key=lambda way: way[0])
     if not ranked:
@@ -255,6 +249,16 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
         return ()  # (one of them was not heard after all)
     return tuple(replace(t, evidence=(*t.evidence, "guess", LOOSE)) for t in found) if len(
         found) == 1 else ()
+
+
+def _done_by_them(words, things, little, doing) -> bool:
+    """A doing of many, a thing it is done to and no one of many beside it."""
+    alone = [_nouns(words[i]) for i in things if i not in little]
+    if doing.tense == "past" and not any(r[0].case == "accusative" for r in alone):
+        return False
+    return not any(r.number == "plural" and r.case == "nominative"
+                   for i in things for r in _nouns(words[i])) and any(
+        all(r.case != "nominative" for r in reads) for reads in alone)
 
 
 def _ways(book, words, at: int, doing, things, little):
