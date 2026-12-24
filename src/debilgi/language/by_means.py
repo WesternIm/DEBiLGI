@@ -1,0 +1,114 @@
+"""What stands in the instrumental has a place of its own in a thought (with ``own_word``).
+
+«Мама режет хлеб ножом», «Наша группа называет себя волками»: with what, or as whom, only the
+doing tells, and no doings are listed here; the form alone gives the place. So it can be asked
+about («Чем мама режет хлеб?», «Кем называет себя ваша группа?»), and a line that has such a word
+beside what the reader knows how to read is not lost for it («Кто режет хлеб ножом?»).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import replace
+
+from debilgi.language.productive_nlg import (
+    ClauseThought,
+    ConceptArgument,
+    ConceptLexeme,
+    SemanticDependency,
+)
+
+BY = "instrumental"
+_ASKED = {"чем": "что", "кем": "кто"}
+_WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+
+
+def _reads(word: str):
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return DEFAULT_MORPHOLOGY.parse_word(word.casefold())
+
+
+def as_argument(piece: str) -> ConceptArgument | None:
+    """«острым ножом» → the thing it is, in the instrumental, with what it is like."""
+    words = _WORD.findall(piece)
+    if not words or len(words) > 3 or " ".join(words) != piece.strip():
+        return None
+    first = _reads(words[-1])
+    head = next((r for r in first if r.part_of_speech == "noun" and r.case == "instrumental"), None)
+    if head is None or first[0].part_of_speech not in {"noun", "adjective"} or any(
+            r.part_of_speech == "adverb" and r.score >= head.score for r in first):
+        return None  # («вечером», «верхом»)
+    like = []
+    for word in words[:-1]:
+        quality = next((r for r in _reads(word) if r.part_of_speech == "adjective" and (
+            r.case, r.number) == ("instrumental", head.number) and (
+                head.number == "plural" or r.gender in {None, head.gender})), None)
+        if quality is None:
+            return None
+        like.append(ConceptLexeme(quality.lemma, word, "adjective", (
+            ("case", "instrumental"), ("number", head.number))))
+    return ConceptArgument(ConceptLexeme(head.lemma, words[-1], "noun", tuple(
+        (name, value) for name, value in (
+            ("animacy", head.animacy), ("case", "instrumental"), ("gender", head.gender),
+            ("number", head.number)) if value)), tuple(like), grammatical_case="instrumental")
+
+
+def placed(thoughts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...]:
+    """The pieces kept unread that stand in the instrumental, each put in its place."""
+    def put(d: SemanticDependency, thought: ClauseThought) -> SemanticDependency:
+        if d.role != "unread" or thought.predicate_class != "lexical":
+            return d
+        found = as_argument(d.argument.head.surface)
+        return d if found is None else replace(d, role=_place(thought), argument=found)
+
+    return tuple(replace(t, dependencies=tuple(put(d, t) for d in t.dependencies))
+                 if sum(d.role == "unread" for d in t.dependencies) == 1 else t for t in thoughts)
+
+
+def _place(thought: ClauseThought) -> str:
+    """The reader puts the one thing a doing goes with («пахнет хлебом») where any such stands."""
+    return BY if any(d.role == "direct_object" for d in thought.dependencies) else "direct_object"
+
+
+def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
+    """A line that was not read, without its word in the instrumental, and that put back."""
+    words = list(_WORD.finditer(line))
+    if len(words) < 3 or "," in line:
+        return ()
+    opens = words[0].group().casefold()
+    if opens in _ASKED:
+        if not line.rstrip().endswith("?"):
+            return ()
+        rest = line[words[0].end():].strip()
+        found = _alone(whole(rest[:1].upper() + rest[1:]))
+        if found is None or found.clause_kind != "question" or found.focus_role is not None:
+            return ()
+        asked = ConceptArgument(ConceptLexeme(_ASKED[opens], opens, "pronoun", (
+            ("case", "instrumental"),)), grammatical_case="instrumental")
+        return (replace(found, focus_role=_place(found), dependencies=(
+            *found.dependencies, SemanticDependency(_place(found), asked))),)
+    for size in (3, 2, 1):
+        for at in range(len(words) - size, 0, -1):
+            start, end = words[at].start(), words[at + size - 1].end()
+            before = words[at - 1].group().casefold()
+            if any(r.part_of_speech == "preposition" for r in _reads(before)) or (
+                    argument := as_argument(line[start:end])) is None:
+                continue
+            found = _alone(whole(re.sub(r"\s+([.!?…])", r"\1", " ".join(
+                (line[:start] + line[end:]).split()))))
+            if found is not None:
+                return (replace(found, dependencies=(
+                    *found.dependencies, SemanticDependency(_place(found), argument))),)
+    return ()
+
+
+def _alone(found: tuple[ClauseThought, ...]) -> ClauseThought | None:
+    """The one thought of a doing that was read, with no such place filled yet."""
+    if len(found) != 1 or found[0].predicate_class != "lexical" or any(
+            d.role in {BY, "unread"} or d.argument.grammatical_case == "instrumental" or dict(
+                d.argument.head.features).get("case") == "instrumental"
+            for d in found[0].dependencies):
+        return None
+    return found[0]

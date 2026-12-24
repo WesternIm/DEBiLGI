@@ -468,7 +468,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
         if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:
                 if (role, lemma) not in roles and any(
-                    other != role and value == lemma for other, value in roles
+                    # («Что мама режет ножом?»: with what she does it is no other place for it)
+                    other not in {role, "instrumental"} and value == lemma for other, value in roles
                 ):
                     issues.append("question_argument_changed_role")
         if goal.predicate in {None, "быть"}:

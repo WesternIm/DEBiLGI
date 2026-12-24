@@ -23,9 +23,11 @@ _DEFINITION_REQUEST = re.compile(
 
 
 def requests_word_definition(text: str) -> bool:
-    return bool(_DEFINITION_REQUEST.search(text)) and (
-        text.rstrip().endswith("?") or "объясни" in text.casefold()
-    )
+    # («Я не знаю, что такое соль. Ты знаешь?» answers one who asked: no sentence of it asks what
+    # a word means)
+    return any(_DEFINITION_REQUEST.search(said) and (
+        said.rstrip().endswith("?") or "объясни" in said.casefold()
+    ) for said in re.split(r"(?<=[.!?…])\s+", text))
 
 
 def is_contact_request(prompt: str) -> bool:

@@ -185,8 +185,15 @@ def analyze_turn_form(
         w.endswith(("ый", "ий", "ой", "ая", "ое", "ые")) for w in words)
     from debilgi.language.structured_utterance import analyze_structured_utterance
 
-    has_predicate = follows_bot and any(
-        t.part_of_speech == "verb" for t in analyze_structured_utterance(text).tokens)
+    tokens = analyze_structured_utterance(text).tokens if follows_bot else ()
+    has_predicate = any(t.part_of_speech == "verb" for t in tokens)
+    from debilgi.config import own_word_enabled
+
+    before = {t.casefold().replace("ё", "е") for t in tokenize(previous_bot_text or "")}
+    # («Что такое тень?» after «Я не знаю, что такое соль»: it names a thing not spoken of yet)
+    of_its_own = own_word_enabled() and any(
+        t.part_of_speech == "noun" and t.surface.casefold().replace("ё", "е") not in before
+        for t in tokens)
     repair = follows_bot and (
         bool(set(words) & {"почему", "зачем"}) and len(words) <= 6 and not has_predicate
         or bool(set(words) & {"какую", "какой", "какие", "какая"})
@@ -194,9 +201,7 @@ def analyze_turn_form(
         or {"к", "чему"} <= set(words)
         or bool(set(words) & {"че", "что"}) and "так" in words and len(words) <= 5
         or bool(set(words) & {"че", "что"}) and len(words) <= 5 and not has_predicate
-        and bool((set(words) - {"че", "что", "а", "это"}) & {
-            t.casefold().replace("ё", "е") for t in tokenize(previous_bot_text)
-        })
+        and bool((set(words) - {"че", "что", "а", "это"}) & before) and not of_its_own
         or "не" in words and bool(set(words) & {"понял", "поняла", "понимаю", "понятно"})
         and bool(set(words) & {"ты", "тебя", "это", "я"})
     )

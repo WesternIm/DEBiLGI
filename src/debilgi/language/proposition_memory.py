@@ -3114,6 +3114,8 @@ class PropositionMemory:
         if after.get("clause_kind") == "question" and any(
                 str(e).startswith("sense_open:") for e in claim.get("evidence") or ()):
             return row["prompt_event_id"], thought_from_data(after), own_word.ASKED
+        if open_ := (plan.get("knowledge_limit") or {}).get("question"):
+            return row["prompt_event_id"], thought_from_data(open_), own_word.UNKNOWN
         basis = (json.loads(row["selection_json"]) or {}).get("basis") or {}
         way = own_word.way_of(claim.get("evidence") or (), (
             p["kind"] for p in basis.get("premises", ())))
@@ -3129,15 +3131,32 @@ class PropositionMemory:
 
         text = _written(event) or event.meaning.text
         so, rest = own_word.yes_or_no(text) if len(text.split()) <= 2 else None, _after_no(text)
+        short = "?" not in text and len(text.split()) <= 6
         if not text or so is None and (not rest or len(rest.split()) > 6) and (
-                own_word.yes_or_no(text) is None):
+                own_word.yes_or_no(text) is None and not short):
             return None
         if (last := await self._last_answer(event)) is None:
             return None
         asked, told, way = last
+        if way == own_word.UNKNOWN:
+            # «Я не знаю, где живёт Марс. Ты знаешь?» — «В Омске.»: they answered it themselves
+            asked_word = next((d.argument.head.lemma for d in told.dependencies
+                               if d.role == told.focus_role), "")
+            answer = re.sub(r"(?i)^\s*(?:да\s*,\s*)?это\s+", "", text)
+            found = [t for t in read_thoughts(
+                answer[:1].upper() + answer[1:], perspective="user", heard=(told,))
+                if "ellipsis:answer" in t.evidence and (
+                    # («Кто моет посуду?» — «Кошмар.»: that is no one)
+                    asked_word != "кто" or any(
+                        d.role == told.focus_role and dict(d.argument.head.features).get(
+                            "animacy") == "animate" for d in t.dependencies))
+            ] if short and told.focus_role else ()
+            return (asked, replace(found[0], clause_kind="statement", focus_role=None,
+                                   confidence=0.86, evidence=(asked, event.event_id))) if (
+                len(found) == 1) else None
         if way == own_word.ASKED:
             so, rest = own_word.yes_or_no(text), ""  # («Нет, он пёс»: not of theirs, for one)
-        elif rest and len(rest.split()) > 6:
+        elif rest and len(rest.split()) > 6 or so is None and not rest:
             return None
         if rest:
             question = await self._database.fetchone(
