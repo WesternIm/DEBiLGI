@@ -197,11 +197,14 @@ def needed_of_none(clause, tokens):
 
     at = clause.predicate_index
     if not thought_parts_enabled() or at is None or tokens[at].part_of_speech != "predicate" or (
-            sum("INFN" in t.grammemes for t in tokens) != 1) or clause.subject_indices:
+            sum("INFN" in t.grammemes for t in tokens) != 1) or (
+            clause.subject_indices and what_to_do_it_to(clause, tokens) is None):
         return None
     to_do = next(t.index for t in tokens if "INFN" in t.grammemes)
     if any(not t.surface[:1].isalnum() for t in tokens[min(at, to_do):max(at, to_do)]):
         return None  # «нет, даже перешагнуть»
+    if to_do < at and to_do and tokens[to_do - 1].lemma == "не":
+        return None  # «заимствование не есть плохо»: it is the doing that is not, and not the need
     return tokens[at]
 
 
@@ -217,6 +220,30 @@ def done_to_by_none(thing, verb, tokens) -> bool:
             to_do[0].surface)) and any(
         r.lemma == thing.lemma and r.case == "accusative"
         for r in DEFAULT_MORPHOLOGY.parse_word(thing.surface))
+
+
+def what_to_do_it_to(clause, tokens) -> int | None:
+    """«Окно можно открыть», «3 билета можно купить»: where nobody does it and nothing after says
+    what it is done to, the one thing told before that has no other place."""
+    at = clause.predicate_index
+    if at is None or clause.direct_object_indices:
+        return None
+    to_do = [t for t in tokens if "INFN" in t.grammemes]
+    if len(to_do) != 1 or not any(
+            r.features().get("transitivity") == "transitive"
+            for r in DEFAULT_MORPHOLOGY.parse_word(to_do[0].surface)):
+        return None
+    things = [t for t in tokens if t.part_of_speech in {"noun", "pronoun"} and (
+        t.index in clause.subject_indices or t.semantic_role == "unassigned_content")]
+    if len(things) != 1 or things[0].index > min(at, to_do[0].index):
+        return None
+    thing = things[0]
+    if any(r.part_of_speech == "adverb" for r in DEFAULT_MORPHOLOGY.parse_word(thing.surface)):
+        return None  # «дома нужно убрать»
+    so_many = thing.index and tokens[thing.index - 1].part_of_speech == "number"
+    return thing.index if so_many or any(
+        r.lemma == thing.lemma and r.case == "accusative"
+        for r in DEFAULT_MORPHOLOGY.parse_word(thing.surface)) else None
 
 
 def nobodys(thought) -> bool:

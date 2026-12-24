@@ -26,7 +26,13 @@ from debilgi.language.morphology import (
     deictic_person,
     person_cell,
 )
-from debilgi.language.no_doer import done_to_by_none, needed_of_none, nobodys, of_none
+from debilgi.language.no_doer import (
+    done_to_by_none,
+    needed_of_none,
+    nobodys,
+    of_none,
+    what_to_do_it_to,
+)
 from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
@@ -4661,6 +4667,9 @@ def parse_proposition(
         return None
     if predicate is not None and predicate.part_of_speech == "predicate":
         subjects = []  # «хлопать надо двумя руками»: nothing there does the needing
+        if language and needed_of_none(c, tokens) and (
+                brought := what_to_do_it_to(c, tokens)) is not None:
+            demoted = (brought,)  # («окно можно открыть»)
     if language and len(subjects) == 1 and not c.direct_object_indices and done_to_by_none(
             subjects[0], person_source, tokens):
         # («масло класть не понадобится»: it is what is put, and nobody does the needing)

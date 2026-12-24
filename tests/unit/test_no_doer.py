@@ -36,6 +36,20 @@ def test_what_nobody_does_is_told_of_whom_it_befell(heard):
         "action_complement": "уйти", "indirect_object": "пете"})]
 
 
+def test_what_is_to_be_done_may_have_its_thing_before_it(heard):
+    assert places("Окно можно открыть.") == [("можно", {
+        "action_complement": "открыть", "direct_object": "окно"})]
+    assert places("Кота нельзя трогать.") == [("нельзя", {
+        "action_complement": "трогать", "direct_object": "кота"})]
+    assert places("Пете хлеб нужно купить.") == [("нужно", {
+        "action_complement": "купить", "direct_object": "хлеб", "indirect_object": "пете"})]
+    assert places("3 билета можно купить на 900 рублей.") == [("можно", {
+        "action_complement": "купить", "direct_object": "билета",
+        "unread": "на 900 рублей"})]
+    for line in ("Дома нужно убрать.", "Стол надо стоять.", "Заимствование не есть плохо."):
+        assert not places(line)
+
+
 def test_a_broken_form_gets_no_doer_of_its_own(heard):
     for line in ("Удамся поймать рыбу.", "Пете пришёлся уйти.", "Маше удался поймать рыбу."):
         assert places(line) == []

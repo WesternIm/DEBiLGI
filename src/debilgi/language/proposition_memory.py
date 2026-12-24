@@ -1589,9 +1589,11 @@ class PropositionMemory:
                     (d.argument for d in thought.dependencies if d.role == "subject"), None
                 )
                 if subject is None and thought_being_enabled():
-                    # (being) no one does «холодно»: it is told of whom or where
+                    # (being) no one does «холодно»: it is told of whom or where, and
+                    # «окно можно открыть» of what may be opened
                     subject = next((d.argument for role in ("indirect_object", "location",
-                                                            "predicate_complement")
+                                                            "predicate_complement",
+                                                            "direct_object")
                                     for d in thought.dependencies if d.role == role), None)
                 if subject is None:
                     continue
