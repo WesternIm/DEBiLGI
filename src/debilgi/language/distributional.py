@@ -46,6 +46,17 @@ def artifact_dir() -> Path:
     return Path(raw) if raw else _ROOT / "data" / "distributional"
 
 
+def ready_book(name: str) -> Path:
+    """Where a book made beforehand is read from: beside the learned files when one is there (or a
+    folder was named), otherwise the one that comes with the code (``books/``). It is only read:
+    what is learned at night goes beside the learned files."""
+    own = artifact_dir() / name
+    shipped = _ROOT / "books" / name
+    if os.environ.get(ENV_DIR, "").strip() or own.exists() or not shipped.exists():
+        return own
+    return shipped
+
+
 def artifact_path(guild_id: int) -> Path:
     return artifact_dir() / f"guild_{int(guild_id)}.npz"
 

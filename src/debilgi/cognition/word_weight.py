@@ -285,9 +285,9 @@ def weights_path(guild_id: int) -> Path:
 def book_path() -> Path:
     """Signs learned from a book (``main``): how people talk at large, for a server whose own
     lines are still too few. A book is read, not lived: it holds no one of any server."""
-    from debilgi.language.distributional import artifact_dir
+    from debilgi.language.distributional import ready_book
 
-    return artifact_dir() / "book.signs.json"
+    return ready_book("book.signs.json")
 
 
 def for_guild(guild_id: int | None) -> WordWeights | None:
@@ -578,8 +578,11 @@ def main() -> None:
                                  else (position % 2, turn))
                 said.append((f"{number}:{speaker}", text))
     weights = build(said)
-    weights.save(book_path())
-    print(f"{len(weights.signs)} signs from {weights.lines} lines -> {book_path()}")
+    from debilgi.language.distributional import artifact_dir
+
+    out = artifact_dir() / book_path().name  # (the one that comes with the code stays as it is)
+    weights.save(out)
+    print(f"{len(weights.signs)} signs from {weights.lines} lines -> {out}")
     for word in args.words:
         print(word, weights.signs.get(word), weights.judged.get(word))
 

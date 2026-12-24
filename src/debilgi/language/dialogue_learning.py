@@ -3984,8 +3984,9 @@ class DialogueStructureLearning:
              (event.utc_timestamp - timedelta(minutes=10)).isoformat()))
         return any("amusement" in analyze_pragmatics(r["content"] or "").functions for r in rows)
 
-    async def play_barred(self, event, text: str) -> str | None:
-        """Why the agent must not play now: the person's own tone is negative."""
+    async def play_barred(self, event, text: str, *, invited: bool = False) -> str | None:
+        """Why the agent must not play now: the person's own tone is negative. The words of an
+        invitation to play («выдумывай») are what is asked for, not how the person feels."""
         from debilgi.config import thought_content_enabled
         if thought_content_enabled():
             # (4.43) a topic that ≥2 different people here answered with hostility is not played
@@ -4012,10 +4013,10 @@ class DialogueStructureLearning:
         from debilgi.cognition.affect import felt_valence
 
         weights = word_weight.for_guild(event.guild_id)
-        for item in texts:
+        for at, item in enumerate(texts):
             if analyze_pragmatics(item).functions & negative:
                 return "negative_tone"
-            valence = felt_valence(item, weights)
+            valence = felt_valence(item, None if invited and not at else weights)
             if valence is not None and valence < 0:
                 return "negative_valence"
         return None
@@ -4259,7 +4260,7 @@ class DialogueStructureLearning:
                   **(asdict(context.personality) if context.personality else {})}
         if traits.get("playfulness", traits["chaos"]) - 0.5 <= 0:
             return ()  # accepting the game is a trait of character, not a rule
-        if await self.play_barred(event, turn_text):
+        if await self.play_barred(event, turn_text, invited=invited):
             return ()
         if continuation is None and not await self.fantasy_budget_left(event):
             return ()
