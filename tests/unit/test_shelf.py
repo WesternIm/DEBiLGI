@@ -1,0 +1,92 @@
+"""What is read in a book: only what was understood whole, under one name for each thing."""
+
+from __future__ import annotations
+
+import pytest
+
+from debilgi.config import THOUGHT_FLAGS
+from debilgi.language import heard_forms, shelf, taught
+from debilgi.language.heard_forms import HeardForms
+from debilgi.language.semantic_graph import read_thoughts
+
+BOOK = """Хлорид натрия, или поваренная соль, растворяется в воде. Гидрокарбонат натрия
+называют пищевой содой. Гидрокарбонат натрия реагирует с уксусом.
+
+Все металлы проводят ток. Медь — это металл. Он часто встречается в природе.
+"""
+
+
+@pytest.fixture(autouse=True)
+def books(tmp_path, monkeypatch):
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    monkeypatch.setenv(taught.ENV_DIR, str(tmp_path))
+    monkeypatch.setattr(heard_forms, "heard", lambda: HeardForms(said={
+        "соль": 90, "сода": 20, "поваренный": 3, "пищевой": 9, "натрий": 4}))
+    (tmp_path / "books").mkdir()
+    (tmp_path / "books" / "himiya.txt").write_text(BOOK, encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["shelf"])
+    assert shelf.stale()
+    shelf.main()
+    return tmp_path / "books"
+
+
+def _roles(thought) -> dict:
+    return {d.role: d.argument.head.lemma for d in thought.dependencies}
+
+
+def test_a_book_is_read_once(books):
+    assert not shelf.stale()
+    before = (books / shelf.SHELF).read_bytes()
+    shelf.main()
+    assert len((books / shelf.SHELF).read_bytes()) == len(before)
+    (books / "himiya.txt").unlink()  # taken away, it is known no more
+    assert shelf.stale()
+    shelf.main()
+    assert shelf.records() == () and shelf.names() == {}
+
+
+def test_what_leans_on_other_sentences_is_left():
+    told = {r.text for r in shelf.records()}
+    assert "Все металлы проводят ток." in told and "Медь — это металл." in told
+    assert not any(line.startswith("Он") for line in told)
+    assert {r.origin for r in shelf.records()} == {"book"}
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("Кит — это млекопитающее.", 1), ("Это млекопитающее.", 0), ("Кит дышит лёгкими.", 0),
+    ("Почему кит дышит?", 0), ("Полученные результаты были опубликованы в этой статье.", 0),
+])
+def test_what_is_understood(line, kept):
+    assert len(shelf.understood(line)) == kept
+
+
+@pytest.mark.parametrize("line, names", [
+    ("Поваренная соль, или хлорид натрия, растворяется в воде.", ["соль", "хлорид"]),
+    ("Диоксид углерода называют углекислым газом.", ["диоксид", "газ"]),
+    ("Поваренную соль также называют хлоридом натрия.", ["соль", "хлорид"]),
+    ("Эритроциты, или красные кровяные тельца, переносят кислород.", ["эритроцит", "тельце"]),
+    ("Петя, или Вася, придёт завтра.", None), ("Книгу называют интересной.", None),
+])
+def test_two_names_of_one_thing(line, names):
+    found = shelf.named_alike(line)
+    assert (found and [a.head.lemma for a in found]) == names
+
+
+def test_it_is_said_by_the_name_the_asker_used():
+    asked = read_thoughts("Гидрокарбонат натрия реагирует с уксусом?", perspective="user")[0]
+    plain = read_thoughts("Пищевая сода реагирует с уксусом?", perspective="user")[0]
+    known = shelf.under_one_name(plain)
+    assert _roles(known)["subject"] == "гидрокарбонат"
+    told = next(r.conclusions[0] for r in shelf.bearing_on(known)
+                if _roles(r.conclusions[0])["subject"] == "гидрокарбонат")
+    assert _roles(shelf.as_asked(told, plain))["subject"] == "сода"
+    assert _roles(shelf.as_asked(told, asked))["subject"] == "гидрокарбонат"
+    # asked by neither name, it takes the one people say
+    assert _roles(shelf.as_people_say(told))["subject"] == "сода"
+
+
+def test_what_people_say_is_held_against_a_book():
+    told = read_thoughts("Медь не проводит ток.", perspective="other")[0]
+    instead = taught.against(told, shelf.bearing_on(told))
+    assert instead is not None and not instead.negated

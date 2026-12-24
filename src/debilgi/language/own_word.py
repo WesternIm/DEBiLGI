@@ -159,6 +159,11 @@ def yes_or_no(text: str) -> bool | None:
     return True if words[0] in AFFIRMATION and alone else None
 
 
+def only_no(text: str) -> bool:
+    """«Нет.», «Неправда»: a turn that denies and tells nothing besides."""
+    return len(text.split()) <= 2 and yes_or_no(text) is False
+
+
 def came_out(answers, turns, said, same) -> list[tuple[str, object, bool | None]]:
     """What came of each answer the agent gave: (way, thought, came so). ``answers``: (when,
     channel, way, thought); ``turns``: (when, channel, text) of the person, in order; ``said``:

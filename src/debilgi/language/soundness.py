@@ -1520,7 +1520,12 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
             roles["action_complement"].head):
         yield "doer_may_be_the_thing"  # «факт отрицать не стоит»
     if thing is not None and thing.head.lemma == "что" and _twin(subject) and dict(
-            thought.predicate.features).get("number") == "plural":
+            thought.predicate.features).get("number") == "plural" and not (
+            # («Что поглощают растения?»: right after «что» stands what is done, and then who does)
+            thought.clause_kind == "question" and dict(thought.predicate.features).get(
+                "tense") != "past" and re.match(
+                rf"\W*что\s+{re.escape(thought.predicate.surface)}\s+(?:\S+\s+)?"
+                rf"{re.escape(subject.head.surface)}\W*$", structure.text, re.IGNORECASE)):
         yield "which_is_which"  # «а что ключи уже отменили?»
     if thing is not None and thing.head.lemma in {"это", "этот"} and any(
             t.surface.casefold() == thing.head.surface.casefold()

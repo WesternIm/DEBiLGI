@@ -586,6 +586,21 @@ class RussianMorphology:
                 # «у Аружан»: a woman's name on a consonant keeps one form in every case
                 result[i] = tuple(replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
                                   for r in result[i] for case in sorted(asked))
+        for i, options in enumerate(alternatives[:-1]):
+            # «белые медведи», «красные рыбки»: before the thing it agrees with, a word that is
+            # also said for a thing by itself («больной») only says what that thing is like
+            says = [r for r in options if r.part_of_speech == "adjective" and r.case and r.is_known]
+            if not says or not any(r.part_of_speech == "noun" for r in options):
+                continue
+            of = i + 1
+            while of < len(alternatives) - 1 and alternatives[of] and all(
+                    r.part_of_speech == "adjective" for r in alternatives[of]):
+                of += 1
+            if not any(r.part_of_speech == "adverb" for r in alternatives[of]) and (agrees := tuple(
+                    r for r in says if any(
+                        n.part_of_speech == "noun" and n.is_known and not _feature_mismatches(
+                            r, n, ("case", "number", "gender")) for n in alternatives[of]))):
+                result[i] = agrees
         for i, (options, after) in enumerate(pairwise(alternatives)):
             if options and not any(r.is_known for r in options) and (likely := tuple(
                     r for r in options if r.part_of_speech == "adjective" and r.case and any(

@@ -1825,7 +1825,7 @@ def _elliptic(
         return None
     asked = next((t for t in reversed(heard) if t.clause_kind == "question"
                   and _subject_lemma(t) in speaker), None)
-    from debilgi.config import thought_fragments_enabled
+    from debilgi.config import thought_fragments_enabled, thought_parts_enabled
 
     fragments = thought_fragments_enabled()
     if fragments and (polar := _polar_answer(piece, heard)) is not None:
@@ -1851,6 +1851,19 @@ def _elliptic(
                and t.part_of_speech not in {"conjunction", "particle", "interjection"}]
     prepositions = [t for t in content if t.part_of_speech == "preposition"]
     nouns = [t for t in content if t.part_of_speech == "noun"]
+    if fragments and thought_parts_enabled() and len(content) == 1 and content[
+            0].part_of_speech == {"predicate_complement": "adjective", "location": "adverb"}.get(
+            asked.focus_role):
+        # («Какой кот?» — «Чёрный», «Где Настя?» — «Дома»)
+        word = _lexeme(content[0], perspective, True)
+        if asked.focus_role == "location" or dict(word.features).get("case") == "nominative" and (
+                target.head.part_of_speech == "adjective"):
+            return replace(
+                asked, clause_kind="statement", focus_role=None,
+                dependencies=tuple(replace(d, argument=ConceptArgument(
+                    word, grammatical_case=target.grammatical_case))
+                    if d.role == asked.focus_role else d for d in asked.dependencies),
+                evidence=(*asked.evidence, "ellipsis:answer"))
     if len(nouns) != 1 or len(prepositions) > 1 or any(
             t.part_of_speech not in {"noun", "adjective", "preposition"} for t in content):
         return None

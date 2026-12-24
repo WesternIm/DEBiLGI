@@ -2754,6 +2754,7 @@ class DialogueStructureLearning:
             DerivedPlan,
             SemanticEvidence,
             _said_back,
+            having_read,
             remembering_thought,
         )
         from debilgi.language.semantic_graph import read_thoughts
@@ -2796,9 +2797,14 @@ class DialogueStructureLearning:
         grounds = await self.grounds_of(event, answer)
         if not grounds:
             return None
-        told = [replace(_said_back(g.thought), clause_kind="statement") for g in grounds]
+        from debilgi.language import shelf
+
+        told = [replace(shelf.as_people_say(_said_back(g.thought)), clause_kind="statement")
+                for g in grounds]
+        held = having_read if all(
+            g.evidence_id.startswith("book:") for g in grounds) else remembering_thought
         return DerivedPlan(
-            MessagePlan(goal, remembering_thought(0.9, (grounds[0].evidence_id,)),
+            MessagePlan(goal, held(0.9, (grounds[0].evidence_id,)),
                         recalled=told[0], follow_up=told[-1] if told[1:] else None,
                         mixture=(("known", 1.0),), deliberation={
                             "own_word": {"of_turn": answer["receipt_id"], "way": way}}),
@@ -2826,7 +2832,10 @@ class DialogueStructureLearning:
                     continue
             found.setdefault(item["evidence_id"], SemanticEvidence(
                 item["evidence_id"], item["kind"], item["text"], thought))
-        return tuple(found.values())[:3]
+        # (taught, shelf) «Люди говорят, что … . …»: it stands on what it knows, not on their word
+        own = [g for g in found.values() if g.evidence_id.startswith(("book:", "known:"))] if (
+            "told_as_theirs" in ((prior.get("claim") or {}).get("evidence") or ())) else ()
+        return tuple(own or found.values())[:3]
 
     async def explain_own_judgment(self, event, context):
         """(``DEBILGI_THOUGHT_ROLES``, level four) «почему ты так решил?», «откуда ты знаешь?»,

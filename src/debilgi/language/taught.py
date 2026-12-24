@@ -94,6 +94,10 @@ def _read(files: tuple) -> tuple:
 
 @lru_cache(maxsize=2)
 def _by_word(of: tuple) -> dict:
+    return by_word(of)
+
+
+def by_word(of: tuple) -> dict:
     index = defaultdict(list)
     for at, record in enumerate(of):
         for word in _words(record.conclusions[0]):
@@ -107,13 +111,15 @@ def _words(thought: ClauseThought) -> set[str]:
             if word.part_of_speech in {"noun", "proper_noun", "adjective"}}
 
 
-def bearing_on(asked: ClauseThought, told: Iterable[ClauseThought] = ()) -> tuple:
+def bearing_on(asked: ClauseThought, told: Iterable[ClauseThought] = (),
+               known: tuple | None = None, index: dict | None = None) -> tuple:
     """The records that may bear on a question: they share a thing with it, with what people told of
-    that thing (``told``), or with one another."""
-    known = records()
+    that thing (``told``), or with one another. Out of the developers' own, or of others given with
+    their ``index`` by word."""
+    known = records() if known is None else known
     if not known:
         return ()
-    index, words, near = _by_word(known), _words(asked), set()
+    index, words, near = _by_word(known) if index is None else index, _words(asked), set()
     told = [_words(t) for t in told]
     for _ in range(_ROUNDS):
         words |= {w for one in told if one & words for w in one}
@@ -125,12 +131,13 @@ def bearing_on(asked: ClauseThought, told: Iterable[ClauseThought] = ()) -> tupl
     return tuple(known[at] for at in sorted(near))
 
 
-def against(told: ClauseThought) -> ClauseThought | None:
-    """What the developers' data say instead of what was told; ``None`` where they do not
-    contradict it (they say nothing of it, or tell something else besides)."""
+def against(told: ClauseThought, near: tuple | None = None) -> ClauseThought | None:
+    """What the developers' data (or the records ``near`` it) say instead of what was told;
+    ``None`` where they do not contradict it (they say nothing of it, or tell something else
+    besides)."""
     from debilgi.language.semantic_graph import moves_on_records
 
-    near = bearing_on(told)
+    near = bearing_on(told) if near is None else near
     if not near or told.clause_kind != "statement" or "guess" in told.evidence:
         return None
     kind, instead = moves_on_records(
