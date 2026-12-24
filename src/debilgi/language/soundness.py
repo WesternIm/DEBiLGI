@@ -811,6 +811,12 @@ def _may_be_hers(word) -> bool:
         form_key(word.surface) in book.said)
 
 
+def seldom_of_a_thing(doing: str) -> bool:
+    from debilgi.language import loose_reading
+
+    return loose_reading.seldom_of_a_thing(doing)
+
+
 def _by_build(thought, tokens, every, names=frozenset()):
     """What the order of the words and the forms around a thought make of it."""
     from debilgi.language.structured_utterance import _SUBORDINATE_MARKERS
@@ -843,7 +849,7 @@ def _by_build(thought, tokens, every, names=frozenset()):
             yield "likened"  # «раньше деньги кончатся, чем …»
         if thing is None and acted is None and _twin(subject) and doing != "" and (
                 thought.predicate.lemma != "быть") and _takes(thought.predicate) and set(roles) <= {
-                    "subject", "manner"}:
+                    "subject", "manner"} and not seldom_of_a_thing(thought.predicate.lemma):
             yield "doer_may_be_the_thing"  # «скрин закрасил», «одеяло не отнимает»
         if ahead is not None and words[i] in names and (
                 ahead.part_of_speech == "noun") and any(
@@ -1772,5 +1778,7 @@ def _by_line(thought, structure, clause, among_others: bool, beside, names=froze
         yield "cut_off"
     if (thing is None and (thought.predicate.lemma != "быть") and _twin(subject) and _takes(
             acted.head if acted is not None else thought.predicate) and at is not None and (
-            doing is not None and doing < at or features.get("number") == "plural")):
+            doing is not None and doing < at or features.get("number") == "plural"
+            and not (features.get("tense") != "past" and seldom_of_a_thing(
+                thought.predicate.lemma)))):
         yield "doer_may_be_the_thing"  # «книги читали», «не понял смысл», «использовать порох»

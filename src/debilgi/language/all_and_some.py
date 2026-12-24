@@ -55,7 +55,7 @@ def _kind(lemma: str) -> tuple:
 
 
 def _what(thought: ClauseThought) -> tuple | None:
-    """What is told of the thing, by itself: «любят рыбу» of cats and of Рекс is one and the same."""
+    """What is told of the thing, by itself: «любят рыбу» of cats and of Рекс is the same."""
     rest = [d for d in thought.dependencies if d.role != "subject"]
     if any(d.role in {"unread", "condition", "cause", "time"} for d in rest):
         return None

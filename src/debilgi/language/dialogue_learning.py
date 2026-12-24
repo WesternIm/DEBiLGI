@@ -3795,6 +3795,10 @@ class DialogueStructureLearning:
         # back (what the asker knows of it); otherwise the question stands alone.
         definition = goal.kind == "answer_slot" and goal.question_word in {"кто", "что"} and (
             bool(planning.proposals))
+        from debilgi.language.loose_reading import everyone_says
+
+        if not definition and everyone_says(topic):
+            return ()  # («Что день?»: nobody asks what a word of every day is)
         guessed = None
         if not definition:
             # (Я7) what the word may be, from where it stands in this turn and the words of
