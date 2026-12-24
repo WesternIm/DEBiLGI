@@ -14,8 +14,8 @@ words never met (``LanguageMarks.roles``). «Not» and time are marks too.
 
 One code for every language: a new one needs lines, not code. No neural model and no dictionary of
 the new language: counts, and how far each kind of mark can be trusted, found on lines set aside.
-Offline for now, like ``english_reading``: the agent's mouth still speaks Russian only, so nothing
-in the live reply path calls this (``scripts/offline/marks_bench.py`` does).
+In talk it reads what is said in another language (``tongues.py``); the agent's mouth still speaks
+Russian only. ``scripts/offline/marks_bench.py`` measures it.
 """
 
 from __future__ import annotations
@@ -101,6 +101,7 @@ class Clause:
     sure: float = 1.0
     state: bool = False  # the doing is what someone is («ты добрый», «ты добрый человек»)
     kinds: tuple[str, ...] = ()  # of a state: what stands before it («добрый» человек)
+    act: str | None = None  # the concept done, where the same word also names what someone is
 
 
 # --- Russian, the language the agent reads already: its own table of marks -----------------
@@ -234,10 +235,11 @@ def _line(text: str) -> _Line:
 
 
 def _match(lines: list[_Line], tellings: list[Telling], frequent: set[str], forms: _Forms
-           ) -> list[tuple[str, str, float]]:
+           ) -> list[tuple[int, int, str, float]]:
     """Which word of a line says which word of its telling, found by going round: words that keep
     meeting are likely the same, words with the same marks likely have the same role. Fills each
-    line's labels (role, sureness) and returns what each word said: (form, concept, sureness)."""
+    line's labels (role, sureness) and returns what each word said: (line, place, concept,
+    sureness)."""
     seen = []
     for line, telling in zip(lines, tellings, strict=True):
         shown = []
@@ -272,9 +274,8 @@ def _match(lines: list[_Line], tellings: list[Telling], frequent: set[str], form
             if turn:
                 for row, (start, marks) in enumerate(shown):
                     for column, (c, r) in enumerate(sources):
-                        weight = math.log(says[c, start]) + sum(
-                            (_BLEND / 2 if m[0] == "end" else _BLEND) * math.log(shows[r, m])
-                            for m in marks)
+                        shown_by = shows[r]
+                        weight = says[c, start] + sum([shown_by[m] for m in marks])
                         table[row, column] *= math.exp(weight)
             table += 1e-12
             # each word says one thing; what a line says, some word of it says, and about one;
@@ -295,12 +296,14 @@ def _match(lines: list[_Line], tellings: list[Telling], frequent: set[str], form
                     for m in marks:
                         mark[r, m] += share
         # a word says one concept as much as a concept has one word, so both sides are asked
-        says = {(c, f): (v + 0.005) / (concept[c] + 0.05) * (v + 0.005) / (form[f] + 0.05)
+        says = {(c, f): math.log(
+            (v + 0.005) / (concept[c] + 0.05) * (v + 0.005) / (form[f] + 0.05))
                 for (c, f), v in pair.items()}
-        shows = {(r, m): ((mark[r, m] + 0.9 * chance[m] / total) / (role[r] + 0.9))
-                 / (chance[m] / total) for r in role for m in chance}
+        shows = {r: {m: (_BLEND / 2 if m[0] == "end" else _BLEND) * math.log(
+            ((mark[r, m] + 0.9 * chance[m] / total) / (role[r] + 0.9)) / (chance[m] / total))
+            for m in chance} for r in role}
     said = []
-    for line, (sources, _), table in zip(lines, seen, found, strict=True):
+    for n, (line, (sources, _), table) in enumerate(zip(lines, seen, found, strict=True)):
         line.labels = [None] * len(line.tokens)
         for row, index in enumerate(line.spoken):
             column = int(table[row].argmax())
@@ -310,8 +313,54 @@ def _match(lines: list[_Line], tellings: list[Telling], frequent: set[str], form
             elif role_said != "?":
                 line.labels[index] = (role_said, sure)
             if role_said != _NOTHING:
-                said.append((line.tokens[index].casefold(), sources[column][0], sure))
+                said.append((n, index, sources[column][0], sure))
     return said
+
+
+def _alike(one: str, other: str) -> int:
+    """How many first letters are the same."""
+    return next((n for n, (a, b) in enumerate(zip(one, other, strict=False)) if a != b),
+                min(len(one), len(other)))
+
+
+def _untangled(lines: list[_Line], tellings: list[Telling],
+               found: list[tuple[int, int, str, float]], helpers: set[str]
+               ) -> list[tuple[int, int, str, float]]:
+    """What each word said, after a line where a word said what another word of it nearly always
+    says is set right: the concept is left to that word («who»), and the one that is now without
+    any is given what nobody else in the line says («write»)."""
+    votes: dict = defaultdict(Counter)
+    for n, at, concept, sure in found:
+        votes[lines[n].tokens[at].casefold()][concept] += sure
+    own = {form: c.most_common(1)[0][0] for form, c in votes.items()
+           if form not in helpers and c.most_common(1)[0][1] > _AGAIN
+           and 2 * c.most_common(1)[0][1] > c.total()}
+    said: dict = defaultdict(dict)
+    for n, at, concept, sure in found:
+        if lines[n].tokens[at].casefold() not in helpers:
+            said[n][at] = (concept, sure)
+    for n, line in enumerate(lines):
+        mine, roles = said[n], dict(tellings[n].words)
+        free = []
+        for at, (concept, sure) in sorted(mine.items()):
+            if own.get(line.tokens[at].casefold()) == concept:
+                continue
+            owner = next((i for i in line.spoken if i != at and own.get(
+                line.tokens[i].casefold()) == concept), None)
+            if owner is not None:
+                mine[owner] = (concept, sure)
+                line.labels[owner] = (roles.get(concept) or "small", sure)
+                del mine[at]
+                free.append(at)
+        told = {c for c, _ in mine.values()}
+        left = [c for c, r in tellings[n].words if r not in {None, "small"} and c not in told]
+        for at in free:
+            line.labels[at] = None
+            if len(free) == len(left) == 1:
+                mine[at] = (left[0], 1.0)
+                line.labels[at] = (roles[left[0]], 1.0)
+    return [(n, at, concept, sure)
+            for n, words_said in said.items() for at, (concept, sure) in words_said.items()]
 
 
 def _start(word: str) -> str:
@@ -330,6 +379,9 @@ class _Forms:
                                 if len(form) > size + 1)
         least = max(3, len(known) // 200)
         self._ends = {end for end, n in ends.items() if n >= least} | {""}
+        # an ending met on a word that was also met without it: it surely is one
+        self._joined = {form[len(word):] for form in known for word in (
+            form[:-size] for size in range(1, 5)) if len(word) > 1 and word in known} | {""}
         parent = {form: form for form in forms}
 
         def top(form: str) -> str:
@@ -362,6 +414,8 @@ class _Forms:
         if size < 2 or not short and all(rests) and (
                 size == 2 or size == 3 and min(map(len, rests)) < 2):
             return 0
+        if size == 2 and not short and not all(rest in self._joined for rest in rests):
+            return 0  # («an» is no beginning of «anna», nor «to» of «tom»)
         return size if all(self._ending(rest) for rest in rests) else 0
 
 
@@ -430,6 +484,7 @@ class LanguageMarks:
         self.helpers: set[str] = set()  # words of the lesson with no meaning of their own
         self._deeds: set[str] = set()  # the concepts told as a doing
         self._nobody = _NOBODY
+        self._not: _Cues | None = None
         self._denies: set[str] = set()  # the concept that turns a line round («не»)
         self._by_word = False  # it is always a word that turns it
         self._little: set[str] = set()  # the concepts that only help others («не»)
@@ -544,18 +599,28 @@ class LanguageMarks:
         """What each word of the lesson means, and the words with no meaning of their own: met
         with a new one in every line, they only help the others («does», «сатып» of «сатып
         алды»)."""
-        votes: dict = defaultdict(Counter)
-        surely: dict = defaultdict(set)
-        for form, concept, sure in _match(lines, tellings, self.frequent, self.forms):
-            votes[form][concept] += sure
-            if sure > _CERTAIN:
-                surely[form].add(concept)
         met = Counter(t.casefold() for line in lines for t in line.tokens if _spoken(t))
-        for form, concepts in votes.items():
-            concept, best = concepts.most_common(1)[0]
-            if met[form] >= _OFTEN and best < _STEADY * met[form] and best < _AGAIN:
+
+        def counted(found) -> dict:
+            votes: dict = defaultdict(Counter)
+            for n, at, concept, sure in found:
+                votes[lines[n].tokens[at].casefold()][concept] += sure
+            return votes
+
+        found = _match(lines, tellings, self.frequent, self.forms)
+        for form, concepts in counted(found).items():
+            best = concepts.most_common(1)[0][1]
+            if met[form] >= _OFTEN and best < _STEADY * met[form] and best < max(
+                    _AGAIN, _STEADY / 2 * met[form]):
                 self.helpers.add(form)
-            elif best > _MEANT * concepts.total():
+        found = _untangled(lines, tellings, found, self.helpers)
+        surely: dict = defaultdict(set)
+        for n, at, concept, sure in found:
+            if sure > _CERTAIN:
+                surely[lines[n].tokens[at].casefold()].add(concept)
+        for form, concepts in counted(found).items():
+            concept, best = concepts.most_common(1)[0]
+            if best > _MEANT * concepts.total():
                 self.means[form] = concept
                 self._senses[form] = surely[form] | {concept}
 
@@ -664,8 +729,12 @@ class LanguageMarks:
                      ) -> tuple[set, set]:
         """The marks «not» and time can sit in: inside and at the end of the doing, and in the
         frequent words of the line."""
+        own = {t.casefold() for t in tokens if (said := self.means.get(t.casefold()))
+               and said not in self._little and t.casefold() not in self.helpers}
+        # a word with a sense of its own («milk») says neither, however often it was denied
         small = {("word", t.casefold()) for t in tokens
-                 if t.casefold() in self.frequent or t.casefold() in self.helpers}
+                 if (t.casefold() in self.frequent or t.casefold() in self.helpers)
+                 and t.casefold() not in own}
         # a helper keeps its sense in another form («değil», «değilsin»)
         small |= {("word", helper) for t in tokens for helper in self.helpers
                   if self._helping(t) and self.forms.shared(t.casefold(), helper) > 2}
@@ -673,7 +742,8 @@ class LanguageMarks:
             return small, small
         word = tokens[doing].casefold()
         # «not» may be a word of its own («емес», «değil»): any word met only in such lines is
-        begins = {("begins", t.casefold()[:4]) for t in tokens if len(t) > 2}
+        begins = {("begins", t.casefold()[:4]) for t in tokens
+                  if len(t) > 2 and t.casefold() not in own}
         # ... and in the doing itself, where it is one: what someone is holds no «not» in it
         inside = set() if state else {("in", word[a:a + size]) for size in (1, 2, 3)
                                       for a in range(2, len(word) - size + 1)}
@@ -682,6 +752,8 @@ class LanguageMarks:
 
     def _fit_whole(self, lines, tellings) -> None:
         negation, time = [], []
+        turned: dict = defaultdict(set)  # a doing's form → whether it was denied where it was met
+        timed: dict = defaultdict(set)  # … → the times it was told in
         for line, telling in zip(lines, tellings, strict=True):
             doing = next((i for i, label in enumerate(line.labels)
                           if label and label[0] in _VERBAL), None)
@@ -689,7 +761,51 @@ class LanguageMarks:
             negation.append((inside, "not" if telling.negated else "yes"))
             if telling.tense:
                 time.append((end, telling.tense))
+            # a doing may be told by two words («сатып алды»), and either may be the one read as it
+            for token, label in zip(line.tokens, line.labels, strict=True):
+                if label and label[0] in _VERBAL and not telling.state:  # (a state holds no «not»)
+                    turned[token.casefold()].add(telling.negated)
+                    if telling.tense:
+                        timed[token.casefold()].add(telling.tense)
         self._not, self._time = _Cues(negation), _Cues(time)
+        self._turned = {form: next(iter(ways)) for form, ways in turned.items() if len(ways) == 1}
+        self._timed = {form: next(iter(times)) for form, times in timed.items() if len(times) == 1}
+        self._put_in = self._what_turns()
+
+    def _what_turns(self) -> set[tuple[str, str]]:
+        """What stands in a denied doing where a plain one has something else, or nothing, seen
+        on two forms of one doing that are otherwise alike («жеді», «жемеді»: «ме» for nothing;
+        «тапты», «таппады»: «пад» for «т»)."""
+        found = set()
+        for form, denied in self._turned.items():
+            for plain, other in self._turned.items():
+                if not denied or other or self.means.get(plain) is None or (
+                        self.means.get(form) != self.means[plain]):
+                    continue
+                alike = _alike(form, plain)
+                left, right = form[alike:], plain[alike:]
+                after = _alike(left[::-1], right[::-1])
+                cut, instead = left[:len(left) - after], right[:len(right) - after]
+                if alike > 1 and after and 0 < len(cut) <= _LETTERS + 1:
+                    found.add((cut, instead))
+        return found
+
+    def _is_turned(self, doing: str, marks: set) -> bool:
+        """Whether a doing is denied: as its form was met; or as a met one with what turns it put
+        in or taken out; or by the mark that says most."""
+        word = doing.casefold()
+        if word in self._turned:
+            return self._turned[word]
+        for cut, instead in self._put_in:
+            for at in range(2, len(word)):
+                for here, there, denied in ((cut, instead, False), (instead, cut, True)):
+                    if word.startswith(here, at) and self._turned.get(
+                            word[:at] + there + word[at + len(here):]) is denied:
+                        return not denied
+        if self._put_in:  # a letter beside it says nothing by itself
+            marks = {m for m in marks if m[0] != "in" or any(m[1] in cut
+                                                             for cut, _ in self._put_in)}
+        return self._not.strongest(marks) == "not"
 
     # reading
 
@@ -730,6 +846,10 @@ class LanguageMarks:
                         (self._takes[deed, role] for deed in deeds), default=0))
                         for role in self.roles_known]
                     share = share / share.sum()
+                if self._only_denies(token):
+                    share = share * [0.0 if role in _VERBAL else 1.0 for role in self.roles_known]
+                    share = share / share.sum() if share.sum() else self._shares(
+                        tokens, index, doings)
                 shares.append(share)
                 result.append(token)
         agreed = self._agreed(shares)
@@ -791,9 +911,18 @@ class LanguageMarks:
             # among the doings alone a shorter beginning is enough («же-ді», «же-йді»)
             concept = self._nearest(word, {form: said for form, said in self.means.items()
                                            if said in self._deeds}, short=True)
+        if concept is None:
+            # a word that asks is short and takes the endings of what it asks for («не», «нені»)
+            asks = {self.means[form] for form in self._asks if form in self.means
+                    and word.startswith(form) and len(word) - len(form) in {1, 2}
+                    and self.forms._ending(word[len(form):])}
+            concept = next(iter(asks)) if len(asks) == 1 else None
         if role == "doing" and concept is not None and concept not in self._deeds:
             deeds = self.senses(word) & self._deeds
-            return next(iter(deeds)) if len(deeds) == 1 else concept
+            # («sell» is nearer to «seller», but what is done is «sold»)
+            return next(iter(deeds)) if len(deeds) == 1 else self._nearest(word, {
+                form: said for form, said in self.means.items() if said in self._deeds
+            }, short=True) or concept
         return concept
 
     def _nearest(self, word: str, means: dict[str, str], *, short: bool = False) -> str | None:
@@ -849,16 +978,28 @@ class LanguageMarks:
                 r != "doing" or w == doing)):
             return None
         tokens = self.words(line)
-        state = self.concept(doing, "doing") in self.states
+        state, act = self.concept(doing, "doing") in self.states, None
+        if state and any(r in {"what", "to", "from"} for _, r in said):
+            # to be something is done to nothing: «what does mother cook» is no «mother is a cook»
+            acts = self.senses(doing) & self._deeds - self.states
+            act = next(iter(acts)) if len(acts) == 1 else None
+            state = act is None
         inside, end = self._whole_marks(tokens, tokens.index(doing), state)
         said, kinds = apart(said, doing, state)
         return whole_clause(Clause(
-            doing, said, state=state, kinds=kinds,
+            doing, said, state=state, kinds=kinds, act=act,
             # a word matched to «not» itself says it, however few the lines it was met in
-            negated=not self._by_word and self._not.strongest(inside) == "not" or any(
+            negated=not self._by_word and (
+                self._not.strongest(inside) == "not" if state
+                else self._is_turned(doing, inside)) or any(
                 w != doing and self.concept(w) in self._denies for w in spoken),
-            tense=None if state else self._time.say(end),
+            tense=None if state else self._timed.get(doing.casefold()) or self._time.say(end),
             asking="?" in tokens, sure=min(sure for _, _, sure in found)))
+
+    def _only_denies(self, word: str) -> bool:
+        """Whether a word is there to say «not» and says no more («емессің»)."""
+        return self._not is not None and len(word) > 2 and self._not.cues.get(
+            ("begins", word.casefold()[:4]), (0, ""))[1] == "not" and self.concept(word) is None
 
     def _helping(self, word: str) -> bool:
         """A helper of the lesson, or another form of one («емес», «емессің»)."""
@@ -967,8 +1108,11 @@ def scene(clause: Clause, lexeme_of, openings: dict[str, str], place=None
         owner, kinds = (), []
     if owner or kinds:
         return None  # a word that belongs to nothing here: the line says more than is read
+    done = lexeme_of(clause.doing, "doing")
+    if clause.act:
+        done = replace(done, lemma=clause.act)
     return ClauseThought(
-        predicate=replace(lexeme_of(clause.doing, "doing"), features=(
+        predicate=replace(done, features=(
             ("tense", clause.tense),) if clause.tense else ()),
         dependencies=tuple(dependencies), negated=clause.negated,
         clause_kind="question" if clause.asking else "statement", focus_role=focus,

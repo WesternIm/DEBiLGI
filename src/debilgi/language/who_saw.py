@@ -64,6 +64,7 @@ class Line:
     denied: bool = False
     another: bool = False                    # («Петя … Оле, что …»: by someone else)
     said: str = ""
+    about: frozenset[str] = frozenset()      # «не видела, куда Глеб положил деньги»: of which line
 
 
 @dataclass(frozen=True)
@@ -118,11 +119,39 @@ def _as_line(said: str) -> Line:
             to, another = _told_to(first)
             return Line((), words, _verbs(_WORD.findall(first)), to, told, another=another,
                         denied=any(w.casefold() == "не" for w in _WORD.findall(first)))
+    if of_it := _of_the_told(said):
+        return of_it
     if verbs and lemmas & {"это", "этот"} and len(words) <= 7:
         names = tuple(filter(_one_of_people, words))
         return Line((), names, verbs, of_it=verbs[-1],
                     denied=any(w.casefold() == "не" for w in words))
     return Line(_read(said), words, verbs)
+
+
+_SEEN_WHERE = re.compile(r"(.+?),\s+(?:куда|где|как|откуда)\s+(.+?)[.!…]*", re.IGNORECASE)
+
+
+def _of_the_told(said: str) -> Line | None:
+    """«Мария вышла и не видела»: what it was, was told just before, for one can not see nothing;
+    «Вера не видела, куда Глеб положил деньги»: that is said here."""
+    clause, about = said, frozenset()
+    if (parts := _SEEN_WHERE.fullmatch(said)) is not None:
+        clause, about = parts[1], _lemmas(parts[2])
+    words = tuple(_WORD.findall(clause))
+    if not words or words[-1].casefold() in {"это", "этого"}:
+        return None
+    last = DEFAULT_MORPHOLOGY.best(words[-1].casefold())
+    if last is None or last.part_of_speech != "verb" or "tran" not in last.grammemes or (
+            len(words) < 2):
+        return None
+    denied = words[-2].casefold() == "не"
+    if not denied and not about:
+        return None  # («Петя сидел и ел»)
+    first = re.match(r"(.+?),?\s+(?:и|а потому|поэтому)\s+(?:ничего\s+|этого\s+)?не\s+\S+$",
+                     clause.strip(" .!…"))
+    names = tuple(filter(_one_of_people, words))
+    return Line(_read(f"{first[1]}.") if first else (), names, _verbs(words), of_it=last.lemma,
+                denied=denied, about=about) if names else None
 
 
 def _one_of_people(word: str) -> bool:
@@ -348,12 +377,16 @@ def seen_by(who: str, lines: Sequence[Line], lesson: Lesson, doubt: str = ""
     after it, or with what they may have ``found`` by it («подглядела»)."""
     there, mind, last = _There(lesson), [], ()
     for at, line in enumerate(lines):
-        if line.of_it is not None:
+        if line.of_it is not None and (line.of_it in lesson.sees or not line.thoughts):
             if line.of_it not in lesson.sees and doubt == "found" and any(
                     _same(n, who) for n in line.names):
                 mind = [(i, t) for i in range(at) for t in lines[i].thoughts]
             if line.of_it in lesson.sees and any(_same(n, who) for n in line.names):
-                mind = [m for m in mind if m not in last] + ([] if line.denied else list(last))
+                of = tuple((i, t) for i in range(at) for t in lines[i].thoughts if len(
+                    line.about & _lemmas(lines[i].said)) > 1) if line.about else last
+                mind = [m for m in mind if m not in of] + ([] if line.denied else list(of))
+            for thought in line.thoughts:  # («была в другой комнате …»)
+                there.goes(thought)
             continue
         if line.content:
             if (lesson.told(line) or doubt == "found" and not line.denied) and any(
@@ -587,7 +620,7 @@ def _may_mean(case, lesson: Lesson):
     for base in ways:
         yield base
         for line in lines:
-            if line.of_it is not None:
+            if line.of_it is not None and (line.of_it in lesson.sees or not line.thoughts):
                 yield replace(base, sees=base.sees | {line.of_it})
             elif line.content:
                 yield from (replace(base, tells=base.tells | {v}) for v in line.verbs)

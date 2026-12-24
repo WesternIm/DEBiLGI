@@ -43,7 +43,8 @@ _NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
 _SENTENCE = re.compile(
     r"(?:(?<=[!?…])|(?<=[^\W\d_]{2}[.])|(?<=[^\W_]\s\d[.])|(?<=[^\W_]\s\d\d[.])"
     r"|(?<=[^\W_]\s\d{4}[.]))\s+(?!(?<=\d[.]\s)\d)"  # «5. 45» is one number
-    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])")  # «… 2026 г. Оплата …»
+    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])"  # «… 2026 г. Оплата …»
+    r"|(?:(?<=[)»”\"][.])|(?<=г[.][.]))\s+(?=[«А-ЯЁA-Z])")  # «… (1288). Регион …»
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
                     "participle", "adverb"})
@@ -254,6 +255,8 @@ def of_several(text: str, thoughts, read, analyze) -> tuple:
 def _told_of_each(text: str, read, lines, things, doing) -> tuple:
     """The thoughts of the line with one thing at a time, ``doing`` put in the form it has when
     one does it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
     found = []
     for line, thing in zip(lines, things, strict=True):
         if doing is not None:
@@ -261,6 +264,11 @@ def _told_of_each(text: str, read, lines, things, doing) -> tuple:
         thoughts = read(line) if line else ()
         if len(thoughts) != 1:
             return ()
+        if doing is not None and thoughts[0].predicate.lemma != doing.lemma and any(
+                r.lemma == doing.lemma for r in DEFAULT_MORPHOLOGY.parse_word(
+                    thoughts[0].predicate.surface)):  # («стоит» of «стоять», as «стоят» was)
+            thoughts = (replace(thoughts[0], predicate=replace(
+                thoughts[0].predicate, lemma=doing.lemma)),)
         found.append((thoughts[0], [
             d.role for d in thoughts[0].dependencies
             if d.argument.head.surface.casefold() == thing.surface.casefold()]))
@@ -282,7 +290,14 @@ def _told_of_each(text: str, read, lines, things, doing) -> tuple:
     if doing is not None and doing.lemma.endswith(("ся", "сь")) and not any(
             dict(d.argument.head.features).get("case") == "instrumental"
             and not d.argument.preposition for d in one.dependencies):
-        return ()  # «Петя и Оля поженились» is told of the two together, «являются газами» of each
+        # «Петя и Оля поженились» is told of the two together, «являются газами» of each; things
+        # that no one is hardly do it to one another («собор и ратуша возводились»)
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled() or any(dict(
+                t.grammatical_features).get("animacy") != "inanimate" for t in things):
+            return ()
+        each = tuple(replace(t, evidence=(*t.evidence, "guess")) for t in each)
     if one.clause_kind == "question":
         asked = together(each, here[0]) if all(
             t.clause_kind == "question" and t.focus_role == one.focus_role != here[0]

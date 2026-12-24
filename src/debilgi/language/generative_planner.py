@@ -336,6 +336,25 @@ def _offered_question(structure) -> ClauseThought | None:
                    evidence=tuple(e for e in one.evidence if e != "alternative"))
 
 
+def _whether_it_is(context: ReplyContext) -> ClauseThought | None:
+    """«Рома врач?»: whether one is that; the word order of asking takes the place of a verb."""
+    from debilgi.config import thought_asking_enabled
+    from debilgi.language.semantic_graph import _ME, _YOU, _about, read_thoughts
+
+    if not thought_asking_enabled():
+        return None
+    text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
+    asked = read_thoughts(text, perspective="user")
+    if len(asked) != 1 or asked[0].clause_kind != "question" or asked[0].negated or (
+            asked[0].predicate_class != "copular") or asked[0].focus_role is not None or (
+            "guess" in asked[0].evidence) or _about(asked[0], _ME) or _about(asked[0], _YOU) or {
+            d.role for d in asked[0].dependencies} != {"subject", "predicate_complement"} or any(
+            d.argument.head.part_of_speech not in {"noun", "adjective"}
+            for d in asked[0].dependencies):
+        return None
+    return asked[0]
+
+
 def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     """Bind an epistemic assertion to the unfilled query, without asserting its body."""
     from debilgi.language.semantic_graph import parse_proposition
@@ -480,7 +499,8 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     from debilgi.language.semantic_graph import asked_price
 
     if (being := asked_whole(context) or asked_of_order(context) or asked_price(context) or (
-            _whether_nobodys(context) if not goal.question_word else None)) is not None:
+            _whether_nobodys(context) or _whether_it_is(context)
+            if not goal.question_word else None)) is not None:
         # (being) «Петя дома?», «Кому скучно?»: understood whole, and retold so
         question, read_whole = replace(being, evidence=(*being.evidence, "read_whole")), True
     condition = None
@@ -1967,6 +1987,135 @@ def plan_from_evidence(
     *,
     explore_meanings: bool = False,
 ) -> PlanningResult:
+    planned = _plan_from_evidence(context, analyses, explore_meanings=explore_meanings)
+    if context.asked is not None:
+        planned = _as_asked(context, planned)
+    from debilgi.config import thought_asking_enabled
+
+    goal = reader_goal(context.structure)
+    asks = context.structure is not None and any(
+        c.clause_kind == "question" for c in context.structure.clauses)
+    if thought_asking_enabled() and asks and context.claim_result is not None and not any(
+            p.plan.status == "inform" for p in planned.proposals) and (
+            known := _plan_on_records(replace(context, claim_result=None), goal)):
+        # (whatever else the question looked like, what was told here answers it)
+        return PlanningResult(planned.objective, known, known[0].premises, ())
+    if asks and thought_asking_enabled() and _wants_a_number(context):
+        # («Сколько стран содержат …?» is not answered by «Амазония содержит …»)
+        planned = replace(planned, proposals=tuple(
+            p for p in planned.proposals if p.operation != "retrieve_proposition"
+            or _tells_a_number(p.plan.claim)))
+    if not any(p.plan.status == "inform" for p in planned.proposals) and (
+            shown := _plan_shown(context, goal)):
+        objective = planned.objective if planned.objective.kind in {"slot", "polar"} else replace(
+            planned.objective, kind="slot")
+        return PlanningResult(objective, shown, shown[0].premises, ())
+    return planned
+
+
+def _wants_a_number(context: ReplyContext) -> bool:
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.reckoning.asked import asks_how_many
+
+    asked = read_thoughts(context.written_prompt or context.prompt, perspective="user")
+    return len(asked) == 1 and asked[0].clause_kind == "question" and asks_how_many(asked[0])
+
+
+def _tells_a_number(claim: ClauseThought) -> bool:
+    return any(w.part_of_speech == "number" or w.surface[:1].isdigit() or dict(
+        w.features).get("count") for d in claim.dependencies
+        for w in (d.argument.head, *d.argument.modifiers))
+
+
+def _as_asked(context: ReplyContext, planned: PlanningResult) -> PlanningResult:
+    """(``DEBILGI_THOUGHT_ASKING``) What was planned to the question a line was heard as, and where
+    nothing answers it, the told line that has the answer in it word for word; where there are
+    things to choose from, the one of them that it names."""
+    from debilgi.language import asking
+    from debilgi.language.loose_reading import LOOSE
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.reckoning.written import as_answer
+
+    asked, goal = context.asked, reader_goal(context.structure)
+
+    def said(text: str, premises=()) -> PlanningResult:
+        claim = as_answer(text)
+        plan = DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (
+            SemanticEvidence(context.source_event_id or "current_turn", "told_line",
+                             asked.told.line if asked.told else asked.line, claim), *premises))
+        objective = planned.objective
+        return PlanningResult(objective if objective.kind in {"slot", "polar"} else replace(
+            objective, kind="slot"), (plan,), plan.premises, ())
+
+    found = next((p for p in planned.proposals if p.operation == "infer_on_records"
+                  and p.plan.status == "inform" and "guess" not in p.plan.claim.evidence), None)
+    if asked.options:
+        for text in (*((_named_in(found.plan.claim),) if found else ()),
+                     *((asked.told.answer,) if asked.told else ())):
+            if (option := asking.chosen(asked, text)) is not None:
+                return said(f"{option.mark} {option.text}", found.premises if found else ())
+        if (option := _that_is_so(context)) is not None:
+            return said(f"{option.mark} {option.text}")
+    if asked.told is not None and not any(
+            p.plan.status == "inform" and ("guess" not in p.plan.claim.evidence or any(
+                # («вася пошёл школа»: what it was taken to say, not the line over again)
+                LOOSE in t.evidence for t in read_thoughts(asked.told.line, perspective="user")))
+            for p in planned.proposals) and not _is_no_more(context, asked.told.line):
+        return said(asked.told.line.strip())
+    return planned
+
+
+def _is_no_more(context: ReplyContext, line: str) -> bool:
+    """Whether what a told line says is so no longer after what was told since."""
+    from debilgi.language.aftermath import lived_through
+    from debilgi.language.semantic_graph import standing_facts
+
+    records = [r for r in context.meaning_records if r.kind == "fact"]
+    told = tuple(t for r in sorted(records, key=lambda r: _told_order(
+        (r.told_last or (r.source_event_id,))[0])) for t in r.conclusions)
+    were, are = ({proposition_key(t) for t in standing_facts(facts)}
+                 for facts in (told, lived_through(told)))
+    at = {event for event, text in context.own_lines if line in text}
+    return any(k in were and k not in are for r in records if r.source_event_id in at
+               for k in map(proposition_key, r.conclusions))
+
+
+def _named_in(claim: ClauseThought) -> str:
+    words = []
+    for d in claim.dependencies:
+        if d.argument.head.part_of_speech == "as_said":  # («12 * 3 - 6 = 30»: what it comes to)
+            words.append(d.argument.head.surface.rpartition("=")[2])
+            continue
+        words += [m.surface for m in d.argument.modifiers] + [d.argument.head.surface] + [
+            m.surface for m in d.argument.postmodifiers]
+    return " ".join(words)
+
+
+def _that_is_so(context: ReplyContext):
+    """The one thing to choose from that is so when asked about by itself: «Рекс это зверь?»."""
+    yes, no = [], []
+    for option, text in zip(context.asked.options, context.asked.each, strict=False):
+        text = " ".join(part for part in (context.asked.before, text) if part)
+        alone = replace(context, prompt=text, written_prompt=text, turn_prompt=text,
+                        input_meaning=None, claim_result=None, asked=None)
+        got = _plan_on_records(alone, reader_goal(analyze_structured_utterance(text)))
+        found = next((p for p in got if p.plan.status == "inform"
+                      and "guess" not in p.plan.claim.evidence), None)
+        if found is not None:
+            (no if found.plan.claim.negated or "correction" in found.plan.claim.evidence
+             else yes).append(option)
+    if len(yes) == 1:
+        return yes[0]
+    left = [o for o in context.asked.options if o not in no]
+    return left[0] if not yes and len(left) == 1 and len(no) > 1 else None
+
+
+def _plan_from_evidence(
+    context: ReplyContext,
+    analyses: tuple[WordAnalysis, ...] = (),
+    *,
+    explore_meanings: bool = False,
+) -> PlanningResult:
     context = resolve_evidence_context(context)
     structure = context.structure
     goal, objective = reader_goal(structure), objective_for(structure)
@@ -2412,9 +2561,19 @@ def as_it_stands(context: ReplyContext) -> ReplyContext:
     if not thought_apply_enabled() or known is None or known.status != "Known" or not all(
             c.thought.predicate.lemma == "быть" for c in known.claims):
         return context
+    from debilgi.language import what_kind
     from debilgi.language.aftermath import lived_through
     from debilgi.language.canonical_claims import Unknown
+    from debilgi.language.semantic_graph import read_thoughts
 
+    if (of := next((t for t in read_thoughts(context.written_prompt or context.prompt,
+                                             perspective="user")
+                    if t.clause_kind == "question" and what_kind.asked_of(t)), None)) is not None:
+        # («Какого цвета Бернард?») that he is a swan does not say it
+        those = tuple(c for c in known.claims if what_kind.fits(of, c.thought))
+        if len(those) < len(known.claims):
+            return replace(context, claim_result=replace(known, claims=those) if those else Unknown(
+                known.query, reports=known.reports))
     told = tuple(t for _, t in sorted(
         ((r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions),
         key=lambda item: (_told_order((item[0].told_last or (item[0].source_event_id,))[0]),
@@ -2502,15 +2661,25 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     asked = context.written_prompt or context.prompt
     # (what signs leave open, or what an ability gives of the numbers shown, where that is asked)
     # (with what the person, or the developers, wrote before, where the turn asks for that)
-    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()),
-                            *(text for _, text in context.own_lines))) or answered(
-        asked) or abilities.answered(asked, context.dialogue_messages) or ledgers.answered(
-            asked, [text for _, text in context.own_lines], _unsure_word(context))
+    own = [text for _, text in context.own_lines]
+    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
+        asked) or abilities.answered(asked, context.dialogue_messages) or (
+            _in_shares(asked, own)) or ledgers.answered(asked, own, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
+def _in_shares(asked: str, before: list[str]) -> str | None:
+    from debilgi.config import thought_shares_enabled
+
+    if not thought_shares_enabled():
+        return None
+    from debilgi.reckoning import shares
+
+    return shares.answered(asked, before)
 
 
 def _unsure_word(context: ReplyContext) -> str:
@@ -2611,7 +2780,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language.being import of_being
 
     if any(_about(t, _ME) or _about(t, _YOU) and not (
-            counting or own_word_enabled() or not known and _not_the_doer(t, _YOU) or thought_being_enabled() and (
+            counting or own_word_enabled() or not known and _not_the_doer(t, _YOU)
+            or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)
                 # («Зачем я купил молоко?»: they told what for)
                 or t.focus_role in {"cause", "topic"} and purpose.asked(t) and any(
@@ -2689,7 +2859,33 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         held = [*sure, *held]
         moves = moves_on_records(asked[0], tuple(t for _, t in held), rules=rules,
                                  alike=alike if vectors is not None else None, single=single)
+        from debilgi.config import thought_asking_enabled
+
+        if moves[0][0] not in {"answer", "guess"} and thought_asking_enabled():
+            # (asking) told from the other side: «подарила Оле» is what «что получила Оля?» asks
+            from debilgi.language import views
+
+            turned = [(held[at][0], twin) for at, twin in views.twins(
+                asked[0], [t for _, t in held])]
+            seen_so = turned and moves_on_records(asked[0], tuple(
+                t for _, t in (*held, *turned)), rules=rules, single=single)
+            if seen_so and seen_so[0][0] == "answer":
+                moves, held = seen_so, [*held, *turned]
+        from debilgi.config import thought_loose_enabled
+
+        if moves[0][0] not in {"answer", "guess"} and thought_loose_enabled():
+            # (loose) «пкарь испёк пирог», «Что испёк пекарь?»: the word nobody knows may be this
+            from debilgi.language import writing
+
+            put = [(r, writing.as_asked(asked[0], t)) for r, t in held]
+            meant_so = put != held and moves_on_records(
+                asked[0], tuple(t for _, t in put), rules=rules, single=single)
+            if meant_so and meant_so[0][0] == "answer":
+                moves, held = (("guess", replace(meant_so[0][1], evidence=(
+                    *meant_so[0][1].evidence, "guess"))), *meant_so[1:]), put
     kind, thought = moves[0]
+    if kind == "cannot_be":
+        return _cannot_be(thought, held, goal)
     from debilgi.language.own_word import not_worth_saying, only_no
 
     only_denied = {at for at, text in context.own_lines if only_no(text)} if (
@@ -2895,6 +3091,60 @@ def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
         MessagePlan(goal, says, recalled=replace(denied, clause_kind="statement", evidence=()),
                     follow_up=replace(general, clause_kind="statement")),
         "tell_held_thought", tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(
+            t, evidence=(r.source_event_id,))) for r, t in on), goal.question_word),)
+
+
+def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
+    """(``DEBILGI_THOUGHT_LOOSE``) «Ты писал: «…».»: nothing understood answers, but the place in
+    what they told where this stands is clear, and it is shown as it was written."""
+    from debilgi.config import thought_loose_enabled
+    from debilgi.language import pointed
+
+    asked = (context.written_prompt or context.prompt).strip()
+    if not thought_loose_enabled() or not asked.endswith("?") or (
+            context.claim_result is not None and context.claim_result.status == "Known"):
+        return ()
+    line = pointed.place(asked, [text for _, text in context.own_lines])
+    if line is None:
+        return ()
+    at = next((event for event, text in context.own_lines if line in text), "told")
+    from debilgi.reckoning.written import as_answer
+
+    def told(text: str) -> ClauseThought:
+        return replace(as_answer(text), confidence=0.7, evidence=("shown", at))
+
+    claim = told(f"Ты написал «{line.strip().rstrip('.!…')}».")
+    plan = MessagePlan(goal, claim)
+    if (piece := pointed.piece(asked, line)) is not None:
+        # («Наверное, в 1968 году. Ты написал «…».»)
+        plan = MessagePlan(goal, told(f"{_unsure_word(context).capitalize()}, {piece}."),
+                           follow_up=claim)
+    return (DerivedPlan(plan, "show_place", (SemanticEvidence(
+        at, "told_line", line, claim),), goal.question_word),)
+
+
+def _cannot_be(asked, held, goal) -> tuple[DerivedPlan, ...]:
+    """«Это противоречит себе. Глеб бреет себя, если Глеб не бреет себя.»: what was told does not go
+    together whichever way it is, and the first of it is named."""
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
+    used = {e[len("answer_on:"):] for e in asked.evidence if e.startswith("answer_on:")}
+    on = [(r, t) for r, t in held if repr(proposition_key(t)) in used]
+    if not on:
+        return ()
+    from debilgi.language.whoever import told_of_each
+
+    each = told_of_each(asked, tuple(t for _, t in held))
+    named = next((one for rule, one in each if rule is on[0][1] and any(
+        d.role == "subject" and d.argument.head.lemma == a.argument.head.lemma
+        for d in one.dependencies for a in asked.dependencies if a.role == "subject")
+        and all(any(b.role == a.role and b.argument.head.lemma == a.argument.head.lemma
+                    for b in one.dependencies) for a in asked.dependencies)), on[0][1])
+    so = replace(next(iter(read_thoughts("Это противоречит себе.", perspective="user"))), evidence=(
+        "cannot_be", *(f"answer_on:{key}" for key in used)))
+    return (DerivedPlan(
+        MessagePlan(goal, so, follow_up=replace(named, clause_kind="statement")),
+        "infer_on_records", tuple(SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(
             t, evidence=(r.source_event_id,))) for r, t in on), goal.question_word),)
 
 

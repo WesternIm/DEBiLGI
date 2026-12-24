@@ -182,6 +182,22 @@ def thought_others_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_asking_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ASKING=1``: a request, a line with no end and a line with things to choose
+    from under it are heard as what they ask («Укажи столицу Кубы.», «Летучие мыши относятся к»;
+    ``language/asking.py``). Off: only questions ask."""
+    return thought_answer_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_ASKING", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_loose_enabled() -> bool:
+    """``DEBILGI_THOUGHT_LOOSE=1``: a line written wrong that anyone would understand («кот рыба
+    съел») is read by weighing its signs, and kept as a guess (``language/loose_reading.py``).
+    Off: a line whose signs do not agree is not read."""
+    return thought_rules_enabled() and thought_parts_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_LOOSE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_surprise_enabled() -> bool:
     """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
     person says after it confirms or refutes it, and the agent keeps the record of each way of
@@ -404,6 +420,22 @@ def thought_numbers_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_NUMBERS", "").strip().lower() in _ON
 
 
+def thought_shares_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SHARES=1``: numbers that are parts of others, equations, and what people
+    ask of them («20% от 50», «3x + 7 = 1», «цена выросла на 20%»; ``reckoning/shares.py``). Off:
+    only whole numbers are reckoned with."""
+    return thought_numbers_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_SHARES", "").strip().lower() in _ON
+
+
+def thought_tongues_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TONGUES=1``: a line in another language there is a lesson of
+    (``books/book.tongues.tsv``) is read into the same thought as a Russian one
+    (``language/tongues.py``). Off: only Russian is understood."""
+    return thought_loose_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TONGUES", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -607,26 +639,27 @@ def alternatives_enabled() -> bool:
 
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
-    "AMEND", "ANSWER", "APART", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
-    "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS",
-    "HEARD", "HOLDING",
-    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "NUMBERS", "ORDER", "OTHERS",
-    "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
-    "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TAUGHT", "TOPICS", "UNSAID",
-    "WEIGHT",
-    "WHOLE_LINE", "WIDE", "WONDER",
+    "AMEND", "ANSWER", "APART", "APPLY", "ASKING", "BEING", "BELIEFS", "CONCEPTS",
+    "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS", "EITHER", "EVENTS", "FILLERS",
+    "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS", "HEARD", "HOLDING", "IMAGE",
+    "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
+    "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
+    "RULES", "SAME_LINE", "SATIATION", "SCALES", "SELF", "SENSES", "SHARES", "SPEECH",
+    "SURPRISE", "TAUGHT", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
     "APART": ("LANGUAGE", "PARTS", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
+    "ASKING": ("LANGUAGE", "INFERENCE", "ANSWER"),
     "BEING": ("LANGUAGE", "PARTS"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),
     "DISPUTE": ("LANGUAGE", "FRAGMENTS"),
     "EAR": ("LANGUAGE",),
     "EARS": ("LANGUAGE",),
     "FRAGMENTS": ("LANGUAGE",),
+    "LOOSE": ("LANGUAGE", "PARTS", "RULES", "INFERENCE"),
     "GROUNDS": ("RECORD",),
     "GROW": ("LANGUAGE", "PARTS", "HEARD"),
     "GUESSES": ("LANGUAGE",),
@@ -640,7 +673,9 @@ THOUGHT_NEEDS = {
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
+    "SHARES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
     "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
+    "TONGUES": ("LANGUAGE", "PARTS", "RULES", "INFERENCE", "LOOSE"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),
     "WONDER": ("LANGUAGE",),

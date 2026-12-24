@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from debilgi.config import own_word_enabled
 from debilgi.language.abbreviations import (
@@ -18,7 +19,7 @@ from debilgi.language.abbreviations import (
 )
 from debilgi.language.addressing import DEFAULT_ADDRESSING
 from debilgi.language.entities import EntityAnalysis, EntityMention
-from debilgi.language.function_words import service_word_reason
+from debilgi.language.function_words import SAYS_WHERE, service_word_reason
 from debilgi.language.grammar import role
 from debilgi.language.lexicon import WordAnalysis
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, MorphologicalReading
@@ -29,9 +30,7 @@ from debilgi.language.tokenizer import normalize_chat_token, normalize_word
 from debilgi.language.valency import predicate_valency
 
 _CLAUSE_END = frozenset(".!?;…")
-_LOCATION_PREPOSITIONS = frozenset(
-    {"в", "во", "на", "над", "под", "за", "около", "возле", "внутри", "между"}
-)
+_LOCATION_PREPOSITIONS = frozenset(SAYS_WHERE) | {"во"}
 _SOURCE_PREPOSITIONS = frozenset({"из", "от", "с", "со"})
 _DESTINATION_PREPOSITIONS = frozenset({"к", "ко", "в", "во", "на"})
 _TOPIC_PREPOSITIONS = frozenset({"о", "об", "обо", "про"})
@@ -360,6 +359,24 @@ def _named_by_a_quality(tokens, readings):
                    grammemes=(one.grammemes - {"ADJF", "Qual"}) | {"NOUN", "Name", "anim"})
 
 
+def _set_before_a_thing(readings, alternatives, large) -> None:
+    """«позади дивана», «внутри коробки»: a word that says where by itself, or by a thing after
+    it in the genitive, is set by the thing when one stands there."""
+    for i, (said, after) in enumerate(pairwise(readings)):
+        if said is None or after is None or said.part_of_speech != "adverb":
+            continue
+        by_thing = next((a for a in alternatives[i] if a.part_of_speech == "preposition"), None)
+        whose = [a for a in alternatives[i + 1] if a.part_of_speech == "noun"
+                 and a.features().get("case") == "genitive"]
+        if by_thing is None or not whose or any(
+                "COMP" in a.grammemes for a in alternatives[i]) or i + 1 not in large and (
+                # («дома» is also «at home», but not behind «позади»)
+                after.part_of_speech != "adverb" and (
+                    after.part_of_speech != "noun" or max(a.score for a in whose) < 0.5)):
+            continue
+        readings[i], readings[i + 1] = by_thing, whose[0]
+
+
 def _analyze_structure(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
@@ -388,6 +405,8 @@ def _analyze_structure(
     if opening and (named := _named_by_a_quality(sentence.tokens, readings)) is not None:
         readings[0] = named
         switched.add(0)
+    if whole:
+        _set_before_a_thing(readings, sentence.alternatives, written)
     verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
     if whole:  # «суп начал остывать»: a doing and what it leads to are no two doings
         verbs = [i for i in verbs if "INFN" not in readings[i].grammemes]
@@ -414,12 +433,39 @@ def _analyze_structure(
                      and a.features().get("case") == "nominative"
                      and a.features().get("number") == reading.features().get("number")),
                     reading)
+    as_names = _written_names(text, sentence.tokens) if whole else ()
+    for index, reading in enumerate(readings if whole else ()):
+        # (whole line) «пёс кость грызёт»: written small, it is a thing, not someone's «Костя»
+        if reading is None or "Name" not in reading.grammemes or (
+                reading.case == "nominative") or any(
+                index in seen for seen in as_names):
+            continue
+        things = [a for a in sentence.alternatives[index] if a.part_of_speech == "noun"
+                  and a.is_known and a.lemma != reading.lemma
+                  and not {"Name", "Surn", "Patr"} & a.grammemes]
+        does = any(r is not None and r.case == "nominative" and i != index
+                   for i, r in enumerate(readings))
+        if things and things[0].score >= reading.score / 4:
+            readings[index] = next((a for a in things if a.case == (
+                "accusative" if does else "nominative")), things[0])
     if whole and not any(r is not None and r.part_of_speech == "verb" for r in readings):
         # (whole line) «Окно открыто», «Море спокойно»: with nothing done in the clause, the word
         # that closes it tells what the neuter thing before it is like, not how something is done
         for index in range(1, len(readings)):
             thing, how = readings[index - 1], readings[index]
             after = sentence.tokens[index + 1] if index + 1 < len(readings) else "."
+            if index == 1 and how is not None and after in {".", "!", "?"} and (
+                    how.part_of_speech in {"adverb", "preposition"}) and thing is not None and (
+                    thing.features().get("case") == "nominative"
+                    or thing.lemma in {"что", "кто"}):
+                # («Берёза ниже», «Что выше?»: with nothing after it, it tells what one is like)
+                more = next((a for a in sentence.alternatives[index]
+                             if "COMP" in a.grammemes and any(
+                                 r.part_of_speech == "adjective" for r in
+                                 DEFAULT_MORPHOLOGY.parse_word(a.lemma)[:1])), None)
+                if more is not None:
+                    readings[index] = more
+                    continue
             if thing is None or how is None or thing.part_of_speech != "noun" or after not in {
                     ".", "!", "?", ","} or how.part_of_speech != "adverb" or thing.features().get(
                     "gender") != "neuter" or thing.features().get("case") != "nominative":

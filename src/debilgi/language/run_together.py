@@ -174,11 +174,13 @@ def apart(line: str) -> str:
 
     if _CHOOSING.get() or not thought_apart_enabled() or (book := heard()) is None:
         return line
-    return _apart(book.built_at, line)
+    from debilgi.language.own_talk import told_of
+
+    return _apart((book.built_at, told_of()), line)
 
 
 @lru_cache(maxsize=4096)
-def _apart(_stamp: str, line: str) -> str:
+def _apart(_stamp, line: str) -> str:
     from debilgi.language.heard_forms import heard
 
     spaced = len(line.split()) > 1  # by one who does write spaces
@@ -191,11 +193,13 @@ def _apart(_stamp: str, line: str) -> str:
     ways = sorted(((score - (costs + _AGAIN * (opened - 1) if (
         opened := _opened(runs, said)) else 0.0), said)
                    for score, said in found), reverse=True)
+    near = [way for way in ways if way[0] > ways[0][0] - _NEAR]
+    if len(near) == 1:  # (nothing to choose from)
+        return near[0][1]
     told = []
-    for score, said in ways:
-        if score > ways[0][0] - _NEAR:
-            says, left = _says(said)
-            told.append((score + (_TOLD - _LEFT * left if says else 0.0), said, says))
+    for score, said in near:
+        says, left = _says(said, _new_places(line, said))
+        told.append((score + (_TOLD - _LEFT * left if says else 0.0), said, says))
     told.sort(key=lambda way: way[0], reverse=True)
     best, said, says = told[0]
     # another cut, as likely, that says something else: it is not known what was said
@@ -205,14 +209,28 @@ def _apart(_stamp: str, line: str) -> str:
     return said
 
 
+def _new_places(line: str, said: str) -> frozenset[str]:
+    """The words for places («в», «с») that only the cut brought in."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    new = Counter(_words_of(said)) - Counter(_words_of(line))
+    return frozenset(w for w in new if any(
+        r.part_of_speech == "preposition" for r in DEFAULT_MORPHOLOGY.parse_word(w)[:1]))
+
+
+def _words_of(line: str) -> list[str]:
+    return re.findall(r"[^\W\d_]+", line.casefold())
+
+
 def _opened(runs: list[str], said: str) -> int:
     """How many of the runs of letters are cut in what is taken to be said."""
     words = Counter(_RUN.findall(said))
     return sum((Counter(runs) - words).values())
 
 
-def _says(line: str) -> tuple[tuple, int]:
-    """What the mind makes of the line, if it is sure of it, and how many words it leaves out."""
+def _says(line: str, places: frozenset[str] = frozenset()) -> tuple[tuple, int]:
+    """What the mind makes of the line, if it is sure of it, and how many words it leaves out.
+    One of ``places`` left out is no small thing: «Кляпс зумрик» is no «кляп с зумрик»."""
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.semantic_graph import read_thoughts
     from debilgi.language.soundness import sound
@@ -223,6 +241,8 @@ def _says(line: str) -> tuple[tuple, int]:
     finally:
         _CHOOSING.reset(choosing)
     held = set(_words_in(thoughts))
+    if places - held:
+        return (), 0
     left = sum(form_key(word) not in held and not held & {
         r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(word)} for word in _RUN.findall(line))
     return tuple((t.predicate.lemma, t.negated, tuple(sorted(

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from debilgi.language.function_words import SAYS_WHERE
+
 
 @dataclass(frozen=True, slots=True)
 class ValencySlot:
@@ -67,7 +69,7 @@ _DESTINATION = ValencySlot(
 )
 _LOCATION = ValencySlot(
     "location",
-    prepositions=frozenset({"в", "во", "на", "под", "над", "за", "около", "возле"}),
+    prepositions=frozenset(SAYS_WHERE) | {"во"},
 )
 _TOPIC = ValencySlot("topic", prepositions=frozenset({"о", "об", "обо", "про"}))
 _COMPANION = ValencySlot("companion", prepositions=frozenset({"с", "со"}))

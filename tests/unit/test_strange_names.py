@@ -46,7 +46,7 @@ def test_known_words_are_no_strange_names() -> None:
     ("Где живёт Бумын?", "бумын"), ("Вчера звонил Бильге.", "я"),
     # a slip in a known word is no name
     ("Сабаке купил корм.", None), ("Сабаке нужен корм.", "корм"),
-    ("Бильге нравится Омск.", None),
+    ("Бильге нравится Омск.", "омск"),
 ])
 def test_a_name_left_alone_with_the_doing_is_the_doer(line, doer) -> None:
     from debilgi.language.semantic_graph import read_thoughts

@@ -15,6 +15,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field, replace
 
+from debilgi.language.function_words import SAYS_WHERE
 from debilgi.language.joined import TOLD_AS, TOLD_TOGETHER
 from debilgi.language.productive_nlg import (
     ClauseThought,
@@ -25,11 +26,7 @@ from debilgi.language.productive_nlg import (
 from debilgi.language.scales import _AS_HEARD, _Line, _parts, _written_large
 from debilgi.language.time_spans import _UNITS
 
-# where a preposition says a thing is, by the case after it (with another case: where it goes)
-_WHERE = {"в": "prepositional", "на": "prepositional", "под": "instrumental",
-          "над": "instrumental", "за": "instrumental", "перед": "instrumental",
-          "между": "instrumental", "около": "genitive", "возле": "genitive",
-          "внутри": "genitive", "напротив": "genitive", "посреди": "genitive"}
+_WHERE = SAYS_WHERE
 # what a thing is of or for, and whom it came from («Фильм о войне», «Письмо от Ани»)
 _TIES = {"о": "prepositional", "про": "accusative", "от": "genitive", "из": "genitive",
          "для": "genitive", "без": "genitive"}
@@ -125,13 +122,18 @@ def _word(lemma: str, part: str = "adverb") -> ConceptArgument:
     return ConceptArgument(ConceptLexeme(lemma, lemma, part))
 
 
+# (how many, with no number: «В лесу много грибов»)
+_MANY = frozenset({"много", "мало", "немного", "немало", "несколько"})
+
+
 def _how_many(line: _Line, i: int, asks: bool):
     """«три кота», «5 окон», asked «сколько … котов» → (thing with its number, next)."""
+    from debilgi.config import thought_loose_enabled
     from debilgi.language.whole_line import place_in
 
     word = line.word(i)
-    if not asks and not word.isdigit() and line.reading(i, lambda r: "NUMR" in r.grammemes
-                                                        and r.case == "nominative") is None:
+    if not asks and not word.isdigit() and not (word in _MANY and thought_loose_enabled()) and (
+            line.reading(i, lambda r: "NUMR" in r.grammemes and r.case == "nominative") is None):
         return None
     at, qualities = i if asks else i + 1, []
     while len(qualities) < 2 and (quality := line.reading(
@@ -205,6 +207,10 @@ def _place(line: _Line, i: int):
             return replace(found[0], preposition=f"{word} {near}"), found[1]
     if word == "рядом":
         return _word(word), i + 1
+    if all(line.reading(i, lambda r, part=part: r.part_of_speech == part) is not None
+           for part in ("adverb", "preposition")) and line.compared(i) is None and (
+               found := line.thing(i + 1, "genitive")):
+        return replace(found[0], preposition=word), found[1]  # «позади дивана»
     return None
 
 
@@ -332,7 +338,7 @@ def _pieces(line: _Clause) -> ClauseThought | None:
             i += 1
             continue
         if (state := line.reading(i, lambda r: "Prdx" in r.grammemes)) is not None and (
-                word != "рядом" and line.word(i + 1) not in _BESIDE):
+                word not in _MANY | {"рядом"} and line.word(i + 1) not in _BESIDE):
             if not told.put("state", _word(state.lemma)):
                 return None
             i += 1

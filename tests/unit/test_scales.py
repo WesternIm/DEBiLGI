@@ -118,12 +118,18 @@ def test_what_does_not_follow_is_not_said(told, asked):
     assert answers(told, asked) == []
 
 
-def test_two_qualities_are_tied_only_by_what_was_told():
+def test_two_qualities_are_tied_only_by_what_was_told(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_ASKING", "0")  # (else the lesson of views tells it)
     told = "Рома старше Глеба. Глеб младше Ромы. Игорь старше Димы. Дима младше Игоря. "
     assert answers(told + "Света старше Нины.", "Нина младше Светы?") == [
         "Наверное, Нина младше Светы."]
     assert answers("Рома старше Глеба. Глеб младше Ромы. Света старше Нины.",
                    "Нина младше Светы?") == []
+
+
+def test_the_other_end_of_a_scale_is_known_from_the_lesson(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_ASKING", "1")
+    assert answers("Света старше Нины.", "Нина младше Светы?") == ["Нина младше Светы."]
 
 
 def test_off_nothing_is_read_or_ordered(monkeypatch):

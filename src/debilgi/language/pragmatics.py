@@ -9,6 +9,17 @@ from functools import lru_cache
 from debilgi.language.tokenizer import ChatTokenNormalization, normalize_chat_token, tokenize
 
 
+def _laughter(word: str) -> bool:
+    """(loose) «вхахахазазх», «wkwkwk»: laughter by its form, not by its letters."""
+    from debilgi.config import thought_loose_enabled
+
+    if not thought_loose_enabled():
+        return False
+    from debilgi.language.writing import laughter
+
+    return laughter(word)
+
+
 @dataclass(frozen=True, slots=True)
 class PragmaticCue:
     surface: str
@@ -312,7 +323,7 @@ def _expressive_cue(
         return PragmaticCue(word, "interjection", "attention_call", 0.92, 0.74)
     if _EXPRESSIVE_1_RE.fullmatch(word):
         return PragmaticCue(word, "interjection", "hesitation", 0.86, 0.68)
-    if _LAUGHTER_RE.fullmatch(word):
+    if _LAUGHTER_RE.fullmatch(word) or _laughter(word):
         repetitions = max(2, len(word) // 2)
         return PragmaticCue(
             word,

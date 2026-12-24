@@ -410,11 +410,22 @@ def _asks_only(text: str) -> bool:
     return bool(clauses) and all(c.clause_kind == "question" for c in clauses)
 
 
+def _told_of(record) -> tuple:
+    """What a fact read from a line tells, but for what only asks («Как известно, кит живёт в
+    море» asks nothing: what stands after the comma asks nothing by itself)."""
+    if not thought_content_enabled() or not _asks_only(record.text):
+        return record.conclusions
+    after = record.text.rpartition(",")[2] if "?" not in record.text else ""
+    if not after.strip() or _asks_only(after):
+        return ()
+    words = {t.lemma for t in analyze_structured_utterance(after).tokens}
+    return tuple(t for t in record.conclusions if t.predicate.lemma in words)
+
+
 def _concluded(records) -> list:
     """What facts read the older way tell. A question without «?» («че делаешь») was once stored
     as a fact; it must not come back as a report about the one asked (stage 4.32)."""
-    return [t for r in records if not (thought_content_enabled() and _asks_only(r.text))
-            for t in r.conclusions]
+    return [t for r in records for t in _told_of(r)]
 
 
 def meaning_key(thought, canonical=None) -> str:
@@ -1095,6 +1106,16 @@ class PropositionMemory:
         from debilgi.language.run_together import apart
 
         text = apart(text)
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled():
+            return await self._observe_told(event, text)
+        from debilgi.language.own_talk import knowing
+
+        with knowing([line for _, line in await self.own_lines(event)]):
+            await self._observe_told(event, text)
+
+    async def _observe_told(self, event: Event, text: str) -> None:
         await self._observe_relations(event, text)
         await self._observe_dialogue(event)
         await self._observe_meanings(event, text)
@@ -1461,7 +1482,8 @@ class PropositionMemory:
 
                 def told(line) -> list:
                     return [t for t in read_thoughts(line, perspective="user")
-                            if t.clause_kind == "statement" and not conditional(t)]
+                            if t.clause_kind == "statement" and not conditional(t)
+                            and "loose" not in t.evidence]
 
                 line = _written(event) or structure.text
                 # (the reading of the turn can leave out what it took for a call: «…, лисы и
@@ -1532,6 +1554,7 @@ class PropositionMemory:
         from debilgi.config import (
             own_word_enabled,
             thought_being_enabled,
+            thought_beliefs_enabled,
             thought_parts_enabled,
         )
         from debilgi.language.semantic_graph import as_written
@@ -1588,6 +1611,10 @@ class PropositionMemory:
 
         canon = await LexiconService.for_meaning(self._database).canonical_lemmas(event.guild_id)
         unique = {}
+        if thought_beliefs_enabled():
+            from debilgi.language.held_thoughts import asserted
+
+            thoughts = list(asserted(thoughts))  # («Врач считает, что …»: the claim is his)
         if thought_parts_enabled():
             from debilgi.language.line_core import of_its_gender, things_not_names
 
@@ -3070,8 +3097,15 @@ class PropositionMemory:
         from debilgi.language.left_out import WHO_BEFORE, who_it_was
 
         line = _written(event) or event.meaning.text
-        if not WHO_BEFORE.search(line) or source_kind(event) == "corpus_form":
+        if (who := WHO_BEFORE.search(line)) is None or source_kind(event) == "corpus_form":
             return thoughts
+        if len(first := line[:who.start()].strip(" ,;—–-")) > 3:
+            # («Хотя кит дышит лёгкими, он живёт в море»: who it is was said in the line itself)
+            said = tuple(t for t in read_thoughts(first, perspective="user")
+                         if t.clause_kind == "statement")
+            told = who_it_was(line, (*said, *thoughts))[len(said):]
+            if said and tuple(told) != tuple(thoughts):
+                return list(told)
         before = [t for said in await self.lines_before(event)
                   for t in read_thoughts(said, perspective="user")]
         if before and before[-1].clause_kind == "question":

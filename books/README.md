@@ -9,9 +9,12 @@
 | `book.company.npz` | какие слова стоят рядом (нужен, чтобы книга росла ночью) | те же |
 | `book.asks.json` | о чём люди обычно спрашивают | 274 773 |
 | `book.signs.json` | какими словами хвалят и ругают | 426 376 |
+| `book.roles.json` | по каким приметам видно, кто что делает, и в чём люди ошибаются на письме | 60 000 |
+| `book.looks.json` | какие знаки похожи на какие буквы, по их рисунку в открытых шрифтах | нет |
+| `book.tongues.tsv` | урок других языков: одни и те же простые фразы рядом, по столбцу на язык | 209 фраз, написаны для урока, казахский и турецкий никем пока не проверены |
 
 Собрано только из открытых наборов: Toloka Persona Chat Rus и Den4ikAI/russian_dialogues_2 (реплики
 из Telegram). Чата сервера, где живёт бот, тут нет.
 
 Бот эти файлы только читает. Как собрать новые: `scripts/offline/forms_book.py`,
-`scripts/offline/asks_book.py`, `python -m debilgi.cognition.word_weight`.
+`scripts/offline/asks_book.py`, `scripts/offline/roles_book.py`, `scripts/offline/looks_book.py`, `python -m debilgi.cognition.word_weight`.

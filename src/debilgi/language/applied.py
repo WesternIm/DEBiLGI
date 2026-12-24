@@ -146,6 +146,10 @@ def _of_kinds_told(facts):
     return tuple(map(meant, facts)) if kinds else facts
 
 
+def _none(word: ConceptLexeme) -> bool:
+    return word.lemma == "никакой"
+
+
 def _of_all(thing: ConceptArgument) -> bool:
     return len(thing.modifiers) == 1 and thing.modifiers[0].lemma in _EVERY
 
@@ -168,14 +172,17 @@ def _is_too(fact: ClauseThought, one: ConceptArgument) -> ClauseThought:
 def _of_kind(fact: ClauseThought, conditional: bool = False) -> tuple[str, bool] | None:
     """(the kind, told of all of it) of «Рыбы дышат жабрами», «Каждый студент сдаёт экзамен»."""
     kind = _role(fact, "subject")
-    if (kind is None or kind.preposition or kind.postmodifiers or not _present(fact)
+    if (kind is None or kind.preposition or kind.postmodifiers
             or kind.head.part_of_speech not in {"noun", "adjective"}
             or kind.head.entity_kind == "name"
             or any(d.role in {"time", "unread"} for d in fact.dependencies)
             or any(w.lemma in _NOW for d in fact.dependencies
                    for w in (d.argument.head, *d.argument.modifiers))):
         return None
-    every = len(kind.modifiers) == 1 and kind.modifiers[0].lemma in _EVERY
+    every = len(kind.modifiers) == 1 and (  # («ни один кот не …» is told of all of them)
+        kind.modifiers[0].lemma in _EVERY or fact.negated and _none(kind.modifiers[0]))
+    if not _present(fact) and not every:
+        return None  # («студенты сдали экзамен»: some did; «каждый студент сдал» is all)
     if kind.modifiers and not every:
         return None  # «эти собаки», «наши кошки»: some of them
     many = dict(kind.head.features).get("number") == "plural"
@@ -194,7 +201,8 @@ def _instead(argument: ConceptArgument, kind: str, one: ConceptArgument) -> Conc
         return replace(one.head, surface=said or one.head.surface,
                        features=tuple(features.items()))
 
-    if argument.head.lemma == kind and all(m.lemma in _EVERY for m in argument.modifiers):
+    if argument.head.lemma == kind and all(
+            m.lemma in _EVERY or _none(m) for m in argument.modifiers):
         return replace(argument, head=named(argument.head), modifiers=one.modifiers,
                        postmodifiers=one.postmodifiers)
     return replace(argument, postmodifiers=tuple(

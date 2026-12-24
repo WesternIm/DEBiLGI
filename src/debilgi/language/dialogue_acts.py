@@ -197,7 +197,7 @@ def analyze_turn_form(
     repair = follows_bot and (
         bool(set(words) & {"почему", "зачем"}) and len(words) <= 6 and not has_predicate
         or bool(set(words) & {"какую", "какой", "какие", "какая"})
-        and len(words) <= 4 and not has_predicate
+        and len(words) <= 4 and not has_predicate and not of_its_own
         or {"к", "чему"} <= set(words)
         or bool(set(words) & {"че", "что"}) and "так" in words and len(words) <= 5
         or bool(set(words) & {"че", "что"}) and len(words) <= 5 and not has_predicate

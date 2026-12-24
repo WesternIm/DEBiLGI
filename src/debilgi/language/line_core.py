@@ -410,6 +410,9 @@ def _left_to_do_it(reads, tokens, word) -> bool:
     if len(said) != 1 or any(t.index == word.index - 1 and t.part_of_speech == "preposition"
                              for t in others):
         return False
+    if all(r.is_known and r.case == "genitive" for r in reads) and any(
+            t.index == said[0].index - 1 and t.surface.casefold() == "не" for t in others):
+        return False  # («Денег не хватает»: of what there is not enough, and no one's name)
     how = dict(said[0].grammatical_features)
     # (of what was, «я» may be left out: «Сабаке купил корм», «Вчера звонил Бильге»)
     past = how.get("tense") == "past" and unlike_any and not _small_talk(word.surface) and (
@@ -609,6 +612,8 @@ def _gender_told(thought, thing=None) -> set[str]:
 def of_its_gender(thought):
     """«Мурка серая», «Мурка кошка», «Мурка уснула»: of a word nobody knows the form alone may tell
     a he as well as a she, and what agrees with it in the line tells which."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
     at = next((i for i, d in enumerate(thought.dependencies) if d.role == "subject"), None)
     if at is None:
         return thought
@@ -617,7 +622,7 @@ def of_its_gender(thought):
     if thing.head.part_of_speech != "noun" or own.get("number") == "plural":
         return thought
     reads = _readings(thing.head)
-    if any(r.is_known for r in reads):
+    if DEFAULT_MORPHOLOGY.knows(thing.head.surface):  # (one a person taught it still may be a she)
         return thought
     told = _gender_told(thought, thing)
     if len(told) != 1 or own.get("gender") in told or not any(

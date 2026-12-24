@@ -611,7 +611,8 @@ def evaluate_task_progress(
 
     from debilgi.config import thought_scales_enabled
 
-    if (metadata.get("derivation") in {"retrieve_proposition", "infer_on_records"} and (
+    if (metadata.get("derivation") in {
+            "retrieve_proposition", "infer_on_records", "show_place"} and (
             metadata.get("premises") and thought_scales_enabled())):
         # (scales) found by the thought of this very question: whether it answers was settled
         # there, by roles; read again word by word, «Рост Ани 170 см» is a command («см.»)

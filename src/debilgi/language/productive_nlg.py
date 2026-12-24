@@ -1375,6 +1375,9 @@ def _render_argument(
     ):
         modifier_features["animacy"] = head_features["animacy"]
     modifiers = tuple(
+        # («ни один волк», «ни одна кошка»)
+        f"ни {DEFAULT_MORPHOLOGY.inflect('один', **modifier_features) or 'один'}" if (
+            item.surface.startswith("ни ")) else
         item.surface if counted or item.part_of_speech == "as_said" or (
             # «при ста градусах»: the form it was heard in serves
             item.part_of_speech == "number" and _thought_parts() and any(
