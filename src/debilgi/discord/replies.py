@@ -177,9 +177,12 @@ def _whole_reason_asked(plan) -> bool:
     """(``DEBILGI_THOUGHT_PARTS``) the question was read whole and it is its cause that is not
     known: that is said as «Кто ушёл?» gets it, instead of nothing («Почему нельзя курить?»)."""
     from debilgi.config import thought_parts_enabled
+    from debilgi.language.own_word import holds_a_thought
 
     question = getattr(plan.knowledge_limit, "question", None)
-    return thought_parts_enabled() and question is not None and question.focus_role == "cause"
+    return (thought_parts_enabled() and question is not None and question.focus_role == "cause"
+            # («Почему ты так думаешь?» with nothing said before: there is no such thought)
+            and not holds_a_thought(question))
 
 
 def _habit_surprise(proposals) -> tuple:
@@ -1143,19 +1146,29 @@ class SafeMentionReplyService:
         """(``DEBILGI_THOUGHT_RECORD``) each statement of the agent's said as its record with that
         verb bears it out: carefully where people put it right more often than not, plainly
         where its guesses held more often than not (``fillers.with_record``)."""
-        from debilgi.config import thought_record_enabled
+        from debilgi.config import own_word_enabled, thought_record_enabled
+        from debilgi.language.own_word import as_sure, way_of
 
-        if not thought_record_enabled() or self._semantic_assimilation is None:
+        if self._semantic_assimilation is None:
             return planning
-        record = await self._semantic_assimilation.dialogue_learning.own_record(event)
-        if not record:
+        record = await self._semantic_assimilation.dialogue_learning.own_record(event) if (
+            thought_record_enabled()) else {}
+        ways = getattr(context, "reasoning_record", ()) if own_word_enabled() else ()
+        if not record and not ways:
             return planning
         from debilgi.language.fillers import with_record
 
         hedge = next((word for word, _ in getattr(context, "hedges", ()) or ()), None)
         proposals = []
         for proposal in planning.proposals:
-            claim = with_record(proposal.plan.claim, record, hedge)
+            if own_word_enabled() and proposal.operation == "explain_delivered_basis":
+                proposals.append(proposal)  # («Я уверен.»: how sure it is was just weighed)
+                continue
+            way = way_of(proposal.plan.claim.evidence, (p.kind for p in proposal.premises)) if (
+                own_word_enabled()) else None
+            # (own word) an answer goes by how often the way it was found was right
+            claim = with_record(proposal.plan.claim, record, hedge) if way is None else as_sure(
+                proposal.plan.claim, way, ways, hedge)
             proposals.append(proposal if claim is proposal.plan.claim else replace(
                 proposal, plan=replace(proposal.plan, claim=claim)))
         return replace(planning, proposals=tuple(proposals))
@@ -1997,6 +2010,8 @@ class SafeMentionReplyService:
                 "response_options": context.response_options,
             },
         )
+        from debilgi.config import own_word_enabled
+        from debilgi.language.own_word import way_of
         from debilgi.language.word_relations import observe_word_relations
 
         candidates = []
@@ -2116,6 +2131,10 @@ class SafeMentionReplyService:
                                 else None,
                                 "hard_rejection": "corrected_lexical_exception"
                                 if not message.knowledge_limit
+                                # (own word) an answer on what was told goes by what was told
+                                and not (own_word_enabled() and (
+                                    way_of(message.claim.evidence)
+                                    or proposal.operation == "explain_delivered_basis"))
                                 and any(
                                     (edge.governor, edge.dependent, edge.relation)
                                     in partner_rejected_relations

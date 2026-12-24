@@ -2593,6 +2593,12 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         said = _said_as_theirs(asked[0], held, kind, moves, goal)
         if said is not None:
             return (said,)
+    from debilgi.config import own_word_enabled
+    from debilgi.language.own_word import not_worth_saying
+
+    if kind in {"answer", "guess"} and own_word_enabled() and not_worth_saying(
+            thought, context.reasoning_record):
+        return ()  # (own word) such answers were mostly wrong with this person
     if kind == "guess":
         carried = any(e.startswith("carried_from:") for e in thought.evidence)
         if carried and context.reasoning_record and guess_trust(
