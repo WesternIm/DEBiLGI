@@ -240,6 +240,8 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
         return None
     *before, last = said
     told = [*(s for one in lines for s in _told_in(one)), *before]
+    if not options and (whole := _how_many_of(last, told)) != last:
+        return Asked(last, whole, " ".join(before), open=True)
     found = _asked(last, told, known, bool(options))
     if found is None and not options:
         return None
@@ -248,6 +250,26 @@ def heard(text: str, lines: Iterable[str] = ()) -> Asked | None:
         return None  # (a question in form as it stands: nothing is added to it)
     return Asked(last, question, " ".join(before), options, answer, is_open or bool(options),
                  _put_in(last, options, known) if options else ())
+
+
+def _how_many_of(line: str, told: Sequence[str]) -> str:
+    """«Было 120 рублей. … Сколько осталось?»: how many of what was counted."""
+    words = _words(line)
+    if not line.endswith("?") or len(words) < 2 or words[0].casefold() != "сколько" or not (
+            # («Сколько стоит?», «Сколько будет?» ask of something else)
+            any(r.part_of_speech == "verb" and r.tense == "past" and r.gender == "neuter"
+                for r in _readings(words[1].casefold()))) or _understood(line) or any(
+            r.part_of_speech == "noun" and r.case == "accusative" for w in words[1:]
+            for r in _readings(w.casefold())[:1]):
+        return line
+    for one in reversed(told):
+        for number, thing in pairwise(_WORD.findall(one)):
+            if number.isdigit() and any(r.part_of_speech == "noun" and r.case == "genitive"
+                                        for r in _readings(thing.casefold())):
+                many = DEFAULT_MORPHOLOGY.inflect(
+                    _lemma(thing), case="genitive", number="plural")
+                return re.sub(r"(?i)^(\W*сколько)\b", rf"\1 {many}", line) if many else line
+    return line
 
 
 def _in_numbers(text: str, lines: Sequence[str]) -> bool:
