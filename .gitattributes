@@ -4,3 +4,6 @@
 *.md text eol=lf
 *.toml text eol=lf
 .env.example text eol=lf
+books/*.gz binary
+books/*.npz binary
+books/*.json -text

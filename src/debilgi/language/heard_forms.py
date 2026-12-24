@@ -739,9 +739,9 @@ def counts(lines: Sequence[Sequence[str]], met: Mapping[str, int]):
 
 
 def book_path() -> Path:
-    from debilgi.language.distributional import artifact_dir
+    from debilgi.language.distributional import ready_book
 
-    return artifact_dir() / "book.forms.json.gz"
+    return ready_book("book.forms.json.gz")
 
 
 def company_path() -> Path:
