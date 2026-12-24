@@ -1,0 +1,100 @@
+"""Parts, equations and what is asked of numbers, learnt from true lines and shown requests."""
+
+from __future__ import annotations
+
+from fractions import Fraction
+
+import pytest
+
+from debilgi.config import THOUGHT_FLAGS
+from debilgi.reckoning import shares
+
+
+@pytest.fixture(autouse=True)
+def all_on(monkeypatch):
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+
+
+@pytest.mark.parametrize("asked, said", [
+    ("Сколько будет 15% от 40?", "15% от 40 = 6"),
+    ("Вычислите 1,5 + 2,25", "1,5 + 2,25 = 3,75"),
+    ("Сколько будет 2/3 + 1/4?", "2/3 + 1/4 = 11/12"),
+    ("Найдите четверть от 36", "четверть от 36 = 9"),
+    ("Чему равен √64 - 3?", "√64 - 3 = 5"),
+    ("Вычислите 4 - 9", "4 - 9 = -5"),
+    ("Решите уравнение 7x - 4 = 3x + 12", "x = 4"),
+    ("Решите уравнение 5x = 8", "x = 1,6"),
+    ("Решите уравнение 3x = 8", "x = 8/3"),
+    ("Решите уравнение 6 - x = 9", "x = -3"),
+    ("Решите уравнение x² = 36", "x = -6 или x = 6"),
+    ("Решите уравнение x² - 9x + 20 = 0", "x = 4 или x = 5"),
+    ("5(x - 1) = 20", "x = 5"),
+    ("Сколько процентов составляет 9 от 36?", "9 / 36 = 25%"),
+    ("Найдите число, если 15% от него равны 6", "6 / 15% = 40"),
+    ("Число 70 увеличили на 30%. Сколько получилось?", "70 * (1 + 30%) = 91"),
+    ("Диван стоил 20000 рублей. Цена снизилась на 5%. Сколько стоит диван?",
+     "20000 * (1 - 5%) = 19000"),
+    ("В саду 60 деревьев. 15% деревьев груши. Сколько в саду груш?", "15% * 60 = 9"),
+    ("Найдите среднее арифметическое чисел 3, 7 и 11", "(3 + 7 + 11) / 3 = 7"),
+])
+def test_it_is_worked_out(asked, said) -> None:
+    assert shares.answered(asked) == said
+
+
+@pytest.mark.parametrize("asked", [
+    "Я на 80% уверен",
+    "Приду в 5-6 вечера",
+    "Ты съел 3/4 пирога?",
+    "У меня 20% зарядки, что делать?",
+    "Диван стоил 20000 рублей. Цена снизилась на 5%. Сколько стоит кресло?",  # told of another
+    "В саду 60 деревьев. 15% деревьев груши. Сколько в саду деревьев?",  # it is told
+    "Скидка 10%. Сколько стоит диван?",
+    "Диван стоил 9000 рублей. Скидка 10%. Доставка 500 рублей. Сколько всего платить?",
+    "Решите уравнение x² = -4",
+    "Решите уравнение x = x + 1",
+    "Решите уравнение x² = 2",  # there is one, and it cannot be written down
+    "Найдите x",
+])
+def test_what_is_not_asked_or_cannot_be_told_is_left(asked) -> None:
+    assert shares.answered(asked) is None
+
+
+def test_what_was_told_before_is_used() -> None:
+    before = ["Привет", "Диван стоил 8000 рублей.", "Цена выросла на 10%."]
+    assert shares.answered("Сколько стоит диван?", before) == "8000 * (1 + 10%) = 8800"
+    assert shares.answered("Диван красивый?", before) is None
+
+
+def test_a_sign_means_what_its_lines_say() -> None:
+    # the same marks with other meanings: nothing about them is known beforehand
+    signs = shares.Signs.learn(["2 + 3 = 5", "7 - 2 = 5", "4 - 1 = 3", "3 ~ 2 = 6", "4 ~ 2 = 8",
+                                "5 ¤ = 25", "3 ¤ = 9", "80 § = 8", "50 § = 5"])
+    assert signs.worth(signs.tree(shares.tokens("5 ~ 3"))) == 15
+    assert signs.worth(signs.tree(shares.tokens("7 ¤"))) == 49
+    assert signs.worth(signs.tree(shares.tokens("5 §"))) == Fraction(1, 2)
+
+
+def test_an_order_no_line_settled_is_not_reckoned() -> None:
+    signs = shares.Signs.learn(["2 + 3 = 5", "4 + 1 = 5", "3 * 2 = 6", "2 * 4 = 8"])
+    with pytest.raises(shares.NotKnown):
+        signs.tree(shares.tokens("1 + 2 * 3"))
+    assert signs.worth(signs.tree(shares.tokens("1 + (2 * 3)"))) == 7
+
+
+def test_a_way_is_found_from_requests_with_answers() -> None:
+    signs = shares.lesson().signs
+    known = shares.learn(signs, [
+        ("Сколько ног у 4 птиц по 2?", "8"), ("Сколько ног у 3 птиц по 6?", "18"),
+        ("Сколько лап у 5 птиц по 3?", "15")])
+    request = shares.heard("Сколько лап у 7 птиц по 4?", signs)
+    way = known.way_of(request)
+    assert way is not None and shares._gives(way.tree, request, signs) == 28
+
+
+def test_off_only_whole_numbers(monkeypatch) -> None:
+    from debilgi.language import asking
+
+    assert asking._in_numbers("Решите уравнение 3x = 12", ())
+    monkeypatch.setenv("DEBILGI_THOUGHT_SHARES", "0")
+    assert not asking._in_numbers("Решите уравнение 3x = 12", ())
