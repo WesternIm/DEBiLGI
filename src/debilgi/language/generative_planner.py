@@ -2812,6 +2812,18 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                 t for _, t in (*held, *turned)), rules=rules, single=single)
             if seen_so and seen_so[0][0] == "answer":
                 moves, held = seen_so, [*held, *turned]
+        from debilgi.config import thought_loose_enabled
+
+        if moves[0][0] not in {"answer", "guess"} and thought_loose_enabled():
+            # (loose) «пкарь испёк пирог», «Что испёк пекарь?»: the word nobody knows may be this one
+            from debilgi.language import writing
+
+            put = [(r, writing.as_asked(asked[0], t)) for r, t in held]
+            meant_so = put != held and moves_on_records(
+                asked[0], tuple(t for _, t in put), rules=rules, single=single)
+            if meant_so and meant_so[0][0] == "answer":
+                moves, held = (("guess", replace(meant_so[0][1], evidence=(
+                    *meant_so[0][1].evidence, "guess"))), *meant_so[1:]), put
     kind, thought = moves[0]
     from debilgi.language.own_word import not_worth_saying, only_no
 

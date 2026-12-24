@@ -251,6 +251,28 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
         found) == 1 else ()
 
 
+def holds_together(line: str) -> float:
+    """How well the forms of the words go with one another, in e's: the best way to say who is who
+    in it, against words put beside one another by chance. ``0``: nothing can be told by them."""
+    if (book := _book()) is None:
+        return 0.0
+    words = [w.group().casefold() for w in _WORD.finditer(line)]
+    doings = [i for i, w in enumerate(words) if _doing(w) is not None and _readings(w)[0] == (
+        _doing(w))]
+    little = {i + 1: w for i, w in enumerate(words) if is_preposition(w)}
+    things = [i for i, w in enumerate(words) if i not in doings[:1] and _nouns(w)
+              and _readings(w)[0].part_of_speech in {"noun", "pronoun"}]
+    # («в при», «к сожалею»: a little word that brings nothing)
+    hang = sum(1 for i in little if i not in things and not (
+        i < len(words) and _nouns(words[i])))
+    if len(doings) != 1 or len(words) > _MOST or not 0 < len(things) < 5:
+        return (-2.5 * len(doings) if doings else -6.0) - 6.0 * hang
+    doing = _doing(words[doings[0]])
+    told = max((way[0] for way in _ways(book, words, doings[0], doing, things, little)),
+               default=-12.0)
+    return (told / len(things) if told > -90 else -12.0) - 6.0 * hang
+
+
 def _done_by_them(words, things, little, doing) -> bool:
     """A doing of many, a thing it is done to and no one of many beside it."""
     alone = [_nouns(words[i]) for i in things if i not in little]
