@@ -223,7 +223,63 @@ def _being(line: _Clause) -> ClauseThought | None:
     if (thought := _pieces(line)) is None:
         line.whose = False
         thought = _pieces(line)
-    return thought
+    return thought or _to_whom(line)
+
+
+def _to_whom(line: _Clause) -> ClauseThought | None:
+    """«Мне нужна помощь», «Маме понятен вопрос», «Кому нужны очки?», «Что тебе нужно?»: what a
+    thing is to someone, in the short form that agrees with the thing."""
+    from debilgi.config import own_word_enabled
+
+    if not own_word_enabled():
+        return None
+    line.whose = False
+    whom = trait = thing = be = None
+    negated, i, size = False, 0, len(line.tokens)
+    while i < size:
+        word, found = line.word(i), None
+        if word == "не" and not negated and trait is None:
+            negated, i = True, i + 1
+            continue
+        if (said := line.reading(i, lambda r: r.lemma == "быть" and "VERB" in r.grammemes)) and (
+                be is None):
+            be, i = line.lexeme(i, said), i + 1
+            continue
+        if (short := line.reading(i, lambda r: "ADJS" in r.grammemes)) and trait is None and (
+                line.readings[i][0].part_of_speech != "noun"):
+            trait, i = (short, i), i + 1
+            continue
+        if line.asked and word in {"кому", "что", "кто"} and i == 0:
+            case = "dative" if word == "кому" else "nominative"
+            found = ConceptArgument(ConceptLexeme(
+                "кто" if word == "кому" else word, word, "pronoun", (("case", case),)),
+                grammatical_case=case), 1
+            whom, thing = (found[0], thing) if case == "dative" else (whom, found[0])
+        elif whom is None and (found := line.thing(i, "dative")) is not None:
+            whom = found[0]
+        elif thing is None and (found := _how_many(line, i, False) or line.thing(
+                i, "nominative")) is not None:
+            thing = found[0]
+        if found is None:
+            return None
+        i = found[1]
+    if None in (whom, trait, thing) or thing.head.lemma in _NOTHING - {"что"}:
+        return None
+    short, at = trait
+    is_, of = short.features(), dict(thing.head.features)
+    if numbered(thing) or thing.head.lemma == "что":
+        agrees = is_.get("gender") == "neuter" or numbered(thing) and is_.get("number") == "plural"
+    elif of.get("number") == "plural" or is_.get("number") == "plural":
+        agrees = of.get("number") == is_.get("number")
+    else:
+        agrees = not of.get("gender") or of["gender"] == is_.get("gender")
+    if not agrees:
+        return None
+    quality = ConceptArgument(ConceptLexeme(short.lemma, line.word(at), "adjective", tuple(
+        (k, is_[k]) for k in ("gender", "number") if is_.get(k))), grammatical_case="nominative")
+    return line.told(be or ConceptLexeme("быть", "быть", "verb", (("tense", "present"),)), [
+        SemanticDependency("subject", thing), SemanticDependency(_STATE, quality),
+        SemanticDependency("indirect_object", whom)], negated)
 
 
 def _pieces(line: _Clause) -> ClauseThought | None:
@@ -513,7 +569,7 @@ def says_it(thought: ClauseThought, text: str) -> bool:
     from debilgi.config import thought_being_enabled
     from debilgi.language.semantic_graph import proposition_key
 
-    if not thought_being_enabled() or not of_being(thought):
+    if not thought_being_enabled() or not (of_being(thought) or to_whom(thought)):
         return False
     heard = read_being(text.split(", ", 1)[1] if "guess" in thought.evidence and ", " in text
                        else text, "self")
@@ -590,8 +646,8 @@ def asked_whole(turn) -> ClauseThought | None:
     text = turn if isinstance(turn, str) else (
         getattr(turn, "written_prompt", "") or getattr(turn, "prompt", ""))
     asked = read_being(text) if thought_being_enabled() and text else ()
-    return asked[0] if len(asked) == 1 and asked[0].clause_kind == "question" and of_being(
-        asked[0]) else None
+    return asked[0] if len(asked) == 1 and asked[0].clause_kind == "question" and (
+        of_being(asked[0]) or to_whom(asked[0])) else None
 
 
 def asked_by_itself(turn) -> ClauseThought | None:
@@ -640,6 +696,8 @@ def tied(thought: ClauseThought) -> bool:
 def whether(thought: ClauseThought) -> str | None:
     """A yes/no question about what is, as the part of another thought («дома ли Петя», «было ли
     вчера жарко»), or ``None`` when it is none or no words are found."""
+    if thought.focus_role is None and to_whom(thought):
+        return _said_to_whom(replace(thought, negated=False), "ли")
     if thought.focus_role is not None or not of_being(thought) or said(thought) is None:
         return None
     held = {d.role for d in thought.dependencies}
@@ -660,6 +718,47 @@ def bare(thought: ClauseThought) -> bool:
         "subject"]
 
 
+def to_whom(thought: ClauseThought) -> bool:
+    """«Мне нужна помощь»: what a thing is to someone, said in the short form."""
+    from debilgi.config import own_word_enabled
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    state = _role(thought, _STATE)
+    return own_word_enabled() and state is not None and thought.predicate.lemma == "быть" and {
+        d.role for d in thought.dependencies} == {"subject", _STATE, "indirect_object"} and (
+            len(thought.dependencies) == 3 and not state.modifiers) and any(
+                "ADJS" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(
+                    state.head.surface.casefold()))
+
+
+def _said_to_whom(thought: ClauseThought, after_first: str) -> str | None:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.productive_nlg import realize_argument
+
+    held = {d.role: d.argument for d in thought.dependencies}
+    words = {role: realize_argument(held[role], predicate_lemma="быть", role=role)
+             for role in ("subject", "indirect_object")}
+    tense = dict(thought.predicate.features).get("tense", "present")
+    of, told = dict(held["subject"].head.features), held[_STATE].head
+    asked = held["subject"].head.lemma
+    form = {"number": "plural"} if of.get("number") == "plural" else {
+        "number": "singular", "gender": "neuter" if asked == "что" or numbered(held["subject"])
+        else "masculine" if asked == "кто" else of.get("gender") or dict(told.features).get(
+            "gender")}
+    short = DEFAULT_MORPHOLOGY.inflect(told.lemma, form="short_adjective", **form)
+    if asked in {"я", "ты", "мы", "вы"} or None in form.values() or not short:
+        return None
+    be = "" if tense == "present" else DEFAULT_MORPHOLOGY.inflect("быть", tense=tense, **(
+        {"person": "third", "number": form["number"]} if tense == "future" else form))
+    if be is None or not all(words.values()):
+        return None
+    words[_STATE] = " ".join(filter(None, ("не" if thought.negated else "", be, short)))
+    first = _STATE if after_first else thought.focus_role if (
+        thought.clause_kind == "question" and thought.focus_role) else "indirect_object"
+    order = [first, *(r for r in (_STATE, "indirect_object", "subject") if r != first)]
+    return " ".join(filter(None, (words[order[0]], after_first, *(words[r] for r in order[1:]))))
+
+
 def said(thought: ClauseThought, after_first: str = "") -> str | None:
     """The words of such a thought without its closing mark, or ``None`` when it is another.
     ``after_first``: a particle that follows what is said first."""
@@ -672,6 +771,8 @@ def said(thought: ClauseThought, after_first: str = "") -> str | None:
             d for d in thought.dependencies if d.role != "cause")))
         return rest and f"почему {after_first + ' ' if after_first else ''}{rest}"
     roles = [d.role for d in thought.dependencies]
+    if to_whom(thought):
+        return _said_to_whom(thought, after_first)
     if (not thought_being_enabled() or thought.predicate.lemma != "быть"
             or thought.predicate_class != "copular" or len(set(roles)) != len(roles)
             or not set(roles) <= {"subject", "indirect_object", _STATE, "topic", "location",
