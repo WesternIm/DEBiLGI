@@ -1,0 +1,76 @@
+"""A line read once is not read again in the same turn.
+
+Over one turn a line is read many times: to keep what it tells, to weigh a new word in it, to plan
+the reply, to check what is said back. What it says depends on the line, on whose side it is read
+from, on the settings, on the words this server has of its own and on what is supposed while
+reading; where all of that is the same, so is the reading, and it is taken as it was.
+"""
+
+from __future__ import annotations
+
+import os
+from collections import OrderedDict
+from collections.abc import Callable
+from functools import wraps
+from threading import Lock
+
+_KEPT = 1024
+
+
+class _Same:
+    """What can't be compared is the same only as itself."""
+
+    __slots__ = ("it",)
+
+    def __init__(self, it) -> None:
+        self.it = it
+
+    def __hash__(self) -> int:
+        return id(self.it)
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, _Same) and self.it is other.it
+
+
+def _settings() -> frozenset:
+    return frozenset((k, v) for k, v in os.environ.items() if k.startswith("DEBILGI_"))
+
+
+def _supposed() -> tuple:
+    from debilgi.language import nuances, own_talk, run_together, views
+    from debilgi.language import semantic_graph as graph
+
+    return (own_talk.voice(), *(held if isinstance(
+        held := var.get(), str | bool | int | tuple | frozenset | None) else _Same(held) for var in (
+        own_talk._SERVER, own_talk._TOLD_OF, own_talk._TAKEN, graph.HEARD_ISLANDS, graph._TO_WHOM,
+        graph._STRICTLY, graph.NAMES_HERE, graph._MEANING_CANON, nuances.NEAR, views._READING,
+        run_together._CHOOSING)))
+
+
+def read_once(read: Callable) -> Callable:
+    kept: OrderedDict = OrderedDict()
+    lock = Lock()
+
+    @wraps(read)
+    def reading(text, **named):
+        try:
+            key = (text, tuple(sorted(named.items())), _supposed(), _settings())
+            hash(key)
+        except TypeError:
+            return read(text, **named)
+        with lock:
+            if key in kept:
+                kept.move_to_end(key)
+                return kept[key]
+        found = read(text, **named)
+        with lock:
+            kept[key] = found
+            while len(kept) > _KEPT:
+                kept.popitem(last=False)
+        return found
+
+    reading.cache_clear = kept.clear
+    return reading
+
+
+__all__ = ["read_once"]

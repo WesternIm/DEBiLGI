@@ -193,11 +193,13 @@ def _apart(_stamp, line: str) -> str:
     ways = sorted(((score - (costs + _AGAIN * (opened - 1) if (
         opened := _opened(runs, said)) else 0.0), said)
                    for score, said in found), reverse=True)
+    near = [way for way in ways if way[0] > ways[0][0] - _NEAR]
+    if len(near) == 1:  # (nothing to choose from)
+        return near[0][1]
     told = []
-    for score, said in ways:
-        if score > ways[0][0] - _NEAR:
-            says, left = _says(said, _new_places(line, said))
-            told.append((score + (_TOLD - _LEFT * left if says else 0.0), said, says))
+    for score, said in near:
+        says, left = _says(said, _new_places(line, said))
+        told.append((score + (_TOLD - _LEFT * left if says else 0.0), said, says))
     told.sort(key=lambda way: way[0], reverse=True)
     best, said, says = told[0]
     # another cut, as likely, that says something else: it is not known what was said

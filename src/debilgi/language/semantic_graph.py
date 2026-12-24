@@ -43,6 +43,7 @@ from debilgi.language.productive_nlg import (
     SemanticDependency,
     identity_graph,
 )
+from debilgi.language.read_once import read_once
 from debilgi.language.structured_utterance import (
     _SUBORDINATE_MARKERS,
     StructuredUtterance,
@@ -736,6 +737,7 @@ _TO_WHOM: ContextVar[str] = ContextVar("said_to_whom", default="")
 _STRICTLY: ContextVar[bool] = ContextVar("read_strictly", default=False)
 
 
+@read_once
 def read_thoughts(
     text: str | StructuredUtterance, *, perspective: str = "user",
     heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
@@ -863,6 +865,7 @@ def _of_new_words(text, read) -> tuple[ClauseThought, ...]:
     return () if isinstance(text, StructuredUtterance) else new_words.read(text, read)
 
 
+@read_once
 def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[ClauseThought, ...]:
     from debilgi.config import own_word_enabled
 
@@ -981,6 +984,7 @@ def _kinds_of_kinds(text, perspective: str) -> tuple[ClauseThought, ...]:
         for d in t.dependencies)) for t in found)
 
 
+@read_once
 def _read_full(text, *, perspective, heard, before) -> tuple[ClauseThought, ...]:
     if (full := _in_full(text)) is not text:
         # what people mostly write for another word («ток» for «только») may be the word itself:
