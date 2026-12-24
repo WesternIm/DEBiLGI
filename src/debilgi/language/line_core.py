@@ -446,6 +446,8 @@ def _left_to_be_it(reads, tokens, word) -> bool:
                 "noun", "adjective"} or "ADJS" in r.grammemes)]
     if not what or word.index > others[0].index:
         return False
+    if said and any(r.case == "genitive" for r in _readings(others[0])):
+        return False  # («Рота солдат»: of whom it is)
     # («Шерхан тигр»: a thing would not be told to be someone; «Делу время», «Балу медведь»)
     someone = what[0].part_of_speech == "noun" and "anim" in what[0].grammemes
     return not said and not _could_be_one(reads) or someone and not any(
