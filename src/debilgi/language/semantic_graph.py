@@ -944,7 +944,8 @@ def _named_as_written(thoughts, written: dict[str, str]) -> tuple[ClauseThought,
         for d in t.dependencies)) for t in thoughts)
 
 
-_KINDS = re.compile(r"\s*(?:(все|некоторые|многие)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?(?:(это)\s+)?(?:(не)\s+)?"
+_KINDS = re.compile(r"\s*(?:(все|некоторые|многие)\s+)?([а-яё]+)\s+(?:([—–-])\s+)?"
+                    r"(?:(это)\s+)?(?:(не)\s+)?"
                     r"([а-яё]+)\s*([.!?]*)\s*", re.IGNORECASE)
 
 
@@ -964,7 +965,8 @@ def _kinds_of_kinds(text, perspective: str) -> tuple[ClauseThought, ...]:
         for w in (one, what)]
     if not all(kinds) or not (dash or this or every and kinds[0] & kinds[1]):
         return ()
-    found = _read_full(f"{(every or 'все').capitalize()} {one.lower()} — {'не ' if no else ''}{what}{end}",
+    of = (every or "все").capitalize()
+    found = _read_full(f"{of} {one.lower()} — {'не ' if no else ''}{what}{end}",
                        perspective=perspective, heard=(), before=())
     return found if every else tuple(replace(t, dependencies=tuple(replace(d, argument=replace(
         d.argument, modifiers=tuple(m for m in d.argument.modifiers if m.lemma != "весь")))
@@ -1571,8 +1573,8 @@ def _but_if(answer: ClauseThought, used, told) -> ClauseThought:
         return answer
     against = []
     for fact in told:
-        if not conditional(fact) or fact.negated == used[0].negated:
-            continue
+        if not conditional(fact) or fact.negated == used[0].negated or "either" in fact.evidence:
+            continue  # («Захар поёт или Руслан спит» sets no terms for his singing)
         under = next(d for d in fact.dependencies if d.role == CONDITION_ROLE)
         bare = replace(fact, clause_kind="statement", dependencies=tuple(
             d for d in fact.dependencies if d is not under))
@@ -3714,8 +3716,8 @@ def _moves_on_records(
     def of_all_or_some(ones: bool) -> tuple:
         from debilgi.language import all_and_some
 
-        if not thought_asking_enabled() or (
-                settled := all_and_some.decided(question, with_held, ones)) is None:
+        if not thought_asking_enabled() or ones and not thought_apply_enabled() or (
+                settled := all_and_some.decided(question, facts, ones)) is None:
             return ()
         so, used = settled
         return (("guess" if "guess" in so.evidence else "answer", made(

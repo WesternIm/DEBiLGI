@@ -656,8 +656,8 @@ def _which(line: str, words: Sequence[str], known: Lesson) -> str | None:
         cut = words.pop()
         line = line[:line.rfind(cut)].rstrip(" .!:–—-,")
     head = next((i for i, w in enumerate(words) if _is(w, "noun")), None)
-    if head is None:
-        return None
+    if head is None or not re.search(r"[а-яё]", words[head].casefold()):
+        return None  # («Who ate the fish?»: no words of this language)
     noun = DEFAULT_MORPHOLOGY.best(words[head].casefold())
     if len(words) == 1:
         asks = "кто" if noun.animacy == "animate" else "что такое"

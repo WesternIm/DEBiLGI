@@ -36,6 +36,10 @@ SURE = 0.85      # who is who is told only where the others together weigh less 
 _MOST = 8        # words of a line that says one thing
 
 
+_EVERY_DAY = 1 / 1000  # once in so many lines
+_TOLD_ENOUGH = 6  # so many tellings of a doing show what it is told with
+
+
 @lru_cache(maxsize=8192)
 def _readings(word: str) -> tuple:
     return DEFAULT_MORPHOLOGY.parse_word(word.casefold())
@@ -155,6 +159,28 @@ def _told_with(book: dict, doing: str, roles: tuple[str, ...]) -> float:
 
 
 _LETTERS = "абвгдежзийклмнопрстуфхцчшщъыьэюя"
+
+
+def everyone_says(lemma: str) -> bool:
+    """A word of every day, by how often people say it."""
+    from debilgi.config import thought_loose_enabled
+
+    if not thought_loose_enabled() or (book := _book()) is None:
+        return False
+    return book["lemmas"].get(lemma, 0) >= _EVERY_DAY * book["lines"]
+
+
+def seldom_of_a_thing(doing: str) -> bool:
+    """«петь»: people mostly tell who does it, and not what is done to; so «Камни поют» is of the
+    stones. («отнимать» is told with what is taken away.)"""
+    from debilgi.config import thought_loose_enabled
+
+    if not thought_loose_enabled() or (book := _book()) is None:
+        return False
+    told = book["doings"].get(doing, {})
+    every = sum(told.values())
+    return every >= _TOLD_ENOUGH and 3 * sum(
+        n for roles, n in told.items() if "direct_object" in roles.split("|")) <= every
 
 
 def near(word: str):

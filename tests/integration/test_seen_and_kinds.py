@@ -39,6 +39,9 @@ TALKS = [
       "Сколько рублей осталось у Марата?"], "Наверное, 60 рублей осталось у Марата."),
     (["Было 80 рублей.", "Потратил половину.", "Сколько осталось?"],
      "Наверное, 40 рублей осталось."),
+    # a doing people seldom tell with a thing it is done to is of the thing named
+    (["Все колокола поют.", "Гранат это колокол.", "Гранат поёт?"], "Гранат поёт."),
+    (["Who ate the fish?"], None),
     (["У Марата было 7 яблок.", "Марат съел половину.", "Сколько яблок осталось у Марата?"], None),
     (["У Марата было 8 яблок.", "Марат съел половину торта.",
       "Сколько яблок осталось у Марата?"], None),
@@ -57,3 +60,11 @@ async def test_talk(tmp_path, talk, answer):
         for line in talk:
             said = await chat.say(line)
     assert said == answer
+
+
+async def test_a_second_question_is_not_the_first_one_again(tmp_path):
+    async with harness.OfflineChat(tmp_path / "second.sqlite3") as chat:
+        first = await chat.say("Какой день после вторника?")
+        second = await chat.say("Какой месяц после марта?")
+    assert "вторника" in first
+    assert "вторника" not in second and "Что месяц" not in second and "не знаю" in second

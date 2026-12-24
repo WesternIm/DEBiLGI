@@ -41,7 +41,8 @@ def read(text: str, reader: Callable[[str], tuple[ClauseThought, ...]]
     for other in _orders(line):
         if told := reader(other):
             return told
-    return _one_of_them(line, reader) or _with_what(line, reader) or _for_a_time(line, reader) or _what_they_do(line, reader)
+    return _one_of_them(line, reader) or _with_what(line, reader) or _for_a_time(
+        line, reader) or _what_they_do(line, reader)
 
 
 def _end(line: str) -> tuple[str, str]:

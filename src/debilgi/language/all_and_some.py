@@ -55,7 +55,7 @@ def _kind(lemma: str) -> tuple:
 
 
 def _what(thought: ClauseThought) -> tuple | None:
-    """What is told of the thing, by itself: «любят рыбу» of cats and of Рекс is one and the same."""
+    """What is told of the thing, by itself: «любят рыбу» of cats and of Рекс is the same."""
     rest = [d for d in thought.dependencies if d.role != "subject"]
     if any(d.role in {"unread", "condition", "cause", "time"} for d in rest):
         return None
@@ -86,7 +86,9 @@ def _claim(thought: ClauseThought) -> _Claim | None:
     if how is None:
         if qualities:
             return None
-        if many:  # («Коты звери»: said of them at large)
+        if many:  # («Коты звери»: said of them at large; «Собаки съели котлету» is of a few)
+            if what[0] == "does" and what[2]:
+                return None
             return _Claim("none" if no else "all", has, what, fact=thought, sure=False)
         return _Claim("one", has, what, not no, thing.head.lemma, thought, sure)
     if how == "none":
