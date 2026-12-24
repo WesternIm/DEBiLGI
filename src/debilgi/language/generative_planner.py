@@ -258,6 +258,9 @@ def read_whole_question(context) -> ClauseThought | None:
                     m.lemma == "такой" for m in d.argument.postmodifiers)
                 for d in asked[0].dependencies)):
         return asked[0]  # (own word) «Что такое соль?»: «Я не знаю, что такое соль»
+    if own_word_enabled() and subject is not None and subject.part_of_speech == "noun" and (
+            asked[0].predicate.lemma == "называться"):
+        return asked[0]  # («Как зовут кота?», «Как называется этот город?»)
     if subject is None or subject.lemma == "я" or not (
             subject.part_of_speech == "pronoun" or called(subject)
             # («как происходит передача тепла?»: a thing that does something is asked of whole)
