@@ -71,8 +71,8 @@ def main(what: str, positions: int, seed: int) -> None:
                 other, other_left = other + 1, other_left + left
                 break
     print(f"{what}: {met} positions with better and worse moves; a reason in {named}, none "
-          f"in {none}; the only move that does not lose {only}; without the named thing the lead goes "
-          f"in {named_left} of {named} ({done} done to that very thing), without another in "
+          f"in {none}; the only move that does not lose {only}; without the named thing the lead "
+          f"goes in {named_left} of {named} ({done} done to that very thing), without another in "
           f"{other_left} of {other}; "
           f"{took / met:.2f} s each", flush=True)
 
