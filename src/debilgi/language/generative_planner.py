@@ -2624,7 +2624,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         elif (found := suppose(asked[0], [t for _, t in held])) is not None:
             kind, thought = "guess", replace(found.thought, evidence=(
                 *found.thought.evidence, *("answer_on:" + repr(proposition_key(t))
-                                           for t in found.like)))
+                                           for t in (found.shared, *(
+                                               t for case in found.cases for t in case)))))
     from debilgi.config import thought_speech_enabled
 
     if thought_speech_enabled() and (kind in {"held", "unknown"} or kind == "answer" and any(

@@ -106,3 +106,12 @@ def test_what_people_say_is_held_against_a_book():
     told = read_thoughts("Медь не проводит ток.", perspective="other")[0]
     instead = taught.against(told, shelf.bearing_on(told))
     assert instead is not None and not instead.negated
+
+
+def test_what_a_book_writes_as_a_name_is_one():
+    from debilgi.language.semantic_graph import called
+
+    earth, air = (shelf.understood(line)[0] for line in (
+        "Атмосфера защищает Землю.", "Дождь смывает землю."))
+    assert [called(d.argument.head) for t in (earth, air) for d in t.dependencies
+            if d.role == "direct_object"] == [True, False]

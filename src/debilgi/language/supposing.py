@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument
 
 MARK = "supposed_from:"
+_TOLD = 5        # so many of them are named when it is asked why
 _CASES = 3       # as few cases as may show anything
 _BY_CHANCE = 0.1  # so likely, at most, are such cases where nothing goes together at all
 _SKIP = frozenset({"unread", "content", "condition", "time"})
@@ -30,8 +31,8 @@ _ANYONE = frozenset({"я", "ты", "мы", "вы", "кто", "кто-то", "о�
 class Supposition:
     thought: ClauseThought      # what is supposed, as a statement
     shared: ClauseThought       # what the one asked of has in common with the cases
-    like: tuple[ClauseThought, ClauseThought]  # a case: the same told of another, and it was so
-    cases: int                  # in how many it was so, and in none it was not
+    # each it was so in, and in none it was not: (the same told of another, that it was so)
+    cases: tuple[tuple[ClauseThought, ClauseThought], ...]
     tried: int                  # how many things in common were looked at
     chance: float               # how likely such cases are if nothing goes together
 
@@ -45,7 +46,8 @@ def _told_of(thought: ClauseThought) -> tuple | None:
     """(who it is told of, what is told of them)."""
     places = {d.role: d.argument for d in thought.dependencies}
     who = places.pop("subject", None)
-    if (who is None or thought.clause_kind != "statement" or not places or _SKIP & set(places)
+    if (who is None or thought.clause_kind != "statement" or not (
+            places or thought.predicate_class == "lexical") or _SKIP & set(places)
             or who.head.lemma in _ANYONE
             # (what was told a while ago was a case, whether or not it still holds)
             or "guess" in thought.evidence and "told_long_ago" not in thought.evidence
@@ -85,7 +87,8 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
     places = {d.role: d.argument for d in question.dependencies}
     who, focus = places.get("subject"), question.focus_role
     if who is None or focus == "subject" or who.head.lemma in _ANYONE or _SKIP & set(places) or (
-            focus is not None and focus not in places) or len(places) < 2:
+            focus is not None and focus not in places) or len(places) < 2 and (
+            question.predicate_class != "lexical"):
         return None
     asked_of, frame = _named(who), (question.predicate.lemma, frozenset(
         (role, a.preposition or "", _named(a)) for role, a in places.items()
@@ -153,11 +156,32 @@ def suppose(question: ClauseThought, known: Iterable[ClauseThought]) -> Supposit
     if best is None:
         return None
     (_, chance), what, cases = best
-    one, (_, so, like) = next(iter(cases.items()))
+    _, so, like = next(iter(cases.values()))
     filled = question.dependencies if focus is None else tuple(
         replace(d, argument=next(x.argument for x in like.dependencies if x.role == focus))
         if d.role == focus else d for d in question.dependencies)
     return Supposition(
         replace(question, clause_kind="statement", focus_role=None, negated=not so,
                 dependencies=filled, evidence=("guess", MARK + own[what].predicate.lemma)),
-        own[what], (told[one][what][1], like), len(cases), len(in_common), chance)
+        own[what], tuple((told[one][what][1], got[2]) for one, got in cases.items()),
+        len(in_common), chance)
+
+
+def told_together(grounds: Iterable[ClauseThought], supposed: ClauseThought) -> list[ClauseThought]:
+    """What a supposition rests on, said shortly: that it was so with all of them, and what the
+    one it is of has in common with them («Олег, Иван и Глеб пьют чай. Олег, Иван, Глеб и Егор
+    живут в Омске»)."""
+    from debilgi.language.joined import together
+
+    so, shared = [], []
+    for thought in grounds:
+        (so if (thought.predicate.lemma, len(thought.dependencies)) == (
+            supposed.predicate.lemma, len(supposed.dependencies)) else shared).append(thought)
+    if not so:
+        return []
+    who = next((_named(d.argument) for d in supposed.dependencies if d.role == "subject"), None)
+    of_it = [t for t in shared if any(
+        d.role == "subject" and _named(d.argument) == who for d in t.dependencies)]
+    first = together(so[:_TOLD], "subject") or so[0]
+    then = together([*(t for t in shared if t not in of_it), *of_it][-_TOLD - 1:], "subject")
+    return [first, *([then] if then is not None else of_it[:1])]

@@ -377,6 +377,12 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
         if token.lemma == "звать" and any(v.number == "plural" for v in verbs):
             continue  # «тебя зовут Коля»: those who call are not named, the name is no doer
         subject = structure.tokens[clause.subject_indices[0]]
+        before = [t.surface for t in structure.tokens if t.index < subject.index][-2:]
+        if len(before) == 2 and before[1].casefold() == "и" and any(
+                r.part_of_speech == "noun" and r.case == "nominative"
+                for r in DEFAULT_MORPHOLOGY.parse_word(before[0])) and any(
+                v.number == "plural" for v in verbs):
+            continue  # «…, что Олег и Глеб пьют чай»: it is several who do
         subjects = tuple(
             reading for reading in DEFAULT_MORPHOLOGY.parse_word(subject.surface)
             if reading.case == "nominative" and reading.part_of_speech in {"noun", "pronoun"}

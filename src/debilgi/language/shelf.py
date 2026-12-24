@@ -28,6 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.config import _ON, THOUGHT_FLAGS
+from debilgi.language.line_core import WRITTEN_AS_NAME
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, identity_graph
 
 logger = logging.getLogger(__name__)
@@ -103,7 +104,20 @@ def understood(sentence: str) -> tuple[ClauseThought, ...]:
     if any(part in {"noun", "proper_noun"} for _, part in lost) or (
             len(lost) > (1 - _HELD) * len(meant)):
         return ()  # («используются для борьбы с …» without the «борьбы» is another thing)
-    return tuple(t for t in told if _by_itself(t))
+    names = {w.casefold() for w in _WORD.findall(sentence)[1:] if w.istitle()}
+    return tuple(_with_names(t, names) for t in told if _by_itself(t))
+
+
+def _with_names(thought: ClauseThought, names: set[str]) -> ClauseThought:
+    """«Атмосфера защищает Землю»: written as a name inside a sentence, it is one here."""
+    def named(word):
+        return word if word.surface.casefold() not in names or word.part_of_speech != "noun" else (
+            replace(word, features=(*word.features, WRITTEN_AS_NAME)))
+
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        d.argument, head=named(d.argument.head),
+        postmodifiers=tuple(map(named, d.argument.postmodifiers))))
+        for d in thought.dependencies))
 
 
 def _by_itself(thought: ClauseThought) -> bool:
