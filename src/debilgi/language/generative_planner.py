@@ -3115,9 +3115,10 @@ def _plan_own_taste(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         if taste is None or not taste.known or taste.lift == 1:
             return ()
         thought = replace(asked, negated=taste.lift < 1)
-    elif asked.focus_role is not None and not things:
+    elif asked.focus_role not in {None, "manner"} and not things:
+        # (some choices are of what to do, by a name of its own that is no word of theirs)
         liked = [(t.lift, thing) for thing, t in tastes.items() if t.known and t.lift > 1
-                 and any(r.part_of_speech == "noun" and r.lemma == thing
+                 and any(r.part_of_speech == "noun" and r.lemma == thing and r.is_known
                          for r in DEFAULT_MORPHOLOGY.parse_word(thing))]
         if not liked:
             return ()
