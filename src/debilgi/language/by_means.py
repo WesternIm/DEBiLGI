@@ -38,8 +38,9 @@ def as_argument(piece: str) -> ConceptArgument | None:
     first = _reads(words[-1])
     head = next((r for r in first if r.part_of_speech == "noun" and r.case == "instrumental"), None)
     if head is None or first[0].part_of_speech not in {"noun", "adjective"} or any(
-            r.part_of_speech == "adverb" and r.score >= head.score for r in first):
-        return None  # («вечером», «верхом»)
+            r.score >= head.score and (r.part_of_speech == "adverb" or r.case and r.case != (
+                "instrumental")) for r in first):
+        return None  # («вечером», «верхом»; «сто раз», which may stand in any case)
     like = []
     for word in words[:-1]:
         quality = next((r for r in _reads(word) if r.part_of_speech == "adjective" and (
