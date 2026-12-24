@@ -674,6 +674,25 @@ def _said_again(thought: ClauseThought):
                  if d.argument.preposition and d.role in held[:i]), None)
 
 
+OF_WHAT = (("written", "чего"),)  # («Чего достиг Дима?»: it may ask of what after all)
+
+
+def of_what_or_why(thought: ClauseThought) -> ClauseThought:
+    """«Чего боится Ларс?» asks what he fears, «Чего ты молчишь?» asks why: which it is hangs on
+    whether the doing is known to take such a thing."""
+    asked = next((d for d in thought.dependencies if d.role == "manner"
+                  and d.argument.head.lemma == "чего"), None)
+    if asked is None or thought.focus_role not in {None, "manner"}:
+        return thought
+    role, word = ("direct_object", ConceptArgument(
+        ConceptLexeme("что", "чего", "pronoun", (("case", "genitive"),)),
+        grammatical_case="genitive")) if governed_object_case(
+            thought.predicate.lemma, "direct_object", "") == "genitive" else (
+            "cause", ConceptArgument(ConceptLexeme("почему", "почему", "adverb", OF_WHAT)))
+    return replace(thought, focus_role=role, dependencies=tuple(
+        replace(d, role=role, argument=word) if d is asked else d for d in thought.dependencies))
+
+
 def _close_sentence(thought: ClauseThought, body: str) -> str:
     """The answer marker, the capital and the sentence end of a clause (shared by realizers)."""
     if thought.response_polarity is not None:

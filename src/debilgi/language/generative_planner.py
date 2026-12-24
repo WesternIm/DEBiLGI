@@ -27,6 +27,7 @@ from debilgi.language.morphology import deictic_counterpart, person_cell
 from debilgi.language.planning import ReplyContext
 from debilgi.language.premise_reasoning import lexical_premise
 from debilgi.language.productive_nlg import (
+    OF_WHAT,
     ClauseThought,
     ConceptArgument,
     ConceptLexeme,
@@ -452,7 +453,12 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
     offered = None
     if question is None and not goal.question_word:
         question = offered = _offered_question(structure)
-    whole = read_whole_question(context) if goal.question_word else None
+    whole = read_whole_question(context)
+    if whole is not None and not goal.question_word and (word := next((
+            d.argument.head for d in whole.dependencies if d.role == whole.focus_role), None)
+            ) is not None and (word.surface == "чего" or word.features == OF_WHAT):
+        goal = replace(goal, question_word=word.surface)  # («Чего боится Ларс?»)
+    whole = whole if goal.question_word else None
     asked_word = next((d.argument.head.lemma for d in whole.dependencies
                        if d.role == whole.focus_role), None) if whole is not None else None
     read_whole = whole is not None and (question is None or not any(
@@ -2675,7 +2681,18 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             return _does_not_go(denied, still[1], kept, goal)
     nuance = None  # what holds otherwise with a few of those it is supposed of
     if own_word_enabled() and not counting:
-        from debilgi.language.nuances import as_yours, goes, said_shortly
+        from debilgi.language.nuances import as_yours, goes, said_shortly, senses
+
+        if told_so := senses(asked[0], [t for _, t in held]):
+            return (DerivedPlan(MessagePlan(
+                goal, replace(told_so[0], evidence=("answer_on:general",)),
+                follow_up=replace(told_so[1], clause_kind="statement")),
+                "infer_on_records", tuple(
+                    SemanticEvidence(r.meaning_id, "learned_fact", r.text, replace(t, evidence=(
+                        r.source_event_id,))) for r, t in held if any(
+                            t.predicate == x.predicate and t.dependencies[-1].argument.head == (
+                                x.dependencies[-1].argument.head) for x in told_so[:2])),
+                goal.question_word),)
 
         if (found := goes(asked[0], [t for _, t in held])) is not None:
             # («Птицы летают. Пингвин не летает.») how it goes with them, and then the nuance

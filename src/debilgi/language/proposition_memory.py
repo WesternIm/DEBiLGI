@@ -3151,7 +3151,8 @@ class PropositionMemory:
         asked, so = await self._line_of(event, last[0]), own_word.yes_or_no(text)
 
         def brought(reason: str) -> tuple:
-            line = set_in_reason(asked, reason)
+            line = set_in_reason(asked, reason) or set_in_reason(
+                re.sub(r"(?i)\bчего\b", "Почему", asked), reason)  # («Чего молчишь?»)
             return tuple(r for r in extract_meanings(line, event.event_id)
                          if r.kind == "cause") if line else ()
 

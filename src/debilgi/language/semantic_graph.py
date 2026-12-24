@@ -764,9 +764,10 @@ def read_thoughts(
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
         from debilgi.language import by_means, purpose
+        from debilgi.language.productive_nlg import of_what_or_why
 
         line = text.text if isinstance(text, StructuredUtterance) else text
-        found = purpose.fetched(found)
+        found = purpose.fetched(tuple(map(of_what_or_why, found)))
         found = by_means.placed(found) or _kinds_of_kinds(text, perspective) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
@@ -2640,7 +2641,11 @@ def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
         _asks_how_many(question, held))
     question = _asks_the_number(question, held)
     place = None
-    if question.focus_role == "cause" and "cause" not in held:
+    if question.focus_role == "cause" and "direct_object" in held and any(
+            d.role == "cause" and ("written", "чего") in d.argument.head.features
+            for d in question.dependencies) and "genitive" in _cases_of(held["direct_object"]):
+        place = "direct_object"  # («Чего достиг Дима?» — «успеха»)
+    elif question.focus_role == "cause" and "cause" not in held:
         # («Рейс отменили из-за тумана»: what stands with «из-за» is the cause)
         place = next((r for r, a in held.items() if a.preposition in _BECAUSE), None)
     elif question.focus_role in {None, "manner"} and "direct_object" in held and any(
@@ -6096,6 +6101,10 @@ def meaning_query(text: str) -> MeaningQuery:
     thought = parse_proposition(text, allow_question=True)
     from debilgi.config import own_word_enabled
 
+    if "чего" in tokens and own_word_enabled() and any(
+            d.role == "cause" and ("written", "чего") in d.argument.head.features
+            for t in read_thoughts(text, perspective="user") for d in t.dependencies):
+        return meaning_query(re.sub(r"(?i)\bчего\b", "почему", text))  # («Чего молчишь?»)
     if "почему" in tokens or "зачем" in tokens and own_word_enabled():
         from debilgi.config import thought_being_enabled
 
