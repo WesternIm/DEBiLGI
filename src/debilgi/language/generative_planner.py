@@ -758,6 +758,9 @@ def _decide_response_mode(
             for r in state.unresolved_references
             if structure.supported
             and len(structure.clauses) == 1
+            # what is told is heard, not asked back: only a question or a request
+            # hangs on whom the pronoun means
+            and structure.clauses[0].clause_kind in {"question", "command"}
             and r.kind == "explicit_pronoun"
             and len({a.lemma for a in r.alternatives}) >= 2
         ),
