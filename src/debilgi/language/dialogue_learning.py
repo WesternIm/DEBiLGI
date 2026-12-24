@@ -4814,16 +4814,21 @@ class DialogueStructureLearning:
                     MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
                     (SemanticEvidence(prior["receipt_id"], "sent_turn", prior["response_text"],
                                       claim),), asked_word)
-        from debilgi.config import thought_others_enabled
+        from debilgi.config import thought_numbers_enabled, thought_others_enabled
 
-        if thought_others_enabled() and variable["role"] == "cause" and prior and not limited:
-            # (others) «Салли будет искать мяч в корзине.» … «Почему?»: what she did not see
+        if (thought_others_enabled() or thought_numbers_enabled()) and (
+                variable["role"] == "cause" and prior and not limited):
+            # (others) «Салли будет искать мяч в корзине.» … «Почему?»: what she did not see;
+            # (numbers) «25 + 6 = 31»: what the word asked about stood by in the lists before
             from debilgi.language import who_saw
             from debilgi.language.proposition_memory import PropositionMemory
+            from debilgi.reckoning import ledgers
             from debilgi.reckoning.written import as_answer
 
             told = [text for _, text in await PropositionMemory(self._database).own_lines(event)]
-            if (shown := who_saw.why(told)) is not None:
+            shown = (who_saw.why(told) if thought_others_enabled() else None) or (
+                ledgers.why(told) if thought_numbers_enabled() else None)
+            if shown is not None:
                 claim = as_answer(shown)
                 return DerivedPlan(
                     MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
