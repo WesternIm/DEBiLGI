@@ -28,6 +28,8 @@ from debilgi.language.productive_nlg import ClauseThought
 _WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _CASES = ("nominative", "genitive", "dative", "accusative", "instrumental", "prepositional")
 _STANDS = {"subject": "nominative", "direct_object": "accusative", "indirect_object": "dative"}
+_TIES = frozenset({"а", "и", "но", "ну", "да"})
+OF = "of"  # whose or of what the thing before it is («ограничение скорости»)
 LOOSE = "loose"  # (evidence: read by weighing the signs)
 WRONG = 0.2      # how often a sign is written wrong in a line that got here
 SURE = 0.85      # who is who is told only where the others together weigh less than the rest
@@ -195,8 +197,12 @@ def _put_right(word: str) -> str:
 def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
     if (book := _book()) is None or "?" in line or "," in line:
         return ()
-    words = [_put_right(w.group().casefold()) for w in _WORD.finditer(line)]
-    if not 2 < len(words) <= _MOST or any(ch.isdigit() for ch in line):
+    # (what is written as a name is left as it is written)
+    words = [w.group().casefold() if w.group()[:1].isupper() else _put_right(w.group())
+             for w in _WORD.finditer(line)]
+    if words and words[0] in _TIES:
+        words = words[1:]  # («а кот рыба съел»: it only ties the line to what was said)
+    if not 1 < len(words) <= _MOST or any(ch.isdigit() for ch in line):
         return ()
     doings, things, like, left, little, denied = [], [], [], [], {}, False
     for i, word in enumerate(words):
@@ -217,11 +223,12 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
             left.append(i)  # («кароч», «сама»: nothing is known by it of who is who)
         elif part in {"conjunction", "adjective", "participle", "numeral", "number"}:
             return ()  # (more is told than one doing holds)
-    if len(doings) != 1 or not 1 < len(things) < 4 or denied:
+    if len(doings) != 1 or not 0 < len(things) < 5 or denied:
         return ()
     doing = _doing(words[doings[0]])
-    if doing is None:
-        return ()
+    if doing is None or doing.person in {"first", "second"} and not any(
+            r.person == doing.person for i in things for r in _nouns(words[i])):
+        return ()  # («смотрите афтер-шоу» is no one's doing told of)
     ranked = sorted(_ways(book, words, doings[0], doing, things, little), reverse=True,
                     key=lambda way: way[0])
     if not ranked:
@@ -231,21 +238,29 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
         return ()
     put = _written_right(book, words, doings[0], doing, things, ranked[0][1], little, like, left)
     found = whole(put) if put else ()
+    if len(found) == 1 and len({d.role for d in found[0].dependencies}) < len(
+            [role for role in ranked[0][1] if role != OF]):
+        return ()  # (one of them was not heard after all)
     return tuple(replace(t, evidence=(*t.evidence, "guess", LOOSE)) for t in found) if len(
         found) == 1 else ()
 
 
 def _ways(book, words, at: int, doing, things, little):
     """Every way to say who is who here, with how well the signs go with it."""
-    for roles in product(("subject", "direct_object", "indirect_object", "location"),
-                         repeat=len(things)):
-        if len(set(roles)) < len(roles) or "subject" not in roles:
+    may = [("subject", "direct_object", "indirect_object", "location", *((OF,) if (
+        i - 1 in things and i not in little and any(
+            r.case == "genitive" for r in _nouns(words[i]))) else ())) for i in things]
+    for roles in product(*may):
+        told_of = [role for role in roles if role != OF]
+        if len(set(told_of)) < len(told_of) or "subject" not in roles:
             continue
         told = _told_with(book, doing.lemma, roles)
         for i, role in zip(things, roles, strict=True):
             before = little.get(i)
             place = book["things"].get(_nouns(words[i])[0].lemma, {})
-            if before is not None:
+            if role == OF:
+                told += math.log(1 - WRONG) + _signs_say(book, None, signs_of(words, i, at))
+            elif before is not None:
                 counts = book["little"].get(before, {})
                 told += math.log((counts.get(role, 0) + 0.05) / (sum(counts.values()) + 0.2))
             elif role == "location":
@@ -278,6 +293,8 @@ def _written_right(book, words, at: int, doing, things, roles, little, like, lef
         if role == "location":
             before, case = _place(book, reads[0].lemma, before, doing)
             put[i - 1 if i in little else i] = before if i in little else words[i]
+        elif role == OF:
+            continue
         elif before is not None:
             return None
         form = next((r.surface_form for r in reads if r.case == case), None) or (

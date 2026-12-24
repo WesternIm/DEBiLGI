@@ -414,6 +414,21 @@ def _analyze_structure(
                      and a.features().get("case") == "nominative"
                      and a.features().get("number") == reading.features().get("number")),
                     reading)
+    as_names = _written_names(text, sentence.tokens) if whole else ()
+    for index, reading in enumerate(readings if whole else ()):
+        # (whole line) «пёс кость грызёт»: written small, it is a thing, not someone's «Костя»
+        if reading is None or "Name" not in reading.grammemes or (
+                reading.case == "nominative") or any(
+                index in seen for seen in as_names):
+            continue
+        things = [a for a in sentence.alternatives[index] if a.part_of_speech == "noun"
+                  and a.is_known and a.lemma != reading.lemma
+                  and not {"Name", "Surn", "Patr"} & a.grammemes]
+        does = any(r is not None and r.case == "nominative" and i != index
+                   for i, r in enumerate(readings))
+        if things and things[0].score >= reading.score / 4:
+            readings[index] = next((a for a in things if a.case == (
+                "accusative" if does else "nominative")), things[0])
     if whole and not any(r is not None and r.part_of_speech == "verb" for r in readings):
         # (whole line) «Окно открыто», «Море спокойно»: with nothing done in the clause, the word
         # that closes it tells what the neuter thing before it is like, not how something is done

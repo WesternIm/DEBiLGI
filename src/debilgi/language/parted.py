@@ -17,6 +17,7 @@ from dataclasses import replace
 
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import ClauseThought
+from debilgi.language.unread_parts import sentences_of
 
 THROUGH = "through"  # (evidence: a piece put into the line was left aside)
 _WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
@@ -44,7 +45,7 @@ def through(sentence: str, understood: Callable[[str], tuple[ClauseThought, ...]
     the same one named again, or what it is like. One that sets a condition, denies something or
     gives another's opinion is no such piece, and then nothing is taken."""
     said = sentence.strip().rstrip(".! ")
-    marks = [m for m in re.finditer(r"\s*(?:,|\(|\)|\s[–—-](?=\s))\s*", said)]
+    marks = [m for m in re.finditer(r"\s*(?:,(?!\d)|\(|\)|\s[–—-](?=\s))\s*", said)]
     for size in range(1, min(4, len(marks))):  # (the piece may have commas of its own)
         for i in range(len(marks) - size):
             before, piece = said[:marks[i].start()], said[marks[i].end():marks[i + size].start()]
@@ -102,6 +103,20 @@ def _goes_on_listing(piece: str, after: str) -> bool:
 
 def _turns(piece: str) -> bool:
     return bool({w.casefold() for w in _WORD.findall(piece)} & {"если", "якобы", "будто"})
+
+
+def of_a_line(text: str, understood: Callable[[str], tuple[ClauseThought, ...]]
+              ) -> tuple[ClauseThought, ...]:
+    """What each sentence of a turn tells, where the turn is not understood as it stands: a
+    sentence that is understood tells it by itself, a long one by its parts."""
+    if "?" in text:
+        return ()
+    told = []
+    sentences = sentences_of(text)
+    for sentence in sentences:
+        told += (understood(sentence) if len(sentences) > 1 else ()) or through(
+            sentence, understood) or taken_apart(sentence, understood)
+    return tuple(told)
 
 
 def _told(said: str, understood, deeper: int) -> tuple[ClauseThought, ...]:
