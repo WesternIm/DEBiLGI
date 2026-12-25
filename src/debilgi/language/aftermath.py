@@ -220,19 +220,6 @@ def _by_use(verb: str, known: dict) -> After | None:
         len(near) == 2 and sum(n for n, _ in near) / 2 >= _LIKE and len(follows) == 1) else None
 
 
-def is_met(verb: str) -> bool:
-    """Whether a doing was met at all, in the lesson or in the talk of people."""
-    from debilgi.language.heard_forms import company_path
-
-    told = lesson()
-    if told is not None and any(verb in by for by in told.known.values()):
-        return True
-    try:
-        return verb in _used(company_path(), company_path().stat().st_mtime_ns)
-    except OSError:
-        return False
-
-
 @lru_cache(maxsize=2)
 def _used(path: Path, _changed: int) -> dict:
     """A doing → the company it keeps in all its forms."""

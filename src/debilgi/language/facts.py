@@ -61,10 +61,6 @@ class StructuredFact:
         return asdict(self)
 
 
-def ensure_structured_fact(value: str | StructuredFact) -> StructuredFact:
-    return value if isinstance(value, StructuredFact) else StructuredFact.from_text(value)
-
-
 def covers_structured_fact(text: str, required: StructuredFact) -> bool:
     """Require semantic roles and polarity, falling back conservatively when parsing fails."""
 

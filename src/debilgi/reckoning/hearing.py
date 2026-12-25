@@ -13,7 +13,6 @@ from debilgi.language.joined import BESIDE
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
 from debilgi.reckoning.stories import _ASKED, Told
 
-_COUNTED_PLACES = ("direct_object", "subject", "predicate_complement", "topic", "manner")
 _WHO_PLACES = frozenset({"subject", "indirect_object", "topic", "location"})
 # they say how much of a thing or point at it, not which sort it is of
 _NO_KIND = frozenset({"один", "весь", "каждый", "этот", "тот", "свой", "сам", "сколько"})

@@ -91,6 +91,8 @@ _MEDIA_CONTEXT_TERMS = frozenset(
         "спектакль",
     }
 )
+
+
 class KnowledgeAcquisitionService:
     source_name = "wikipedia"
 
@@ -322,49 +324,6 @@ class KnowledgeAcquisitionService:
                 (subject or concept.title, concise_reference(concept.definition))
                 for concept in concepts if concept.definition.strip()
             ),
-        )
-
-    async def internalize_consulted_fact(
-        self,
-        event: Event,
-        *,
-        query: str,
-        definition: str,
-        confidence: float,
-    ) -> KnowledgeConcept | None:
-        """Persist a checked teacher fact so later turns can retrieve it locally."""
-
-        normalized_query = normalize_key(query)
-        cleaned = " ".join(definition.split())
-        if (
-            not self.enabled
-            or event.channel_id is None
-            or not normalized_query
-            or not cleaned
-        ):
-            return None
-        page_id = int.from_bytes(
-            hashlib.sha256(
-                f"semantic-consultant:{normalized_query}".encode()
-            ).digest()[:8],
-            "big",
-        ) & 0x7FFF_FFFF_FFFF_FFFF
-        return await self.repository.store_internalized_concept(
-            event,
-            query=normalized_query,
-            result=WikipediaResult(
-                page_id=page_id,
-                title=normalized_query,
-                extract=cleaned,
-                canonical_url="",
-                wikidata_id=None,
-                revision_id=None,
-                related_titles=(),
-                categories=("semantic_consultant",),
-            ),
-            source="semantic_consultant",
-            language="ru",
-            confidence=max(0.45, min(0.74, confidence)),
         )
 
     async def investigate(self, event: Event, query: str) -> tuple[str, ...]:

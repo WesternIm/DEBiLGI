@@ -95,10 +95,6 @@ def _speak(line: str) -> list[str]:
         few or all(w in _met()[name] for w in ours))), key=lambda name: -met[name])
 
 
-def is_strange(line: str) -> bool:
-    return bool(_speak(line))
-
-
 def read(line: str, perspective: str = "user") -> tuple[ClauseThought, ...]:
     for name in _speak(line):
         thought = lesson(name).read(line)
@@ -153,4 +149,4 @@ def _in_full(thought: ClauseThought, name: str, perspective: str) -> ClauseThoug
             being, grammatical_case="nominative"))))
 
 
-__all__ = ["enabled", "is_strange", "lesson", "lessons", "read"]
+__all__ = ["enabled", "lesson", "lessons", "read"]
