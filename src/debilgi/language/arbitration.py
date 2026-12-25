@@ -950,7 +950,9 @@ class ResponseArbitrator:
             reasons.append("internal_diagnostic_leak")
         from debilgi.language.dialogue_learning import observed_reaction_binding
 
-        surface = evaluate_surface(text, dialogue_act=bool(observed_reaction_binding(
+        # (whole lines in quotes are cited: how they are put together is not the agent's)
+        own = re.sub(r"«[^«»]*\s[^«»]*[.?!][^«»]*»", "«…»", text)
+        surface = evaluate_surface(own, dialogue_act=bool(observed_reaction_binding(
             str(candidate.metadata.get("focused_request", "")), text, candidate.metadata,
         )), own_phrases=_own_phrases(candidate.metadata.get("premises", ())))
         researched_fact_surface = bool(

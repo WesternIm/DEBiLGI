@@ -64,6 +64,10 @@ def read_once(read: Callable) -> Callable:
                 kept.move_to_end(key)
                 return kept[key]
         found = read(text, **named)
+        from debilgi.language.semantic_graph import tired
+
+        if tired():
+            return found
         with lock:
             kept[key] = found
             while len(kept) > _KEPT:

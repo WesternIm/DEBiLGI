@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 ENV_DIR = "DEBILGI_KNOWN_DIR"
 ORIGIN = "developers"
 _ROOT = Path(__file__).resolve().parents[3]
+_SHIPPED = _ROOT / "books" / "known"  # (what comes with the code: what the agent itself is)
 _ROUNDS = 3  # what is asked of, what is told of that, and what is told of what is told
 _NEAR = 400  # so many records at most bear on one question
 
@@ -47,9 +48,10 @@ def folder() -> Path:
 
 
 def _files() -> tuple:
+    where = [folder()] if os.environ.get(ENV_DIR, "").strip() else [_SHIPPED, folder()]
     try:
-        return tuple((path, path.stat().st_mtime_ns) for path in sorted(folder().glob("*.txt"))
-                     if path.name != _list_path().name)
+        return tuple((path, path.stat().st_mtime_ns) for one in where
+                     for path in sorted(one.glob("*.txt")) if path.name != _list_path().name)
     except OSError:
         return ()
 
@@ -57,6 +59,13 @@ def _files() -> tuple:
 def records() -> tuple:
     """Every line of the files as the records it tells."""
     return _read(files) if (files := _files()) else ()
+
+
+def of_itself() -> tuple:
+    """What the files tell of the agent itself; what a person says it is, is not here."""
+    from debilgi.language.semantic_graph import _ME, _about
+
+    return tuple(r for r in records() if _about(r.conclusions[0], _ME))
 
 
 def lines() -> tuple[str, ...]:
@@ -73,7 +82,7 @@ def _lines(files: tuple) -> tuple[str, ...]:
 
 @lru_cache(maxsize=2)
 def _read(files: tuple) -> tuple:
-    from debilgi.language.semantic_graph import MeaningRecord, read_thoughts
+    from debilgi.language.semantic_graph import _ME, MeaningRecord, _about, read_thoughts
     from debilgi.language.unread_parts import sentences_of
 
     found = []
@@ -83,7 +92,9 @@ def _read(files: tuple) -> tuple:
                 continue  # (a formula is no thought: ``lines``)
             source = f"known:{path.stem}:{number}"
             told = [t for said in sentences_of(line.strip())
-                    for t in read_thoughts(said, perspective="other")
+                    for t in ([t for t in read_thoughts(said, perspective="user")
+                               if _about(t, _ME)]  # («Ты бот.»: told to it, of it)
+                              or read_thoughts(said, perspective="other"))
                     if t.clause_kind == "statement" and "guess" not in t.evidence]
             if not told:
                 logger.warning("known line was not understood: %s:%d", path.name, number)

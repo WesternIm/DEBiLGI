@@ -529,11 +529,29 @@ WRITTEN_SMALL = ("written", "small")
 WRITTEN_AS_NAME = ("written", "name")
 
 
+def _that_is(thought, line: str):
+    """«Дружба это чувство»: between the two it says that one is the other, and it is no «это
+    чувство» here, though the forms agree."""
+    said = {d.role: d.argument for d in thought.dependencies}
+    one, what = said.get("subject"), said.get("predicate_complement")
+    if thought.predicate.lemma != "быть" or one is None or what is None or (
+            [m.surface.casefold() for m in what.modifiers[:1]] != ["это"]) or not re.search(
+            rf"(?<!\w){re.escape(one.head.surface)}\s+(?:[—–-]\s+)?это\s", line, re.IGNORECASE):
+        return thought
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        what, modifiers=what.modifiers[1:])) if d.role == "predicate_complement" else d
+        for d in thought.dependencies))
+
+
 def things_not_names(thought, line: str):
     """«открыла радий», «написал роман»: a word that is a thing as well as a name, written small
     by one who uses capitals, is the thing. In a line with no capital at all it is what it is more
     often, and who does something may still be someone."""
+    thought = _that_is(thought, line)
     capitals = any(c.isupper() for c in line)
+    # («что такое любовь?»: «кто» is asked of someone)
+    a_thing = any(d.role == "predicate_complement" and d.argument.head.lemma == "что"
+                  for d in thought.dependencies)
 
     def told(word, role: str):
         return thing(the_usual(word), role)
@@ -553,7 +571,7 @@ def things_not_names(thought, line: str):
         if not written or not things or not (names or other) or any(
                 w[:1].isupper() for w in written):
             return word
-        if not capitals and (role == "subject" or max(r.score for r in things) < max(
+        if not capitals and not a_thing and (role == "subject" or max(r.score for r in things) < max(
                 (r.score for r in names), default=0.0)):
             return word
         case = dict(word.features).get("case")

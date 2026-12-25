@@ -2657,23 +2657,31 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 
     if not thought_numbers_enabled():
         return ()
-    from debilgi.language import taught
-    from debilgi.reckoning import abilities, ledgers
-    from debilgi.reckoning.written import answered, as_answer, recalled
+    from debilgi.language import own_trials
+    from debilgi.reckoning.written import as_answer
 
     asked = context.written_prompt or context.prompt
-    # (what signs leave open, or what an ability gives of the numbers shown, where that is asked)
     # (with what the person, or the developers, wrote before, where the turn asks for that)
     own = [text for _, text in context.own_lines]
-    said = recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
-        asked) or abilities.answered(asked, context.dialogue_messages) or (
-            _in_shares(asked, own)) or _on_the_grid(asked, own) or ledgers.answered(
-                asked, own, _unsure_word(context))
+    said = own_trials.answered(asked, _in_signs) or _in_signs(
+        asked, own, context.dialogue_messages, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
+
+
+def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное") -> str | None:
+    """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
+    from debilgi.language import taught
+    from debilgi.reckoning import abilities, ledgers
+    from debilgi.reckoning.written import answered, recalled
+
+    return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
+        asked) or abilities.answered(asked, dialogue) or (
+            _in_shares(asked, own)) or _on_the_grid(asked, own) or ledgers.answered(
+                asked, own, hedge)
 
 
 def _in_shares(asked: str, before: list[str]) -> str | None:
@@ -2794,7 +2802,11 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     from debilgi.language import purpose
     from debilgi.language.being import of_being
 
-    if any(_about(t, _ME) or _about(t, _YOU) and not (
+    from debilgi.language import taught
+
+    # «Ты бот?»: only the developers' word of it counts (taught), not what a person says it is
+    itself = taught.of_itself() if taught.enabled() and any(_about(t, _ME) for t in asked) else ()
+    if any(_about(t, _ME) and not itself or _about(t, _YOU) and not (
             counting or own_word_enabled() or not known and _not_the_doer(t, _YOU)
             or thought_being_enabled() and (
                 of_being(t) or t.predicate.lemma == "называться" or offered)
@@ -2803,7 +2815,8 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                     d.role == "purpose" for r in context.meaning_records for f in r.conclusions
                     for d in f.dependencies)) for t in asked):
         return ()
-    held = [(r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
+    held = [] if itself else [
+        (r, t) for r in context.meaning_records if r.kind == "fact" for t in r.conclusions]
     own_lines, now = context.own_lines, context.source_event_id or "current_turn"
     if told and asked and thought_numbers_enabled() and (
             context.written_prompt or context.prompt).rstrip().endswith("?"):
@@ -2817,10 +2830,15 @@ def _plan_on_records(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             (MeaningRecord(now, now, text, "fact", (), (t,)), t) for t in told]
         own_lines = (*own_lines, (now, " ".join(
             s for s in sentences_of(text) if "?" not in s)))
-    from debilgi.language import shelf, taught
+    from debilgi.language import shelf
 
     known_too, read_too, by_name = (), (), asked[0]
-    if taught.enabled() and not any(_about(t, _YOU) for t in asked):
+    if itself:
+        known_too = (*itself, *taught.bearing_on(asked[0], (r.conclusions[0] for r in itself)))
+        if moves_on_records(asked[0], tuple(t for r in known_too for t in r.conclusions),
+                            single=frozenset())[0][0] != "answer":
+            return ()
+    elif taught.enabled() and not any(_about(t, _YOU) for t in asked):
         known_too = taught.bearing_on(asked[0], (t for _, t in held))
         # (shelf) what is told of a thing is thought of under the one name books give it
         read_too = shelf.bearing_on(called := shelf.under_one_name(asked[0]), (
@@ -3119,18 +3137,20 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if not thought_loose_enabled() or not asked.endswith("?") or (
             context.claim_result is not None and context.claim_result.status == "Known"):
         return ()
-    line = pointed.place(asked, [text for _, text in context.own_lines])
-    if line is None:
+    found = pointed.perhaps(asked, [text for _, text in context.own_lines])
+    if found is None:
         return ()
+    line, clear = found
     at = next((event for event, text in context.own_lines if line in text), "told")
     from debilgi.reckoning.written import as_answer
 
     def told(text: str) -> ClauseThought:
         return replace(as_answer(text), confidence=0.7, evidence=("shown", at))
 
-    claim = told(f"Ты написал «{line.strip().rstrip('.!…')}».")
+    shown = f"«{line.strip().rstrip('.!…')}»"
+    claim = told(f"Ты написал {shown}." if clear else f"Может быть, ответ тут: {shown}.")
     plan = MessagePlan(goal, claim)
-    if (piece := pointed.piece(asked, line)) is not None:
+    if clear and (piece := pointed.piece(asked, line)) is not None:
         # («Наверное, в 1968 году. Ты написал «…».»)
         plan = MessagePlan(goal, told(f"{_unsure_word(context).capitalize()}, {piece}."),
                            follow_up=claim)
