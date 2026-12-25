@@ -21,7 +21,6 @@ ANYONE = "кто-то"
 _NAMES = ("Олег", "Игорь", "Антон")  # (one the line does not speak of stands for whoever it is)
 _CASES = ("nominative", "accusative", "dative")
 _OWN = {"accusative": "себя", "dative": "себе"}
-_MOST = 8  # so many are thought of at once
 _WHO = r"(?:все|каждый|всякий|любой|те|тот)"
 _FORMS = (
     re.compile(rf"(?P<who>{_WHO}),\s+кто\s+(?P<does>[^,]+),\s+(?:тот\s+|те\s+)?(?P<then>.+)", re.I),
@@ -172,7 +171,7 @@ def told_of_each(question: ClauseThought, facts: tuple[ClauseThought, ...]
             a.modifiers or a.postmodifiers or a.preposition)
         and dict(a.head.features).get("number") != "plural"
         and dict(a.head.features).get("animacy") != "inanimate")
-    return tuple((rule, _with(rule, ANYONE, name)) for name in list(names)[:_MOST]
+    return tuple((rule, _with(rule, ANYONE, name)) for name in names
                  for rule in rules)
 
 

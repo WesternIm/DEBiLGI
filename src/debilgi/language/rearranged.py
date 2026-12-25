@@ -70,7 +70,7 @@ def _orders(line: str) -> Iterator[str]:
     # «Кисти, как правило, не применяются»
     if (plain := _BY_THE_WAY.sub(" ", said).strip()) != said:
         yield _large(plain) + end
-    words = said.split()
+    words = _small(said).split()  # (the first may come to stand inside: «осталось мало сиропа»)
     small = [w.casefold() for w in words]
     if any("," in w for w in words):
         return

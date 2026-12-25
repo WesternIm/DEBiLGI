@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+from debilgi.language import thinking
 from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
@@ -30,7 +31,6 @@ from debilgi.language.productive_nlg import (
 APPLIED = "applied"
 _EVERY = frozenset({"весь", "каждый", "любой", "всякий"})  # the words that name a kind whole
 _NOW = frozenset({"сейчас", "теперь", "уже", "ещё", "пока", "сегодня", "опять", "снова"})
-_ROUNDS = 3  # a condition may hang on what another one gave
 
 
 def _role(thought: ClauseThought, role: str) -> ConceptArgument | None:
@@ -358,9 +358,8 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
     under, doings = [], {question.predicate.lemma}
     rest = [(t, _parts_of(_role(t, "condition").head.surface)) for t in told
             if conditional(t) and t.clause_kind == "content"]
-    for _ in range(_ROUNDS):  # what is asked, and what that hangs on in its turn
-        near = [(t, parts) for t, parts in rest if parts and t.predicate.lemma in doings]
-        under += near
+    while near := [(t, parts) for t, parts in rest if parts and t.predicate.lemma in doings]:
+        under += near  # what is asked, and what that hangs on in its turn
         rest = [item for item in rest if item not in near]
         doings |= {p.predicate.lemma for _, parts in near for p in parts}
     known = {proposition_key(f, signed=False) for f in facts}
@@ -454,10 +453,11 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
             if kind == of[0]:
                 cases.append((_said_of(bare, kind, one), tuple(
                     _said_of(p, kind, one) for p in parts), (*why, thought), True))
-    for _ in range(_ROUNDS if cases else 0):
-        grew = False
-        for bare, parts, why, guess in cases:
-            if proposition_key(bare, signed=False) in known:
+    waiting = cases  # those that what was found last may bear on; at first, all of them
+    while waiting and thinking.goes_on():
+        came = set()
+        for bare, parts, why, guess in waiting:
+            if proposition_key(bare, signed=False) in known or not thinking.goes_on():
                 continue
             one = _role(bare, "subject")
             held = [_holds(p, (*facts, *made)) or (
@@ -467,9 +467,9 @@ def applied(question: ClauseThought, told: tuple[ClauseThought, ...]) -> tuple:
                 continue
             used = tuple(dict.fromkeys((*why, *(f for records, _ in held for f in records))))
             guess = guess or any(g for _, g in held) or any("guess" in f.evidence for f in used)
-            grew |= add(replace(bare, evidence=_based_on(
-                used, *(("guess",) if guess else ())), confidence=round(
-                    min(f.confidence for f in used) * (0.5 if guess else 0.8), 3)))
-        if not grew:
-            break
+            if add(replace(bare, evidence=_based_on(
+                    used, *(("guess",) if guess else ())), confidence=round(
+                        min(f.confidence for f in used) * (0.5 if guess else 0.8), 3))):
+                came.add(bare.predicate.lemma)
+        waiting = [case for case in cases if any(p.predicate.lemma in came for p in case[1])]
     return tuple(made)

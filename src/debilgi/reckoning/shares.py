@@ -29,6 +29,7 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.reckoning import measures
 from debilgi.reckoning.heaps import SMALL, WAYS, Tree, Turns, Way, trees
 
@@ -842,7 +843,7 @@ class Way_:
     many: int
     signs: frozenset[str] = frozenset()  # what every request of it has and no other one («поровну»)
     tells: frozenset[str] = frozenset()  # what some of them have and no other one («осталось»)
-    one_of: frozenset[str] = frozenset()  # («осталось», «не сгорело»): every request has one of them
+    one_of: frozenset[str] = frozenset()  # («осталось», «не сгорело»): every request has one
     said: tuple[frozenset[str], ...] = ()  # the words of each request it was learnt from
 
 
@@ -1029,6 +1030,7 @@ def lesson() -> Lesson | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(signs: Path, asked: Path, *_changed: int) -> Lesson:
     def lines(path: Path) -> list[str]:
         return [line for line in path.read_text(encoding="utf-8").splitlines()

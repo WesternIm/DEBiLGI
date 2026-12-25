@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.reckoning.heaps import Tree
 from debilgi.reckoning.rows import GUESS, TRY, short_way
 
@@ -110,6 +111,7 @@ def lesson() -> Lesson | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> Lesson:
     known = Lesson()
     fits: dict[str, set[str]] = {}

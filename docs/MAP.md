@@ -3,21 +3,21 @@
 Made by `scripts/offline/module_map.py`, not by hand.
 
 
-## language: 148 modules, 81646 lines
+## language: 148 modules, 81836 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
 | language.dialogue_learning | 7929 | Learn adjacent human exchanges as acts and grammatical slots, not agent facts. | affect, arbitration, banter, chat_norms and 12 more | amend, apply, being, content |
-| language.semantic_graph | 6618 | Human propositions and scoped implications, independent of reply wording. | aftermath, applied, asked, asking and 48 more | apply, asking, being, beliefs |
-| language.generative_planner | 4513 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
+| language.semantic_graph | 6628 | Human propositions and scoped implications, independent of reply wording. | aftermath, applied, asked, asking and 48 more | apply, asking, being, beliefs |
+| language.generative_planner | 4551 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
 | language.proposition_memory | 3467 | Learn durable, attributed propositions from human events without a teacher. | bot, continuous, dialogue_learning, interlocutor_intent and 2 more | answer, being, beliefs, content |
 | language.structured_utterance | 2474 | Shadow structural analysis between word understanding and response planning. | affect, arbitration, assertion_memory, background and 45 more | fragments, inference, numbers, parts |
 | language.lexicon | 2203 | Local reference lexicon, personal meanings, server slang and explicit uncertainty. | background, bot, capabilities, causal_reasoning and 11 more | content |
-| language.morphology | 1839 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, addressing, affect, aftermath and 94 more | content, heard, loose, parts |
+| language.morphology | 1855 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, addressing, affect, aftermath and 95 more | content, heard, loose, parts |
 | language.soundness | 1799 | (``DEBILGI_THOUGHT_PARTS``) A thought is held against the whole clause it was read from. | being, by_means, pointed, proposition_memory and 2 more | beliefs, loose |
 | language.communication | 1779 | An intended reader update precedes wording and survives surface realization. | arbitration, continuous, dialogue_learning, dialogue_search and 6 more | ear, roles, speech, topics |
 | language.semantic_consultant | 1490 | Optional last-resort semantic consultation without surrendering response control. | background, bot, semantic_assimilation |  |
-| language.productive_nlg | 1477 | Productive Russian NLG over semantic roles, not authored reply templates. | aftermath, all_and_some, answer_selection, applied and 71 more | content, inference, language, parts |
+| language.productive_nlg | 1476 | Productive Russian NLG over semantic roles, not authored reply templates. | aftermath, all_and_some, answer_selection, applied and 71 more | content, inference, language, parts |
 | language.arbitration | 1428 | Cross-source response candidates, common scoring and deterministic arbitration. | arbitration_repository, continuous, replies | asking, either, habits, order |
 | language.capabilities | 1192 | Grounded capability reasoning for explicit modal questions. | generative_planner, lexical_matching |  |
 | language.marks | 1175 | Any language as an interface to the agent's thought: which mark shows which role. | concept_web, tongues, word_weight | apart |
@@ -29,13 +29,13 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.causal_reasoning | 843 | Durable cause, condition, prevention and consequence reasoning. | background, bot |  |
 | language.arbitration_repository | 787 | SQLite persistence and bounded feedback updates for response arbitration. | bot, replies |  |
 | language.dialogue_acts | 764 | General dialogue acts and response obligations above words and templates. | banter, chat_norms, dialogue_learning, meaning_intents and 3 more | roles, scales |
-| language.asking | 748 | Being asked with no question in the line (``DEBILGI_THOUGHT_ASKING``). | generative_planner, replies | loose, shares |
+| language.asking | 752 | Being asked with no question in the line (``DEBILGI_THOUGHT_ASKING``). | generative_planner, replies | loose, shares |
 | language.russian_reference | 744 | Cached background lookup against the public Russian Wiktionary API. | background, bot |  |
-| language.unread_parts | 708 | A line is not lost because of one piece of it (``DEBILGI_THOUGHT_PARTS``). | aftermath, asking, dialogue_learning, ends and 13 more | loose |
+| language.unread_parts | 708 | A line is not lost because of one piece of it (``DEBILGI_THOUGHT_PARTS``). | aftermath, asking, dialogue_learning, ends and 14 more | loose |
 | language.line_core | 677 | The heart of a long line, and what is said of the things in it (``DEBILGI_THOUGHT_PARTS``). | being, proposition_memory, scales, semantic_graph and 2 more |  |
 | language.dialogue_state | 657 | Topic continuity and cross-turn reference resolution. | continuous, dialogue_learning, dialogue_tasks, generative_planner and 2 more |  |
+| language.own_talk | 656 | How the people of one server talk, counted night by night over the ready books (``DEBILGI_THOUGHT_GROW``). | abilities, applied, asked, communication and 19 more | grow, loose |
 | language.who_saw | 656 | What another one knows (``DEBILGI_THOUGHT_OTHERS``): who saw what, and so where they will look. | dialogue_learning, generative_planner |  |
-| language.own_talk | 633 | How the people of one server talk, counted night by night over the ready books (``DEBILGI_THOUGHT_GROW``). | abilities, applied, asked, communication and 17 more | grow, loose |
 | language.interlocutor_intent | 618 | Infer the partner's desired update from exchanges, independently of rewards. | dialogue_learning, meaning_intents, proposition_memory, replies | content |
 | language.left_out | 604 | What a line leaves out because the words beside it say it (``DEBILGI_THOUGHT_PARTS``). | generative_planner, proposition_memory, replies, semantic_graph and 1 more |  |
 | language.archive_repository | 590 | Persistence boundary for archive jobs and aggregate language statistics. | archive_importer, bot, commands |  |
@@ -68,6 +68,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.short_acts | 380 | Fast pre-parser for short conversational reactions and their antecedents. | bot, normalizer |  |
 | language.run_together | 372 | Words written with nothing between them: «приветкакдела». | entities, pointed, proposition_memory, read_once and 2 more | apart |
 | language.time_spans | 369 | (``DEBILGI_THOUGHT_PARTS``) When and how long, told by words that stand in the forms of a thing done to or of a place («купила 2 билета 7 мая», «принял Олю во вторник», «не писал уже неделю»). | asking, being, by_means, generative_planner and 8 more | parts |
+| language.pointed | 360 | Where it was told: a line not understood whole can still be shown (``DEBILGI_THOUGHT_LOOSE``). | asked_form, generative_planner |  |
 | language.together | 354 | Things that change together: «чем больше масса, тем больше сила» (``DEBILGI_THOUGHT_SCALES``). | communication, productive_nlg, scales, semantic_graph | scales |
 | language.construction_nlg | 353 | Local symbolic NLG from semantic relations and Russian constructions. | arbitration, planning, relation_reasoning, semantic_assimilation and 1 more |  |
 | language.grammar | 334 | Soft surface grammar learned from token-role sequences in local memory. | asking, communication, content, function_words and 5 more |  |
@@ -77,7 +78,6 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.no_doer | 310 | Doings that nobody does: «мне пришлось уйти», «Оле не спится», «в лесу стемнело». | being, communication, generative_planner, heard_forms and 4 more | parts |
 | language.fillers | 309 | Words people open their lines with for nothing but the talk itself (``DEBILGI_THOUGHT_FILLERS``): «ну», «типо», «короче», «ого», «блин». | dialogue_learning, replies | grounds |
 | language.social_reasoning | 304 | Learned social strategy over semantic moves, never stored reply wording. | planning, semantic_assimilation |  |
-| language.pointed | 301 | Where it was told: a line not understood whole can still be shown (``DEBILGI_THOUGHT_LOOSE``). | asked_form, generative_planner |  |
 | language.wondering | 294 | What there is to ask about what was just told (``DEBILGI_THOUGHT_WONDER``). | communication, dialogue_learning, own_talk | wonder |
 | language.abstract_reasoning | 292 | Separated working-world models for abstraction, space and imagination. | background, bot |  |
 | language.usage_learning | 290 | Turn reference definitions and temporary examples into reusable graph knowledge. | background, bot, planning |  |
@@ -103,11 +103,12 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.function_words | 198 | Shared service-word policy for topical terms and graph relation endpoints. | aftermath, being, content, dialogue_obligations and 4 more |  |
 | language.own_word | 195 | What the agent knows of its own last word: how it came to it, and how often that way was right (``DEBILGI_THOUGHT_SURPRISE`` with ``DEBILGI_THOUGHT_PARTS``). | dialogue_learning, generative_planner, heard_forms, proposition_memory and 1 more |  |
 | language.assertion_experience | 194 | Learn applicability of local hypotheses from explicit, attributed feedback. | bot, replies |  |
+| language.by_means | 193 | What stands in the instrumental has a place of its own in a thought (with ``own_word``). | semantic_graph | asking |
 | language.because | 186 | What may have brought about a thing no cause was told of, put as a question. | arbitration, communication, dialogue_tasks, generative_planner and 2 more |  |
 | language.planning | 186 | Boundary between a structured decision and any future surface wording. | generative_planner, replies |  |
-| language.by_means | 182 | What stands in the instrumental has a place of its own in a thought (with ``own_word``). | semantic_graph | asking |
 | language.facts | 182 | Structured facts used as semantic invariants across surface realization. | arbitration, construction_nlg |  |
 | language.plan_tree | 182 | The plan as a tree for a surface layer: ``thought_to_tree`` (stage 4.24, «Этап A грамматиста»). | grammarian |  |
+| language.new_words | 180 | A line about things nobody has a word for yet (``DEBILGI_THOUGHT_LOOSE``): «Все манпоки любят балпыху», «Рулас это манпок». | ends, pointed, semantic_graph |  |
 | language.whoever | 179 | «Кто не работает, тот не ест», «Все, кто спит, молчат», «Глеб любит всех, кто поёт» (``DEBILGI_THOUGHT_ASKING``). | generative_planner, semantic_graph |  |
 | language.joined | 174 | Several things in one place of a thought (``DEBILGI_THOUGHT_PARTS``): «Бабушка и дед продали дачу». | asked, being, canonical_claims, generative_planner and 9 more |  |
 | language.tokenizer | 170 | Deterministic tokenizer for local Discord language statistics. | addressing, arbitration, archive_repository, assertion_experience and 43 more | content |
@@ -117,7 +118,6 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.content | 156 | Shared extraction of topical surface words and normalized content lemmas. | arbitration, archive_repository, background, capabilities and 35 more |  |
 | language.preferences | 156 | What the agent likes, learned from its own choices (``DEBILGI_THOUGHT_PREFERENCES``). | dialogue_learning, meaning_intents |  |
 | language.tongues | 152 | A line in another language, understood as the same thought (``DEBILGI_THOUGHT_TONGUES``). | semantic_graph | tongues |
-| language.new_words | 150 | A line about things nobody has a word for yet (``DEBILGI_THOUGHT_LOOSE``): «Все манпоки любят балпыху», «Рулас это манпок». | ends, semantic_graph |  |
 | language.purpose | 149 | What a thing is done for: «Тимур поехал в Омск, чтобы учиться.» | generative_planner, productive_nlg, semantic_graph, who_saw |  |
 | language.as_usual | 148 | The same said the way it is mostly said (``DEBILGI_THOUGHT_LOOSE``). | semantic_graph |  |
 | language.set_in | 145 | A bare answer set into the question it answers, in the place of the word that asks. | because, proposition_memory |  |
@@ -175,7 +175,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | cognition.expectations | 136 | Expectation models and similarity-weighted categorical prediction. | bot, core_repository, difference, learning and 2 more |  |
 | cognition.difference | 75 | Prediction error for categorical expectations. | core, core_repository, world_model |  |
 
-## reckoning: 15 modules, 6325 lines
+## reckoning: 16 modules, 6497 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
@@ -192,8 +192,9 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | reckoning.heaps | 280 | What can be done with a heap of things, and what follows from it. | boxes, grid, rows, shares and 3 more |  |
 | reckoning.hours | 278 | When and how long (``DEBILGI_THOUGHT_TIME``): points on a line and the lengths between them. | generative_planner |  |
 | reckoning.abilities | 271 | Abilities come to be used by themselves: numbers are shown and something is asked of them. | generative_planner, own_talk, written |  |
-| reckoning.ledgers | 251 | What a word does to the numbers beside it, found from lists alone. | dialogue_learning, generative_planner |  |
+| reckoning.ledgers | 251 | What a word does to the numbers beside it, found from lists alone. | dialogue_learning, generative_planner, listed |  |
 | reckoning.signs | 176 | Signs are one more language for what is done with heaps: «5 - 2 = 3». | written |  |
+| reckoning.listed | 172 | «У Капы 5 мер вина. | generative_planner |  |
 
 ## discord: 9 modules, 5511 lines
 

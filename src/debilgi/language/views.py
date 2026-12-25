@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import (
     ClauseThought,
@@ -119,6 +120,7 @@ def lesson_path() -> Path:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> tuple[Tie, ...]:
     from debilgi.language.semantic_graph import read_thoughts
 

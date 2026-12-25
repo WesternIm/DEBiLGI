@@ -15,6 +15,7 @@ from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument
 
 ENV_LESSON = "DEBILGI_WHY_LESSON"
@@ -38,6 +39,7 @@ def lesson_path() -> Path:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> dict[tuple, dict[str, set[str]]]:
     """What happened → a quality → the places of those who have more of it than the other."""
     from debilgi.language.semantic_graph import read_thoughts

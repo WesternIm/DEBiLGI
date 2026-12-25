@@ -30,8 +30,9 @@ def _reads(word: str):
     return DEFAULT_MORPHOLOGY.parse_word(word.casefold())
 
 
-def as_argument(piece: str) -> ConceptArgument | None:
-    """«острым ножом» → the thing it is, in the instrumental, with what it is like."""
+def as_argument(piece: str, by: bool = False) -> ConceptArgument | None:
+    """«острым ножом» → the thing it is, in the instrumental, with what it is like. ``by``: it
+    follows what was done to something, so a word with one form is by whom («отмечено куро»)."""
     from debilgi.language.time_spans import tells_time
 
     words = _WORD.findall(piece)
@@ -39,9 +40,12 @@ def as_argument(piece: str) -> ConceptArgument | None:
         return None
     first = _reads(words[-1])
     head = next((r for r in first if r.part_of_speech == "noun" and r.case == "instrumental"), None)
-    if head is None or first[0].part_of_speech not in {"noun", "adjective"} or any(
-            r.score >= head.score and "Pltm" not in r.grammemes and (r.part_of_speech == "adverb" or r.case and r.case != (
-                "instrumental")) for r in first) or head.lemma == "время" or tells_time(
+    one_form = by and len({r.case for r in first if r.lemma == words[-1].casefold()}) > 5
+    if head is None or first[0].part_of_speech not in {
+            "noun", "adjective"} or not one_form and any(
+            r.score >= head.score and "Pltm" not in r.grammemes and (
+                r.part_of_speech == "adverb" or r.case and r.case != "instrumental")
+            for r in first) or head.lemma == "время" or tells_time(
                     words[-1].casefold()):
         return None  # («вечером», «верхом»; «сто раз», which may stand in any case)
     like = []
@@ -117,7 +121,13 @@ def _place(thought: ClauseThought) -> str:
 def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
     """A line that was not read, without its word in the instrumental, and that put back."""
     words = list(_WORD.finditer(line))
-    if len(words) < 3 or "," in line:
+    of = range(len(words))
+    if line.count(",") == 1 and re.match(r"(?i)\s*если\s", line):
+        # («Если принесли хлеб, стол накрыт скатертью»: it is looked for in what follows)
+        of = [n for n in of if words[n].start() > line.index(",")]
+    elif "," in line:
+        return ()
+    if len(of) < 3:
         return ()
     opens = words[0].group().casefold()
     if opens in _ASKED:
@@ -137,13 +147,14 @@ def read(line: str, whole: Callable[[str], tuple]) -> tuple[ClauseThought, ...]:
             *found.dependencies, SemanticDependency(_place(found), asked))),)
     could = []
     for size in (3, 2, 1):
-        for at in range(len(words) - size, 0, -1):
+        for at in range(len(words) - size, of[0], -1):
             start, end = words[at].start(), words[at + size - 1].end()
             before = words[at - 1].group().casefold()
             # («сходство с Римом и пирамидами»: it goes with what stands before the «и»)
             if before in {"и", "или"} or any(
                     r.part_of_speech == "preposition" for r in _reads(before)) or (
-                    argument := as_argument(line[start:end])) is None:
+                    argument := as_argument(line[start:end], any(
+                        "PRTS" in r.grammemes for r in _reads(before)[:1]))) is None:
                 continue
             could.append((start, end, argument))
     if any(a[1] <= b[0] for a in could for b in could):

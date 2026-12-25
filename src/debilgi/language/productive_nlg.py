@@ -1350,16 +1350,16 @@ def _render_argument(
                 "number") for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface)) and not (
                     proper_name):
         head = argument.head.surface  # «в лесу» beside «о лесе»: the form it was heard in
-    if head_features.get("case") == case and argument.head.part_of_speech == "noun" and (
-            not proper_name) and (
-            argument.head.surface.isalpha() and argument.head.surface.islower()
-            and _thought_content() and not any(
-                r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(argument.head.surface))):
+    if head_features.get("case") == case and argument.head.part_of_speech == "noun" and not (
+            proper_name and name_reading and name_reading.is_known) and (
+            argument.head.surface.isalpha() and argument.head.surface[1:].islower()
+            and _thought_content() and not DEFAULT_MORPHOLOGY.knows(argument.head.surface)):
         head = argument.head.surface  # no dictionary has it: in the form it was told («логи»)
+        head = head[:1].upper() + head[1:] if proper_name else head
     written = argument.head.surface
     if head.casefold() == written.casefold() and len(written) > 1 and (
-            written.isascii() or written.isupper()):
-        head = written  # «iPhone», «ОЗУ»
+            written.isascii() or written[0].isupper()):
+        head = written  # «iPhone», «ОЗУ», «Пайто»
     modifier_features = dict(requested)
     for name in ("number", "gender"):
         if head_features.get(name):

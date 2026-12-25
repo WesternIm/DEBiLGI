@@ -74,7 +74,7 @@ def knowing(lines: Iterable[str]) -> Iterator[None]:
     """What is read inside is said after these lines: a new word they told of is one by now."""
     from debilgi.config import thought_loose_enabled
 
-    words = frozenset(w for line in lines for w in new_words(line)) if (
+    words = frozenset(w for line in lines for w in new_words(line) | new_names(line)) if (
         thought_loose_enabled()) else frozenset()
     token = _TOLD_OF.set(words)
     try:
@@ -106,17 +106,60 @@ def taken_for(word: str) -> str | None:
     return next((lemma for one, lemma in _TAKEN.get() if one == word.casefold()), None)
 
 
+UNCHANGING = "="  # (before what a word is taken for: it has this one form, as «кофе» has)
+
+
+_OF_MANY = re.compile(r"(?<!\w)(?:все|некоторые|многие)\s+([а-яё]{4,}ы|[а-яё]{4,}и)\s+"
+                      r"(?:это\s+|[—–-]\s+)?(?:не\s+)?([а-яё]+)")
+
+
+def _named_by_their_place(line: str) -> set[str]:
+    """«Все зорки дрюмы», «Все зорки любят мёд»: they are told of, so the word is no «зоркий»."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    found = set()
+    for m in _OF_MANY.finditer(line):
+        reads, after = (DEFAULT_MORPHOLOGY._parse_word(w) for w in m.groups())
+        if reads and all("ADJS" in r.grammemes for r in reads) and (
+                not DEFAULT_MORPHOLOGY.knows(m[2]) or after[0].part_of_speech == "verb"
+                and after[0].number == "plural" or after[0].part_of_speech == "noun"
+                and (after[0].case, after[0].number) == ("nominative", "plural")
+                or all("ADJS" in r.grammemes for r in after)):
+            found.add(m[1])
+    return found
+
+
 @lru_cache(maxsize=4096)
 def new_words(line: str) -> frozenset[str]:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     new = {w for w in re.findall(r"[а-яё]{4,}", line.casefold())
-           if not DEFAULT_MORPHOLOGY.knows(w)}
-    if 3 * len(new) > 2 * len(re.findall(r"\w+", line)):
+           if not DEFAULT_MORPHOLOGY.knows(w)} | _named_by_their_place(line.casefold())
+    # (a dash says as much as a word does: «Зелибо — дупуре»)
+    if 3 * len(new) > 2 * len(re.findall(r"\w+|(?<=\s)[—–-](?=\s)", line)):
         return frozenset()  # («фепы мируют дрюки»: nothing is known by it of any of them)
     counted = {f"{n} {w}" for n, w in re.findall(
         r"(?<!\S)(\d+|сколько|много|мало|несколько) ([а-яё]{4,})", line.casefold()) if w in new}
     return frozenset(new | counted)
+
+
+@lru_cache(maxsize=4096)
+def new_names(line: str) -> frozenset[str]:
+    """«Тету — дупуре», «Где живёт Тету?»: a name that looks like a form of some other word, which
+    no one would write large there, nor tell what it is in that form."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    found = set()
+    for m in re.finditer(r"(?<![^\W_])[А-ЯЁ][а-яё]{2,}(?![^\W_])", line):
+        inside = not re.search(r"(?:^|[.!?…:«\"\n])\W*$", line[:m.start()])
+        if inside or re.match(r"\s+(?:[—–-]|это)\s", line[m.end():]):
+            reads = DEFAULT_MORPHOLOGY.parse_word(m[0].casefold())
+            if m[0][-1] in "аеёиоуыэюя" and reads and all(
+                    r.is_known and r.part_of_speech == "noun" and r.case != "nominative"
+                    and not {"Name", "Surn", "Patr", "Geox", "Orgn"} & r.grammemes
+                    for r in reads):
+                found.add(m[0].casefold())
+    return frozenset(found)
 
 
 @lru_cache(maxsize=4096)

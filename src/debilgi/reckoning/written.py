@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.language.same_marks import same_marks
 from debilgi.reckoning.asked import lesson_path
 from debilgi.reckoning.heaps import Tree
@@ -34,6 +35,7 @@ def signs() -> Signs | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> Signs:
     return Signs.learn([line for line in path.read_text(encoding="utf-8").splitlines()
                         if line.strip() and not line.startswith("#")])
@@ -180,12 +182,52 @@ def recalled(text: str, before: Iterable[str]) -> str | None:
     asked = wanted & {n for one in (*own, *_statements(before, known)) for n in _names_in(one)}
     if len(asked) != 1 or not abilities.asks_worth(question, asked):
         return None
+    said = [*_statements(before, known), *own]
+    if (since := _step_by_step(said, known)) != said:
+        return answered(". ".join([*_bearing_on(since, asked), question.rstrip(" ,.?") + "?"])) or (
+            f"{next(iter(asked))} {known.same} ?")  # (a step it can not go: not known, and no sum)
     # (what a name is by a number and what it is by others may both be needed, to turn the one
     # round for another; where they do not agree, only the later one)
     for both in (False, True):
         if found := _with_told(own, before, question, *asked, wanted, known, both):
             return found
     return None
+
+
+def _step_by_step(said: list[str], known: Signs) -> list[str]:
+    """«a = 5», «a = a + 3»: told of before, it cannot be itself and three more, so it is what it
+    was and three more, and is so from then on. What was said by it earlier was said of what it
+    was. («x = 2 * x - 4» alone is told of one that is found.)"""
+    held: list[str] = []
+    for one in said:
+        name, (_, _, how) = _says_of(one, known), one.partition(known.same)
+        if name == one or name not in _names_in(how) or not any(
+                name in _names_in(was) for was in held):
+            held.append(one)
+            continue
+        found = next((h for h in reversed(held) if _says_of(h, known) == name and _is_number(h)),
+                     None) or answered(". ".join([*_bearing_on(held, {name}), f"{name}?"]))
+        was = found and found.partition(known.same)[2].strip()
+        if not was or "?" in was:  # (not known what it was, nor then what it is)
+            held = [h for h in held if name not in _names_in(h)]
+            continue
+
+        def as_it_was(text: str, name=name, was=was) -> str:
+            return re.sub(r"[^\W\d]\w*", lambda w: (
+                was if was.isdecimal() else f"({was})") if name in _names_in(w[0]) else w[0], text)
+
+        held = [as_it_was(h) for h in held if _says_of(h, known) != name]
+        held.append(f"{name} {known.same}{as_it_was(how)}")
+    return held
+
+
+def _bearing_on(said: list[str], names: set[str]) -> list[str]:
+    """Those of them that say something of these, and of what these are said by."""
+    reach, used = set(names), []
+    while more := [one for one in said if one not in used and _names_in(one) & reach]:
+        used += more
+        reach |= {n for one in more for n in _names_in(one)}
+    return [one for one in said if one in used]
 
 
 def _with_told(own, before, question, name, wanted, known: Signs, both: bool) -> str | None:
