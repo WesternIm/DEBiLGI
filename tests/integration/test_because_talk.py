@@ -122,7 +122,7 @@ async def test_what_was_missed_in_talk(chat, told, asked, answer):
      "Тимур купил машину, потому что машина быстрая."),
     # either of the two may be meant: it is said as it was written
     ("Тимур ударил Глеба, потому что он устал.", "Почему Тимур ударил Глеба?",
-     "Ты написал «Тимур ударил Глеба, потому что он устал»."),
+     "Точно не знаю. Ты написал «Тимур ударил Глеба, потому что он устал»."),
 ])
 async def test_who_is_meant_in_the_cause(chat, told, asked, answer):
     await chat.say(told)

@@ -877,6 +877,14 @@ def _of_a_namesake(text, read) -> tuple[ClauseThought, ...]:
                 d.argument, head=its(d.argument.head), modifiers=tuple(
                     map(its, d.argument.modifiers)), postmodifiers=tuple(
                     map(its, d.argument.postmodifiers)))) for d in t.dependencies)) for t in found)
+    from debilgi.language.own_talk import UNCHANGING, is_taking, new_names, taking, told_of
+
+    # («Тету живёт в горах», told of before as «Тету — рыбак»)
+    named = new_names(text) | {w.casefold() for w in re.findall(
+        r"\b[А-ЯЁ][а-яё]+\b", text) if w.casefold() in told_of()}
+    if named and not is_taking():
+        with taking({w: UNCHANGING + w.capitalize() for w in named}):
+            return read(text)
     return ()
 
 
@@ -906,7 +914,7 @@ def _whoever(text, read) -> tuple[ClauseThought, ...]:
 def _of_new_words(text, read) -> tuple[ClauseThought, ...]:
     from debilgi.language import new_words
 
-    return () if isinstance(text, StructuredUtterance) else new_words.read(text, read)
+    return new_words.read(text.text if isinstance(text, StructuredUtterance) else text, read)
 
 
 @read_once
@@ -979,6 +987,7 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
 
 
 _FOREIGN = re.compile(r"(?<![^\W_])[A-Za-z][A-Za-z0-9]*(?![^\W_])")
+_INSIDE = re.compile(r"(?<=[а-яё,] )[А-ЯЁ][а-яё]+(?![^\W_])")
 _SHORT_NAME = re.compile(r"(?<![^\W_])[А-ЯЁ]{2,6}(?![^\W_])")
 
 
@@ -994,6 +1003,7 @@ def as_written(thoughts, line: str) -> tuple[ClauseThought, ...]:
     """«iPhone», «DLL», «ОЗУ» keep the letters they were written in."""
     written = {w.casefold(): w for w in _FOREIGN.findall(line)}
     written.update((w.casefold(), w) for w in _SHORT_NAME.findall(line) if _is_short(w))
+    written.update((m[0].casefold(), m[0]) for m in _INSIDE.finditer(line))  # («в Пайто»)
     return _named_as_written(thoughts, written) if written else tuple(thoughts)
 
 

@@ -34,8 +34,8 @@ def _lemma(word: str) -> tuple[str, bool]:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     r = DEFAULT_MORPHOLOGY.best(word)
-    if r is None:
-        return word, len(word) > 1
+    if r is None or not r.corrected_form and not DEFAULT_MORPHOLOGY.knows(word):
+        return word, len(word) > 1  # (a new word: which forms are its own, ``_may_be`` tells)
     small = r.part_of_speech in {"pronoun", "preposition", "conjunction", "particle",
                                  "interjection"} or any(
         g in r.grammemes for g in ("Apro", "PRED", "NPRO", "Ques"))
@@ -64,6 +64,9 @@ def _rare(word: str, lines: Sequence[Counter]) -> float:
 
 def _in_it(word: str, line: Counter) -> float:
     if word in line:
+        return 1.0
+    # («лявы 33», «Сколько лявов?»: a new word in another form)
+    if (may := set(_may_be(word))) and any(may & set(_may_be(other)) for other in line):
         return 1.0
     if len(word) < _ROOT or word[0].isdigit():
         return 0.0
@@ -128,6 +131,52 @@ _SPOKEN = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _BESIDE = 3  # so many words may stand between an amount and what it is of
 
 
+def _rows(line: str) -> list[tuple[str, str, frozenset[str]]]:
+    """«У Оли 5, у Кати 56»: things of one kind each with its number, as (the part, its number,
+    the words of it alone). The row itself shows on which side the number stands."""
+    # (what comes before a colon is the head of the row and none of it)
+    parts = [p.strip(" .!") for p in re.split(r"[,;]\s+|:\s+|\n|\s+и\s+|\s[—–-]\s(?!\s*\d)", line)]
+    told = [(p, m) for p in parts if len(m := list(_AMOUNT.finditer(p))) == 1]
+    ends = [(bool(_SPOKEN.search(p[:m[0].start()])), bool(_SPOKEN.search(p[m[0].end():])))
+            for p, m in told]
+    for side in (0, 1):  # (its name is before the number in each, or else after it in each)
+        if len(told) > 1 and all(e[side] for e in ends):
+            of = [{_lemma(w.casefold())[0] for w in _SPOKEN.findall(
+                p[m[0].end():] if side else p[:m[0].start()])} for p, m in told]
+            own = [ws - set.union(*(of[:n] + of[n + 1:])) for n, ws in enumerate(of)]
+            if all(own):
+                return [(p, m[0].group(), frozenset(ws))
+                        for (p, m), ws in zip(told, own, strict=True)]
+    return []
+
+
+def _may_be(word: str) -> tuple[str, ...]:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.own_talk import may_be_of
+
+    return () if DEFAULT_MORPHOLOGY.knows(word) else (word, *may_be_of(word))
+
+
+def _of_the_row(question: str, line: str) -> tuple[bool, str | None]:
+    """(whether the line is such a row and the question names one of it, what is told of that)."""
+    rows = _rows(line)
+    asked = {lemma for w in _SPOKEN.findall(question.casefold()) for lemma, tells in [_lemma(w)]
+             if tells and not _does(w)}
+    # («лявы 33», «Сколько лявов?»: a new word is known by what both may be forms of)
+    may = {m for w in _SPOKEN.findall(question.casefold()) for m in _may_be(w)}
+    named = [(p, n) for p, n, own in rows if own & asked or may and any(
+        may & set(_may_be(w)) for w in own)]
+    if not named:
+        return False, None
+    there = Counter(words_of(line))
+    if len(named) > 1 or any(not _in_it(w, there) and w not in may for w in words_of(question)
+                             if w in asked and w != "сколько"):
+        return True, None
+    part, number = named[0]
+    after = part[part.index(number):]  # («Сколько рублей стоит чашка?»: «200 рублей»)
+    return True, after if after != number and set(words_of(after)) & asked else part
+
+
 def piece(question: str, line: str) -> str | None:
     """What of the found place was asked for, where the question tells what kind of thing it is:
     how many of something, or when."""
@@ -148,6 +197,9 @@ def piece(question: str, line: str) -> str | None:
 
         return not asked_form.undergone(question, line) and _name(
             question, line) or asked_form.told(question, line)
+    is_row, told_there = _of_the_row(question, line)
+    if is_row:
+        return told_there
     of = []  # («Сколько стран содержат …?»: what is counted ends where the doing begins)
     for word in _WORD.findall(many[1]):
         lemma, tells = _lemma(word)
@@ -160,7 +212,7 @@ def piece(question: str, line: str) -> str | None:
         # (what a number is of stands before the next one: «390 миллиардов деревьев 16 000 видов»)
         # («со 415 000 до 587 000 километров»: both are of the same)
         rest = re.sub(rf"^(\s*[^\W\d_]{{1,3}}\s+){_NUMBER}", r"\1", line[m.end():])
-        after = _SPOKEN.findall(re.split(r"[(;:.\d]", rest)[0])[:_BESIDE + 1]
+        after = _SPOKEN.findall(re.split(r"[(;:.\d]|^\s*,", rest)[0])[:_BESIDE + 1]
         told = [_lemma(w.casefold())[0] for w in after]
         amounts.append((m.group(), after, told))
     amounts += [(w, _SPOKEN.findall(line[m.end():])[:_BESIDE + 1], [
@@ -286,16 +338,23 @@ def _counts(word: str) -> bool:
 
 def understood(line: str) -> bool:
     """Whether every word with something to say has its place in what was read."""
+    from debilgi.language import new_words
+    from debilgi.language.own_talk import UNCHANGING, new_names, taking
     from debilgi.language.run_together import _words_in
     from debilgi.language.semantic_graph import read_thoughts
     from debilgi.language.soundness import sound
 
-    thoughts = sound(read_thoughts(line, perspective="user"), line)
+    # (a new word is one word more, and what is told of it is understood as well)
+    words = new_words.meant(line, lambda one: read_thoughts(
+        one, perspective="user", freely=False))
+    with taking({w: UNCHANGING + w.capitalize() for w in new_names(line)} | words):
+        thoughts = sound(read_thoughts(line, perspective="user"), line)
     if not thoughts or any(d.role == "unread" for t in thoughts for d in t.dependencies):
         return False
     held = set(_words_in(thoughts))
     held |= {lemma for word in held for lemma in words_of(word)}
-    return all(word in held for word in words_of(line))
+    may = {m for word in held for m in _may_be(word)}
+    return all(word in held or may & set(_may_be(word)) for word in words_of(line))
 
 
 __all__ = ["best", "by_the_part", "perhaps", "place", "understood", "words_of"]
