@@ -420,6 +420,13 @@ def thought_numbers_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_NUMBERS", "").strip().lower() in _ON
 
 
+def thought_frames_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FRAMES=1``: «кто лучше?» is weighed by what was told of each and by what
+    matters to the one who asks (``language/frames.py``). Off: it is a quality like any other."""
+    return thought_scales_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_FRAMES", "").strip().lower() in _ON
+
+
 def thought_time_enabled() -> bool:
     """``DEBILGI_THOUGHT_TIME=1``: units of measure, what follows what in a round (days, months) and
     points of time with the lengths between them (``reckoning/measures.py``, ``rounds.py``,
@@ -657,7 +664,7 @@ def alternatives_enabled() -> bool:
 THOUGHT_FLAGS = (
     "AMEND", "ANSWER", "APART", "APPLY", "ASKING", "BEING", "BELIEFS", "CONCEPTS",
     "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS", "EITHER", "EVENTS", "FILLERS",
-    "FRAGMENTS", "GROUNDS", "GROW", "GUESSES", "HABITS", "HEARD", "HOLDING", "IMAGE",
+    "FRAGMENTS", "FRAMES", "GROUNDS", "GROW", "GUESSES", "HABITS", "HEARD", "HOLDING", "IMAGE",
     "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
     "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
     "RULES", "SAME_LINE", "SATIATION", "SCALES", "SCENE", "SELF", "SENSES", "SHARES", "SPEECH",
@@ -676,6 +683,7 @@ THOUGHT_NEEDS = {
     "EAR": ("LANGUAGE",),
     "EARS": ("LANGUAGE",),
     "FRAGMENTS": ("LANGUAGE",),
+    "FRAMES": ("LANGUAGE", "PARTS", "INFERENCE", "SCALES", "NUMBERS"),
     "LOOSE": ("LANGUAGE", "PARTS", "RULES", "INFERENCE"),
     "GROUNDS": ("RECORD",),
     "GROW": ("LANGUAGE", "PARTS", "HEARD"),
