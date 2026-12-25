@@ -492,6 +492,9 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     Reparse only verifies explicit contradictions; an ambiguous morphological
     reading does not justify changing the intended proposition.
     """
+    if any(d.argument.head.part_of_speech == "as_said" and d.argument.head.surface == text
+           for d in thought.dependencies):
+        return ()  # (it stands as it was written, with every «не» of its own)
     from debilgi.language import because
     from debilgi.language.being import says_it
     from debilgi.language.no_doer import says_it as says_of_none

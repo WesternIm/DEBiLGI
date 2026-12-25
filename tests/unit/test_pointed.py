@@ -49,3 +49,20 @@ def test_a_line_read_with_a_word_left_out_is_not_understood_whole(monkeypatch):
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     assert pointed.understood("Вася ел суп.")
     assert not pointed.understood("Вася, флурбая крындик и шмындик, ел вчера у нас суп.")
+
+
+@pytest.mark.parametrize("question, line, clear", [
+    ("Укажите столицу Италии?", "Столица Франции Париж.", None),
+    ("Где Петя?", "Петя любит чай.", None),
+    ("Что включает в себя каждый пакет в режиме без установления соединения?",
+     "В режиме без установления соединения каждый пакет содержит полную адресную информацию.",
+     False),
+])
+def test_a_short_line_said_all_it_says(monkeypatch, question, line, clear):
+    from debilgi.config import THOUGHT_FLAGS
+    from debilgi.language import pointed
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    found = pointed.perhaps(question, ["Коты спят.", line])
+    assert found == (None if clear is None else (line, clear))
