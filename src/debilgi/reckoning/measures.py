@@ -160,9 +160,14 @@ def heard(line: str, known: Ladder) -> Asked | None:
 
 
 def _after_how_many(tokens: Sequence[str], at: int) -> bool:
-    """«сколько будет |часов|»: only small words may stand between."""
-    before = [lemma(t)[0] for t in tokens[max(0, at - 2):at] if t[0].isalpha()]
-    return _HOW_MANY in before
+    """«сколько будет |часов|», «сколько в минуте |секунд|»: only a small word may stand between,
+    or where they are looked for, which is not what is counted."""
+    before = [lemma(t) for t in tokens[max(0, at - 4):at] if t[0].isalpha()][-3:]
+    if before and before[-1][1] == "preposition":
+        return False
+    if len(before) > 2 and before[-2][1] == "preposition":
+        return before[-3][0] == _HOW_MANY
+    return _HOW_MANY in [word for word, _ in before[-2:]]
 
 
 _WAYS = {"larger": max, "smaller": min}
