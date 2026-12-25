@@ -14,6 +14,8 @@ from collections.abc import Callable
 from functools import wraps
 from threading import Lock
 
+from debilgi.language import reading_budget
+
 _KEPT = 1024
 
 
@@ -54,6 +56,7 @@ def read_once(read: Callable) -> Callable:
 
     @wraps(read)
     def reading(text, **named):
+        reading_budget.check()
         try:
             key = (text, tuple(sorted(named.items())), _supposed(), _settings())
             hash(key)

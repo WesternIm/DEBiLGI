@@ -44,6 +44,7 @@ from debilgi.knowledge.policy import KnowledgeQueryPolicy
 from debilgi.knowledge.repository import KnowledgeRepository
 from debilgi.knowledge.service import KnowledgeAcquisitionService
 from debilgi.knowledge.wikipedia import WikipediaClient
+from debilgi.language import reading_budget
 from debilgi.language.abstract_reasoning import AbstractReasoningService
 from debilgi.language.arbitration_repository import ArbitrationRepository
 from debilgi.language.archive_importer import ArchiveImporter, ArchiveImportManager
@@ -366,6 +367,8 @@ class DebilgiBot(commands.Bot):
         )
         self.continuous_cognition._presence = self._sleep_presence
         self.continuous_cognition._activity_filter = self._sleep_activity
+        if settings.test_replies_enabled:
+            reading_budget.warm_lessons()
         self.pipeline = EventPipeline(
             repository,
             [
@@ -387,6 +390,7 @@ class DebilgiBot(commands.Bot):
                 self.affect_engine.observe,
                 self.knowledge_service.observe,
             ],
+            reading_limit=reading_budget.Budget.start,
             post_handlers=[
                 self.long_term_memory.observe,
                 self.causal_reasoning.observe,
@@ -452,6 +456,7 @@ class DebilgiBot(commands.Bot):
                 )
         cutoff = datetime.now(UTC) - self.memory.limits.retention
         recent_events = await self.repository.since(cutoff, self.memory.limits.max_total_events)
+        recent_events = [e for e in recent_events if reading_budget.readable(e.payload)]
         await self.memory.rebuild(recent_events)
         for event in recent_events:
             await self.context_gate.observe(event)

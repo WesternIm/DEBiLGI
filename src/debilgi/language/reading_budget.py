@@ -1,0 +1,124 @@
+"""A cheap admission estimate and a cooperative clock for one incoming message.
+
+The observer and reply run in different tasks, often with different Event
+instances. Share a deadline by event id, never the individual parser's state.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from time import monotonic
+
+from debilgi.language import heard_forms, thinking
+
+# Leave a second of the five-second gateway window for scheduling and delivery.
+WINDOW = 4.0
+_PARTS = re.compile(r"[^\W\d_]+|\d+|[^\s]")
+_MENTION = re.compile(r"<@!?\d{1,20}>")
+
+
+def readable(payload) -> bool:
+    """Apply the same admission check on history and replay as on first sight."""
+    return allowance(str(payload.get("content") or "")) > 0
+
+
+def allowance(text: str) -> float:
+    """Estimate ambiguity without running spelling correction or segmentation.
+
+    Unrecognised runs and isolated symbols compete for the same work allowance.
+    Familiar words offset punctuation, but cannot hide a single oversized run.
+    """
+    text = _MENTION.sub(" ", text, count=1)
+    if not text.strip():
+        return WINDOW
+    parts = _PARTS.findall(text)
+    longest = max(map(len, text.split()), default=0)
+    if longest >= 48:
+        return 0.0
+    if len(parts) < 12 and longest <= 24:
+        return WINDOW
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    words = [p for p in parts if p.isalpha()]
+    known = {w for w in set(words) if DEFAULT_MORPHOLOGY.knows(w)}
+    if len(known) < len(set(words)):
+        from debilgi.language import tongues
+
+        if tongues.enabled():
+            known.update(
+                w
+                for w in words
+                if any(w.casefold() in vocabulary for vocabulary in tongues._met().values())
+            )
+    familiar = sum(w in known for w in words)
+    # Unknown words still have more structure than punctuation or control bytes.
+    noise = len(parts) - len(words) + (len(words) - familiar) / 2
+    excess = max(0, noise - familiar)
+    # Dense, unbroken strings are particularly expensive to segment.
+    # Repetition of even a familiar form creates many interchangeable roles.
+    repeats = max(Counter(parts).values(), default=0)
+    pressure = max(excess / 24, (longest - 24) / 24, (repeats - 64) / 128)
+    return WINDOW * max(0, 1 - pressure**2)
+
+
+@heard_forms.one_edition()
+def warm_lessons():
+    """Pay the one-off cost of shared lessons before serving any turns."""
+    from debilgi import config
+
+    if config.thought_shares_enabled():
+        from debilgi.reckoning import shares
+
+        shares.lesson()
+    if config.thought_tongues_enabled():
+        from debilgi.language import tongues
+
+        tongues.lessons()
+    if config.thought_scene_enabled():
+        from debilgi.language import aftermath
+
+        aftermath.lesson()
+
+
+class Unread(Exception):
+    """Abandon a partial parse without teaching it or retrying it."""
+
+
+@dataclass
+class Budget:
+    until: float
+    rejected: bool = False
+
+    @classmethod
+    def start(cls, text):
+        now = monotonic()
+        duration = min(allowance(text), thinking.seconds())
+        return cls(now + duration, duration <= 0)
+
+    def exhausted(self):
+        if monotonic() >= self.until:
+            self.rejected = True
+        return self.rejected
+
+
+_ACTIVE: ContextVar[Budget | None] = ContextVar("reading_budget", default=None)
+
+
+@contextmanager
+def reading(budget):
+    token = _ACTIVE.set(budget)
+    try:
+        with heard_forms.one_edition():
+            yield
+    finally:
+        _ACTIVE.reset(token)
+
+
+def check():
+    budget = _ACTIVE.get()
+    if budget is not None and budget.exhausted():
+        raise Unread

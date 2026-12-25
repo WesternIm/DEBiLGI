@@ -13,6 +13,7 @@ from os.path import commonprefix
 from typing import Any
 
 from debilgi.events.models import Event, EventType
+from debilgi.language import reading_budget
 from debilgi.language.lexical_matching import false_friend_group, fuzzy_match_allowed
 from debilgi.language.own_talk import by_voice
 from debilgi.language.tokenizer import (
@@ -704,6 +705,7 @@ class RussianMorphology:
         selected: list[MorphologicalReading | None] = []
         used = _used_as(text, tokens, alternatives)
         for index, options in enumerate(alternatives):
+            reading_budget.check()
             if not options:
                 selected.append(None)
                 continue

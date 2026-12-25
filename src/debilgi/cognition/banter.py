@@ -141,6 +141,7 @@ async def with_agent(database, event, weights, before: datetime) -> Pair:
                   t.started_at AS at
            FROM language_response_traces t LEFT JOIN events e ON e.event_id = t.source_event_id
            WHERE t.guild_id=? AND t.user_id=? AND t.started_at < ? AND t.started_at >= ?
+             AND t.selected_route IS NOT 'unread'
            ORDER BY t.started_at DESC LIMIT 256""",
         (event.guild_id, event.actor_id, before.isoformat(), since.isoformat()))
     lines = [(strip_mentions(r["line"] or ""), datetime.fromisoformat(r["at"]))

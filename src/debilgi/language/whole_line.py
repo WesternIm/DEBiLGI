@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
+from debilgi.language import reading_budget
+
 NAMES = frozenset({"Name", "Surn", "Patr"})
 _NOMINAL = frozenset({"noun", "pronoun"})
 _THING = frozenset({"noun"})
@@ -217,7 +219,11 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
             options[i - 1] = [r for r in options[i - 1]
                               if NAMES & r.grammemes and r.case in shared]
 
+    scores = {}
+
     def prior(i, r) -> float:
+        if scores:
+            return scores[i, id(r)][0]
         own = likely(i, r)
         if r.case in _PLACES:
             # one form for who does and what is done to says neither, however often it is which
@@ -228,6 +234,8 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
 
     def own(i, r) -> float:
         """What a reading is worth that is neither the doer nor the thing done to."""
+        if scores:
+            return scores[i, id(r)][1]
         score = prior(i, r)
         if held[i]:
             return score + (w.spare if r.case in held[i] else 0.0)
@@ -281,8 +289,14 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     things += [(i, r) for i in free for r in options[i] if r.case == "genitive"
                and i > start and tokens[i - 1][:1].isdigit() and not (
                    i - 1 > start and governed(i - 1))]
+    # Neither score depends on the hypothesised pair of participants.
+    # Reuse them within this clause only. The links still depend on the pair.
+    if len(doers) * (1 + len(things)) > 1:
+        scores = {(i, id(r)): (prior(i, r), own(i, r)) for i in words for r in options[i]}
+
     for doer in doers:
         for thing in (None, *things):
+            reading_budget.check()
             if doer and thing and doer[0] == thing[0]:
                 continue
             read, total = {}, 0.0

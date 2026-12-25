@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from debilgi.events.models import Event
 from debilgi.experience.models import PreparedReply
+from debilgi.language import reading_budget
 from debilgi.language.clarification_policy import requests_word_definition
 from debilgi.language.own_talk import heard_on
 from debilgi.language.tokenizer import tokenize
@@ -65,14 +66,19 @@ class ReplyWorkflow:
             await self._response_traces.finish(
                 event.event_id, status="no_reply", selected_route="sleep_observation")
             return None
+        lookup = getattr(self._pipeline, "reading_budget_for", None)
+        budget = lookup(event) if lookup else None
         if bot_addressed:
-            prepared = await self._reply_service.prepare_guaranteed_reply(
-                event,
-                upstream_failure=upstream_failure,
-            )
-        elif upstream_failure is None:
+            with reading_budget.reading(budget):
+                prepared = await self._reply_service.prepare_guaranteed_reply(
+                    event, upstream_failure=upstream_failure,
+                )
+        elif upstream_failure is None and not (budget and budget.exhausted()):
             try:
-                prepared = await self._reply_service.prepare_initiative(event)
+                with reading_budget.reading(budget):
+                    prepared = await self._reply_service.prepare_initiative(event)
+            except reading_budget.Unread:
+                prepared = None
             except Exception:
                 logger.exception("Failed to prepare initiative for event %s", event.event_id)
                 prepared = None

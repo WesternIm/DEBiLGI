@@ -27,6 +27,7 @@ from debilgi.experience.meaning_intents import MeaningIntentRepository, delivere
 from debilgi.experience.models import PreparedReply
 from debilgi.knowledge.models import KnowledgeGrounding
 from debilgi.knowledge.service import KnowledgeAcquisitionService
+from debilgi.language import reading_budget, thinking
 from debilgi.language.addressing import DEFAULT_ADDRESSING
 from debilgi.language.arbitration import (
     ArbitrationDecision,
@@ -380,11 +381,29 @@ class SafeMentionReplyService:
         """Guarantee a user-facing response for every direct, enabled mention."""
         from debilgi.language.semantic_graph import HEARD_ISLANDS
 
-        token = await self._hearing(event)
         try:
-            return await self._prepare_guaranteed_reply(event, upstream_failure=upstream_failure)
-        finally:
-            HEARD_ISLANDS.reset(token)
+            reading_budget.check()
+            token = await self._hearing(event)
+            try:
+                result = await self._prepare_guaranteed_reply(
+                    event, upstream_failure=upstream_failure
+                )
+                reading_budget.check()
+                return result
+            finally:
+                HEARD_ISLANDS.reset(token)
+        except reading_budget.Unread:
+            if (not self.enabled or event.payload.get("bot_mentioned") is not True
+                    or event.payload.get("author_is_bot") is True):
+                return None
+            intent = self._direct_reply_intent(event)
+            text = ("Не успел додумать до конца." if thinking.seconds() <= 0
+                    else "Не получилось прочитать сообщение.")
+            return PreparedReply(
+                text=text, intent_id=intent.intent_id, tokens=tokenize(text),
+                genome_signature=self._expression_engine.express(intent).genome_signature,
+                candidate_count=0, fallback=True, response_source="unread",
+            )
 
     async def _prepare_guaranteed_reply(
         self, event: Event, *, upstream_failure: str | None = None
@@ -434,6 +453,8 @@ class SafeMentionReplyService:
             prepared = await self.prepare_reply(event)
         except asyncio.CancelledError:
             raise
+        except reading_budget.Unread:
+            raise
         except LexicalResearchPending:
             return await self._prepare_data_exploration(event)
         except Exception as exc:
@@ -452,7 +473,6 @@ class SafeMentionReplyService:
         return await self._prepare_data_exploration(event)
 
     async def prepare_reply(self, event: Event) -> PreparedReply | None:
-        from debilgi.language import thinking
         from debilgi.language.semantic_graph import HEARD_ISLANDS
 
         token = await self._hearing(event)
@@ -722,6 +742,8 @@ class SafeMentionReplyService:
                 proposal=reply.assertion_experience,
                 created_at=created_at,
             )
+        if reply.response_source == "unread":
+            return
         prompt_text = self._clean_content(prompt)
         if reply.processing_outcome is not None and self._processing_outcomes is not None:
             await self._processing_outcomes.save(

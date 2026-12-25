@@ -16,6 +16,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from debilgi.language import reading_budget
 from debilgi.language.heard_forms import _END, _START, HeardForms, form_key
 
 _RUN = re.compile(r"[^\W\d_]+")
@@ -320,6 +321,7 @@ def _through(book, follows, ways, written: str, several: bool):
     at: list = [[] for _ in range(len(written) + 1)]
     at[0] = ways
     for start in range(len(written)):
+        reading_budget.check()
         if not at[start]:
             continue
         here = _best_of(at[start])

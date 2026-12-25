@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from debilgi.config import thought_content_enabled
 from debilgi.events.models import Event, EventType
 from debilgi.events.repository import EventRepository
+from debilgi.language import reading_budget
 from debilgi.language.canonical_claims import (
     RELATIVE_DAYS,
     SCHEMA_VERSION,
@@ -1093,7 +1094,8 @@ class PropositionMemory:
             limit,
         )
         for event in events:
-            await self.observe(event)
+            if reading_budget.readable(event.payload):
+                await self.observe(event)
 
     async def observe(self, event: Event) -> None:
         if (
@@ -3071,7 +3073,8 @@ class PropositionMemory:
              event.utc_timestamp.isoformat(), EventType.MESSAGE_CREATED.value,
              EventType.MESSAGE_REPLIED.value))
         return tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
-            json.loads(row["payload_json"]).get("content") or ""))) for row in reversed(rows))
+            payload.get("content") or ""))) for row in reversed(rows)
+            if reading_budget.readable(payload := json.loads(row["payload_json"])))
 
     async def recent_conversation(self, event: Event) -> tuple[Event, ...]:
         """Read actual chronological turns, independently of lexical retrieval."""
@@ -3094,7 +3097,8 @@ class PropositionMemory:
                 EventType.BOT_REPLIED.value,
             ),
         )
-        return tuple(EventRepository._from_row(row) for row in rows)
+        turns = (EventRepository._from_row(row) for row in rows)
+        return tuple(turn for turn in turns if reading_budget.readable(turn.payload))
 
     async def _of_whom_before(self, event: Event, thoughts: list) -> list:
         """«Мария в саду.» and, in a message of its own, «Она держит яблоко.»: who «она» is was
@@ -3402,6 +3406,8 @@ class PropositionMemory:
         ranked = []
         for index, row in enumerate(rows):
             payload = json.loads(row["payload_json"])
+            if not reading_budget.readable(payload):
+                continue
             text = payload.get("content")
             if not isinstance(text, str) or not text.strip():
                 continue

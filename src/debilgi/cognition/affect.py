@@ -515,6 +515,7 @@ async def irritation_reading(
            LEFT JOIN language_meaning_intentions m
              ON m.guild_id = t.guild_id AND m.response_message_id = t.response_message_id
            WHERE t.guild_id=? AND t.user_id=? AND t.started_at < ? AND t.started_at >= ?
+             AND t.selected_route IS NOT 'unread'
            ORDER BY t.started_at DESC LIMIT 48""",
         (event.guild_id, event.actor_id, now.isoformat(),
          (now - timedelta(seconds=6 * half_life)).isoformat()))

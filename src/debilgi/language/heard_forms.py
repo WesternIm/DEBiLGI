@@ -25,6 +25,8 @@ import random
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -801,8 +803,25 @@ def heard() -> HeardForms | None:
     return over(book, _with)
 
 
+_SNAPSHOT = ContextVar("forms_snapshot", default=None)
+
+
+@contextmanager
+def one_edition():
+    """Check for a changed book once per reading, not once per word."""
+    token = _SNAPSHOT.set(lru_cache(maxsize=1)(_current))
+    try:
+        yield
+    finally:
+        _SNAPSHOT.reset(token)
+
+
 def ready() -> HeardForms | None:
-    """The book as it was made."""
+    """Only the shared book is pinned. Server layers are still resolved by heard()."""
+    return (_SNAPSHOT.get() or _current)()
+
+
+def _current() -> HeardForms | None:
     path = book_path()
     try:
         return _loaded(str(path), path.stat().st_mtime_ns)

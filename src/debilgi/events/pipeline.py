@@ -6,8 +6,9 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 
-from debilgi.events.models import Event
+from debilgi.events.models import Event, EventType
 from debilgi.events.repository import EventRepository, ProcessingStatus
+from debilgi.language import reading_budget
 from debilgi.language.own_talk import heard_on
 
 EventHandler = Callable[[Event], Awaitable[None]]
@@ -22,6 +23,7 @@ class EventPipeline:
         handlers: Iterable[EventHandler] = (),
         *,
         post_handlers: Iterable[EventHandler] = (),
+        reading_limit: Callable[[str], reading_budget.Budget] | None = None,
         queue_size: int = 1000,
         worker_count: int = 1,
         max_attempts: int = 3,
@@ -38,6 +40,8 @@ class EventPipeline:
         self._repository = repository
         self._handlers = tuple(handlers)
         self._post_handlers = tuple(post_handlers)
+        self._reading_limit = reading_limit
+        self._readings: dict[str, reading_budget.Budget] = {}
         self._ready: dict[str, bool] = {}
         self._completed: dict[str, bool] = {}
         self._signals: dict[tuple[str, str], asyncio.Event] = {}
@@ -105,6 +109,16 @@ class EventPipeline:
                 self._post_queue.task_done()
         logger.info("Event pipeline stopped")
 
+    def reading_budget_for(self, event: Event) -> reading_budget.Budget | None:
+        if self._reading_limit is None or event.event_type not in (
+            EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED
+        ):
+            return None
+        # A durable delivery may resume after restart without a live observer.
+        return self._readings.get(event.event_id) or self._reading_limit(
+            str(event.payload.get("content", ""))
+        )
+
     async def publish(self, event: Event) -> bool:
         self._ready.pop(event.event_id, None)
         self._completed.pop(event.event_id, None)
@@ -146,7 +160,10 @@ class EventPipeline:
         results = self._ready if phase == "ready" else self._completed
         results[event_id] = success
         if len(results) > 2048:
-            results.pop(next(iter(results)))
+            oldest = next(iter(results))
+            results.pop(oldest)
+            if phase == "ready":
+                self._readings.pop(oldest, None)
         signal = self._signals.get((event_id, phase))
         if signal is not None:
             signal.set()
@@ -179,9 +196,12 @@ class EventPipeline:
         index, retries = 0, 0
         while index < len(handlers):
             try:
+                reading_budget.check()
                 with heard_on(event.guild_id):
                     await handlers[index](event)
                 index += 1
+            except reading_budget.Unread:
+                return
             except Exception as exc:
                 if not await self._repository.retry_processing(
                     event.event_id, f"{type(exc).__name__}: {exc}", self._max_attempts
@@ -209,7 +229,12 @@ class EventPipeline:
                 event = await self._repository.get(event_id)
                 if event is None:
                     raise RuntimeError(f"Queued event does not exist: {event_id}")
-                await self._run_handlers(event, self._handlers)
+                self._readings.pop(event_id, None)
+                budget = self.reading_budget_for(event)
+                if budget is not None:
+                    self._readings[event_id] = budget
+                with reading_budget.reading(budget):
+                    await self._run_handlers(event, self._handlers)
                 self._notify(event_id, "ready", True)
                 if self._post_handlers:
                     await self._post_queue.put(event)
@@ -240,7 +265,8 @@ class EventPipeline:
                 response = self._responses.get(event_id)
                 if response is not None:
                     await response.wait()
-                await self._run_handlers(event, self._post_handlers, offset=len(self._handlers))
+                with reading_budget.reading(self._readings.get(event_id)):
+                    await self._run_handlers(event, self._post_handlers, offset=len(self._handlers))
                 await self._repository.mark_processed(event_id)
                 self._notify(event_id, "processed", True)
             except asyncio.CancelledError:
