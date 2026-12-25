@@ -739,6 +739,12 @@ def heard(text: str, known: Signs) -> Request | None:
     values = _values(line, text, known)
     if not values:
         return None
+    # The numeric reader may have resumed after an unsupported leading
+    # operator. Solving the remaining equation would change its meaning.
+    for v in values:
+        if (v.sides and v.start and line[v.start - 1].kind == "sign"
+                and known._match(line, v.start - 1, _BETWEEN)):
+            return None
     inside = {n for v in values for n in range(v.start, v.end)}
     if any(t.kind == "num" and n not in inside or t.key in {_SAME, "<", ">", "≤", "≥", "≠"} and (
             n not in inside) for n, t in enumerate(line)):

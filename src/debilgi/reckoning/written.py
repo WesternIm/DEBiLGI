@@ -187,7 +187,7 @@ def recalled(text: str, before: Iterable[str]) -> str | None:
     # A coefficient belongs to the equation, including in a previous turn.
     # The sign reader handles bare assignments, the fraction reader implicit products.
     relevant = next((one for one in reversed(said) if asked & _names_in(one)), None)
-    if relevant and _COEFFICIENT.fullmatch(relevant.partition(known.same)[0].strip()):
+    if relevant and _coefficient(relevant.partition(known.same)[0]) == 0:
         from debilgi.reckoning import shares
 
         return shares.answered(f"{relevant}. {question.strip()}")
@@ -263,7 +263,16 @@ def _is_number(statement: str) -> bool:
     return re.fullmatch(r"\s*[^\W\d]\w*\s*[^\w\s]\s*\d+\s*", statement) is not None
 
 
-_COEFFICIENT = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?\s*[^\W\d_]\s*$")
+def _coefficient(left: str) -> int | None:
+    """Keep the whole numeric token, including grouped digits and decimals."""
+    if any(c.isdigit() for c in left):
+        from debilgi.reckoning import shares
+
+        tokens = shares.tokens(left)
+        if (len(tokens) >= 2 and tokens[-1].kind == "word" and len(tokens[-1].text) == 1
+                and tokens[-2].kind == "num" and tokens[-2].text[0].isdigit()):
+            return tokens[-2].start
+    return None
 
 
 def _statements(lines: Iterable[str], known: Signs) -> list[str]:
@@ -274,8 +283,9 @@ def _statements(lines: Iterable[str], known: Signs) -> list[str]:
             if part.count(known.same) == 1 and _names_in(part):
                 left = part.split(known.same)[0]
                 if not any(sign in left for sign in known.means) and (
-                        name := _COEFFICIENT.search(left) or re.search(r"[^\W\d]\w*\s*$", left)):
-                    part = part[name.start():]  # («если путь = 60»)
+                        name := re.search(r"[^\W\d]\w*\s*$", left)):
+                    start = _coefficient(left)
+                    part = part[name.start() if start is None else start:]  # («если путь = 60»)
                 found.append(part.strip())
     return found
 
