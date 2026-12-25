@@ -133,3 +133,7 @@ def test_what_was_given_what_is_left_and_equal_parts(asked, comes_to):
 ])
 def test_what_was_not_parted_equally_is_not_reckoned_so(asked):
     assert shares.answered(asked) is None
+
+
+def test_equation_must_not_drop_an_unread_sign():
+    assert shares.answered("-2x = 8. Чему равен x?") is None
