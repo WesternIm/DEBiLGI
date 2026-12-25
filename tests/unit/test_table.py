@@ -2,7 +2,7 @@
 
 import pytest
 
-from debilgi.play.table import KINDS, Tables, heard
+from debilgi.discord.table import KINDS, Tables, heard
 
 
 @pytest.mark.parametrize(("line", "meant"), [

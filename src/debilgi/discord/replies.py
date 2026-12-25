@@ -617,7 +617,7 @@ class SafeMentionReplyService:
 
         if not thought_table_enabled() or context.personality is None:
             return None
-        from debilgi.play.table import Tables
+        from debilgi.discord.table import Tables
 
         self._tables = getattr(self, "_tables", None) or Tables()
         who = (event.guild_id, event.channel_id, event.actor_id)

@@ -926,7 +926,7 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
-        from debilgi.language import by_means, purpose, what_kind
+        from debilgi.language import by_means, purpose, what_kind, whose
         from debilgi.language.being import asked_what, told_what
         from debilgi.language.productive_nlg import of_what_or_why
 
@@ -940,11 +940,13 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or whose.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or told_what(line, perspective) or asked_what(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
-        found = as_written(found, line)
+        found = tuple(map(whose.focused, as_written(found, line)))
     if not found and freely and not isinstance(text, StructuredUtterance) and not before:
         from debilgi.language import (
             as_usual,
@@ -2786,9 +2788,10 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             or dict(fact.predicate.features).get("tense", "present")
             != dict(question.predicate.features).get("tense", "present")):
         return None
+    from debilgi.language import whose
     from debilgi.language.what_kind import fits
 
-    if not fits(question, fact):
+    if not fits(question, fact) or not whose.fits(question, fact):
         return None  # («Какого цвета Мурка?»: not that she is kind)
     held = _held(question, fact)
     question = _asked_of(question, held)
@@ -3847,9 +3850,11 @@ def _moves_on_records(
             answers, following, asks = search((*facts, *taken))
             corrections = corrections or following
     if thought_scales_enabled():
+        from debilgi.language import whose
         from debilgi.language.what_kind import likeness, told_beside
 
-        if not answers and (beside := told_beside(question, facts)):
+        if not answers and (beside := told_beside(question, facts) or whose.told_beside(
+                question, facts)):
             answers, corrections, asks = search((*facts, *beside))
         answers = likeness(question, answers)
     if len(answers) > 1 and (named := {
