@@ -12,10 +12,10 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import replace
 
+from debilgi.language import thinking
 from debilgi.language.productive_nlg import ClauseThought
 
 _SUPPOSING: ContextVar[bool] = ContextVar("supposing_the_opposite", default=False)
-_MOST = 6  # so many told things a supposed one is held against, the later first
 
 
 def follows(question: ClauseThought, told: tuple[ClauseThought, ...],
@@ -24,7 +24,7 @@ def follows(question: ClauseThought, told: tuple[ClauseThought, ...],
     if _SUPPOSING.get() or question.clause_kind != "question" or (
             question.focus_role is not None):
         return None
-    against = list(_may_be_against(question, told))[:_MOST]
+    against = list(_may_be_against(question, told))  # (the later told first)
     if not against:
         return None
     token = _SUPPOSING.set(True)
@@ -33,6 +33,8 @@ def follows(question: ClauseThought, told: tuple[ClauseThought, ...],
             supposed = replace(question, clause_kind="statement", negated=negated, evidence=(),
                                confidence=1.0)
             for fact in against:
+                if not thinking.goes_on():
+                    return None
                 if (used := _cannot_both_be(supposed, fact, told, moves)) is not None:
                     from debilgi.language.applied import APPLIED
 

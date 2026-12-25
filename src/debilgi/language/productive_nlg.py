@@ -1355,6 +1355,7 @@ def _render_argument(
             argument.head.surface.isalpha() and argument.head.surface[1:].islower()
             and _thought_content() and not DEFAULT_MORPHOLOGY.knows(argument.head.surface)):
         head = argument.head.surface  # no dictionary has it: in the form it was told («логи»)
+        head = head[:1].upper() + head[1:] if proper_name else head
     written = argument.head.surface
     if head.casefold() == written.casefold() and len(written) > 1 and (
             written.isascii() or written[0].isupper()):

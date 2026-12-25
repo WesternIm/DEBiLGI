@@ -3,20 +3,18 @@
 «Если Захар поёт, Марат спит. Если Захар не поёт, Марат спит.»: whichever it is, he sleeps. «Если
 Глеб не спит, то Глеб спит»: then he does. «Глеб бреет всех, кто не бреет себя, и только их»: he
 can neither shave himself nor not. No scheme of reasoning is written down here. What the
-conditions speak of either is so or is not; every way for that to be is gone through, and those
-that go against something told are left out. What is so in all that are left is so; where none is
-left, what was told cannot all be.
+conditions speak of either is so or is not. Something is so where there is no way for it not to be
+that goes with all that was told; where there is no way at all, what was told cannot all be. A way
+is looked for by putting what must be first, and only then trying one thing both ways.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from itertools import product
 
+from debilgi.language import thinking
 from debilgi.language.productive_nlg import ClauseThought
-
-_MOST = 10  # so many things that may be or not are gone through at once
 
 
 @dataclass(frozen=True)
@@ -73,7 +71,7 @@ def settled(question: ClauseThought, told: tuple[ClauseThought, ...],
             if about & near and not about <= near:
                 near |= about
                 grown = True
-    if asked not in thoughts or len(near) > _MOST:
+    if asked not in thoughts:
         return None
     rules = [r for r in rules if r[1][0] in near]
     facts = tuple(f for f in told if not conditional(f))
@@ -86,33 +84,59 @@ def settled(question: ClauseThought, told: tuple[ClauseThought, ...],
         for kind, answer in moves(one, facts)[:1]:
             if kind == "answer" and not {"guess", "correction"} & set(answer.evidence):
                 known.append(((), (about, not answer.negated), answer))
-    order = sorted(near, key=repr)
-
-    def left(said) -> list[dict]:
-        return [way for so in product((True, False), repeat=len(order))
-                if (way := dict(zip(order, so, strict=True))) is not None and all(
-                    way[then] == be or any(way[a] != v for a, v in taking)
-                    for taking, (then, be), _ in said)]
-
     def least(said, holds) -> list:
         """As few of the records as it still holds by."""
         for one in tuple(said):
-            if holds(left(less := [s for s in said if s is not one])):
+            if holds(less := [s for s in said if s is not one]):
                 said = less
         return said
 
     said = [*rules, *known]
-    if not (ways := left(said)):
-        said = least(said, lambda ways: not ways)
+    can_be = {so: _way(said, asked, so) for so in (True, False)}
+    if None in can_be.values():
+        return None  # (there was no time to look through)
+    if not any(can_be.values()):
+        said = least(said, lambda less: _way(less, asked, True) is False
+                     and _way(less, asked, False) is False)
         if not any(asked in {then, *(a for a, _ in taking)} for taking, (then, _), _ in said):
             return None  # (that something else does not go together says nothing of this)
         return Settled(None, _records(said, told))
-    if len({way[asked] for way in ways}) != 1:
+    if all(can_be.values()):
         return None
-    so = ways[0][asked]
-    used = _records(least(said, lambda ways: ways and all(
-        way[asked] == so for way in ways)), told)
+    so = can_be[True]
+    used = _records(least(said, lambda less: _way(less, asked, not so) is False
+                          and _way(less, asked, so)), told)
     return Settled(so, used) if used else None
+
+
+def _way(said, asked, so: bool) -> bool | None:
+    """Whether all that was told goes together with ``asked`` being so (or not); ``None`` where the
+    time was out before that was seen."""
+    # (each record as what may be so: «если А, то Б» is «не А или Б»)
+    told = [frozenset({*((a, not v) for a, v in taking), then}) for taking, then, _ in said]
+
+    def goes(told: list[frozenset], put: frozenset) -> bool | None:
+        while put:
+            left = []
+            for one in told:
+                if one & put:
+                    continue
+                if not (one := frozenset(p for p in one if (p[0], not p[1]) not in put)):
+                    return False
+                left.append(one)
+            told = left
+            put = frozenset().union(*(one for one in told if len(one) == 1))
+            if any((a, not v) in put for a, v in put):
+                return False
+        if not told:
+            return True
+        if not thinking.goes_on():
+            return None
+        about, be = min(min(told, key=len), key=repr)
+        first = goes(told, frozenset({(about, be)}))
+        return first if first or first is None else goes(told, frozenset({(about, not be)}))
+
+    return goes(told, frozenset({(asked, so)}))
 
 
 def _records(said, told) -> tuple[ClauseThought, ...]:
