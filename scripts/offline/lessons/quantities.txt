@@ -140,3 +140,10 @@ duration@distance:start|Курьер [выехал] в 7:10.
 duration@distance:end|Курьер [приехал] в 8:15.
 duration@distance:start|Курьер [вышел] в 7:10.
 duration@distance:end|Курьер [пришёл] в 8:15.
+type|mass|г|numbers||масса
+type|density|г/см³|numbers||плотность
+density|[Плотность] 2 г/см³.
+mass|[Масса] 16 г.
+link|mass|density|cubes||example
+mass|2|8|16
+mass|5|4|20
