@@ -2703,8 +2703,8 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
 
     return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
         asked) or abilities.answered(asked, dialogue) or (
-            _in_shares(asked, own)) or _on_the_grid(asked, own) or ledgers.answered(
-                asked, own, hedge)
+            _in_shares(asked, own)) or _on_the_grid(asked, own) or _in_time(
+                asked, own) or ledgers.answered(asked, own, hedge)
 
 
 def _in_shares(asked: str, before: list[str]) -> str | None:
@@ -2715,6 +2715,18 @@ def _in_shares(asked: str, before: list[str]) -> str | None:
     from debilgi.reckoning import shares
 
     return shares.answered(asked, before)
+
+
+def _in_time(asked: str, before: list[str]) -> str | None:
+    from debilgi.config import thought_time_enabled
+
+    if not thought_time_enabled():
+        return None
+    from debilgi.reckoning import hours, measures, rounds
+
+    before = [*rounds.by_the_clock(), *before]
+    return measures.answered(asked, before) or rounds.answered(
+        asked, before) or hours.answered(asked, before)
 
 
 def _on_the_grid(asked: str, before: list[str]) -> str | None:

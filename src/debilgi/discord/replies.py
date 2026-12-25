@@ -203,6 +203,12 @@ def _tells_whose(plan) -> bool:
             and "told_as_theirs" in plan.claim.evidence)
 
 
+def _stands_by_itself(plan) -> bool:
+    """The reply is no pick of one of the options by its words: it tells whose thought it is, or
+    it was reckoned and is said as it came out («Что дольше, час или минута?» — «Час.»)."""
+    return _tells_whose(plan) or _in_signs(plan)
+
+
 def _told_here(plan, context) -> bool:
     """(``DEBILGI_THOUGHT_SPEECH``) the not-knowing is about a thing told in this channel: the
     asked doing of the asked one is among the facts told here, only its cause is missing
@@ -1928,7 +1934,7 @@ class SafeMentionReplyService:
                 if not plan_issues(proposal.plan)
                 and (
                     proposal.plan.status == "express_limit"
-                    or _tells_whose(proposal.plan)
+                    or _stands_by_itself(proposal.plan)
                     or not context.response_options
                     or supported_alternative(
                         context.prompt, context.response_options, proposal.plan.claim
@@ -2099,7 +2105,7 @@ class SafeMentionReplyService:
                 context.response_options
                 and answer_option is None
                 and (proposal.plan.status != "express_limit")
-                and not _tells_whose(proposal.plan)
+                and not _stands_by_itself(proposal.plan)
             ):
                 continue
             message = replace(proposal.plan, answer_shape="sentence", focus_role=None)

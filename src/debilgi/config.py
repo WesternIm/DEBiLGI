@@ -420,6 +420,14 @@ def thought_numbers_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_NUMBERS", "").strip().lower() in _ON
 
 
+def thought_time_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TIME=1``: units of measure, what follows what in a round (days, months) and
+    points of time with the lengths between them (``reckoning/measures.py``, ``rounds.py``,
+    ``hours.py``). Off: such questions go the usual way."""
+    return thought_numbers_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TIME", "").strip().lower() in _ON
+
+
 def thought_shares_enabled() -> bool:
     """``DEBILGI_THOUGHT_SHARES=1``: numbers that are parts of others, equations, and what people
     ask of them («20% от 50», «3x + 7 = 1», «цена выросла на 20%»; ``reckoning/shares.py``). Off:
@@ -653,7 +661,8 @@ THOUGHT_FLAGS = (
     "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
     "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
     "RULES", "SAME_LINE", "SATIATION", "SCALES", "SCENE", "SELF", "SENSES", "SHARES", "SPEECH",
-    "SURPRISE", "TAUGHT", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
+    "SURPRISE", "TAUGHT", "TIME", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE",
+    "WONDER",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
@@ -684,6 +693,7 @@ THOUGHT_NEEDS = {
     "SCENE": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "APPLY", "NUMBERS"),
     "SHARES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
     "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
+    "TIME": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
     "TONGUES": ("LANGUAGE", "PARTS", "RULES", "INFERENCE", "LOOSE"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),

@@ -29,6 +29,7 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.reckoning import measures
 from debilgi.reckoning.heaps import SMALL, WAYS, Tree, Turns, Way, trees
 
 _LESSONS = Path(__file__).resolve().parents[3] / "scripts" / "offline" / "lessons"
@@ -804,7 +805,10 @@ def _told_apart(words, values, line) -> list[tuple[str, str, bool]]:
     for v in values:
         if v.name == "%" and len(values) > 1 and v.end < len(line):
             of = line[v.end]
-            if _sort(of) == "noun" and sum(t.key == of.key for t in line) == 1:
+            # («3 литра. Треть |воды|»: litres are of something, and of what was not said yet)
+            if _sort(of) == "noun" and sum(t.key == of.key for t in line) == 1 and not any(
+                    w.name != "%" and w.end < len(line) and measures.is_measure(line[w.end].text)
+                    for w in values):
                 marks.append((_OF_ELSE, "mark", True))
         if v.name == "%":
             a = max((n for n in range(v.start) if line[n].text in _STOPS), default=-1)
