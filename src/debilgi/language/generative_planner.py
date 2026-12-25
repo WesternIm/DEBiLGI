@@ -2247,6 +2247,10 @@ def _plan_from_evidence(
         if objective.kind == "respond" and semantic[0].operation == "infer_on_records":
             objective = replace(objective, kind="slot")  # (it was asked, and this is the answer)
         return PlanningResult(objective, semantic, evidence, ())
+    if reflected := _reflect(context, goal):
+        if objective.kind == "respond":
+            objective = replace(objective, kind="slot")
+        return PlanningResult(objective, (reflected,), reflected.premises, ())
     modal_capability_question = any(
         clause.predicate_index is not None
         and structure.tokens[clause.predicate_index].lemma in {"мочь", "уметь"}
@@ -2736,6 +2740,29 @@ def _names_one(question: ClauseThought, answer: ClauseThought) -> bool:
                     for t in (question, answer))
     return (question.predicate_class == "copular" and asked.get("predicate_complement") == "кто"
             and asked.get("subject") == given.get("predicate_complement"))
+
+
+def _reflect(context: ReplyContext, goal) -> DerivedPlan | None:
+    """Try a local analogy only after the ordinary claims and deductions."""
+    from debilgi.config import thought_frames_enabled
+
+    if not thought_frames_enabled():
+        return None
+    from debilgi.language.adaptive_context import consider, resume
+    from debilgi.reckoning.written import as_answer
+
+    asked = context.written_prompt or context.prompt
+    own = [text for _, text in context.own_lines]
+    delivered = (context.prior_bot_turn or {}).get("response_text")
+    result = consider(asked, own) or resume(asked, own, delivered)
+    if result is None:
+        return None
+    sources = {fact.source for fact in result.basis.evidence}
+    records = (*context.own_lines, (context.source_event_id or "current_turn", asked))
+    evidence = tuple(SemanticEvidence(event, "user_turn", text, as_answer(text))
+                     for event, text in records if any(s in text for s in sources))
+    claim = as_answer(result.text)
+    return DerivedPlan(MessagePlan(goal, claim), "infer_on_records", evidence)
 
 
 def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
