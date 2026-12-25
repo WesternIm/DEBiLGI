@@ -48,6 +48,17 @@ def meant(text: str, reader: Callable[[str], tuple[ClauseThought, ...]]) -> dict
 
 
 def _tried(text: str, reader) -> tuple[dict[str, str], tuple[ClauseThought, ...]]:
+    # An opaque label next to a quantifier may be a whole class. A proper
+    # name reading forces singular and can silently lose the modifier.
+    if not is_taking() and _HOW_MANY.search(text.casefold()):
+        labels = {w: UNCHANGING + w for w in re.findall(r"[^\W\d_]+", text.casefold())
+                  if (r := DEFAULT_MORPHOLOGY.best(w)) and "LATN" in r.grammemes}
+        if labels:
+            with taking(labels):
+                parsed = reader(text)
+            if any(d.argument.head.lemma in labels and d.argument.modifiers
+                   for c in parsed for d in c.dependencies):
+                return labels, parsed
     new = new_words(text)
     words = sorted(w for w in new if " " not in w and not _slip(w))
     # (a bit too short to tell anything by its end leaves the line unknown: «Сейлор мун»)
