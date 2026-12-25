@@ -72,6 +72,7 @@ class Lesson:
     # what tells where one looks, all its words: «смотрит», «стоит лицом» (one who only stands
     # somewhere looks nowhere yet)
     looks: frozenset[frozenset[str]] = frozenset()
+    turns: tuple[tuple[frozenset[str], int], ...] = ()  # «развернулся»: so many quarters round
     asks: tuple[tuple[frozenset[str], str], ...] = ()
 
     def seen_from(self, word: str, facing: Cell) -> Cell:
@@ -142,6 +143,10 @@ def _learnt(path: Path, _changed: int) -> Lesson:
                         for b in re.findall(r"\d\s*([^\s\d]+)\s*\d", row)}
         elif kind == "взгляд":
             looks |= {frozenset(_lemmas(row)[1:]) - set(known.way) for row in rows}
+        elif kind == "поворот":
+            known.turns += tuple((frozenset(_lemmas(said)[1:]), next(
+                q for q in range(4) if _turned((0, 1), q) == known.way[to.strip()]))
+                for said, to in (r.split("|") for r in rows))
         elif kind == "спросили":
             asks += [(frozenset(_lemmas(q)), what) for q, what in (r.split("|") for r in rows)]
     known.counts = {word: min(names, key=list(COUNTS).index) for word, names in fits.items()
@@ -288,6 +293,33 @@ def _looks(words: Iterable[str], known: Lesson) -> frozenset[str]:
     return max((q for q in known.looks if q <= said), key=len, default=frozenset())
 
 
+def _same_kind(unit: str, other: str) -> bool:
+    from debilgi.reckoning.measures import ladder_of
+
+    return unit == other or ladder_of().goes(unit, other) is not None
+
+
+def _in_its_measure(steps: list[int], units: list[str], goer: _Goer) -> list[int] | None:
+    """The steps in what it was counted in so far, and all it went in the finer of the two."""
+    from debilgi.reckoning.measures import ladder_of
+
+    out = []
+    for n, unit in zip(steps, units, strict=True):
+        goer.unit = goer.unit or unit
+        if unit != goer.unit:
+            times = ladder_of().goes(unit, goer.unit)
+            if times is None:
+                return None
+            if times < 1:
+                back = int(1 / times)
+                goer.at, goer.gone = (goer.at[0] * back, goer.at[1] * back), goer.gone * back
+                out = [m * back for m in out]
+                goer.unit, times = unit, 1
+            n = int(n * times)
+        out.append(n)
+    return out
+
+
 def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
     goers: dict[str, _Goer] = {}
     last = None
@@ -310,17 +342,31 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
                 ahead = goer.facing or goer.going
                 return known.way.get(word) or (ahead and known.seen_from(word, ahead))
 
+            units = [lemmas[n + 1] if n + 1 < len(tokens) else "" for n, t in enumerate(tokens)
+                     if t.isdigit()]
+            if len(steps) == 1 and not ways and goer.moved and _same_kind(
+                    units[0], goer.unit) and (
+                    ahead := goer.facing or goer.going) in known.name:
+                ways = [known.name[ahead]]  # («повернул направо. Прошёл 3 км.»: straight on)
             if steps and len(steps) == len(ways):
+                if (steps := _in_its_measure(steps, units, goer)) is None:
+                    goer.lost = True
+                    continue
                 for n, word in zip(steps, ways, strict=True):
                     if (to := cell(word)) is None:
                         goer.lost = True
                         break
                     goer.at = goer.at[0] + n * to[0], goer.at[1] + n * to[1]
                     goer.gone, goer.moved, goer.going = goer.gone + n, True, to
-                goer.unit = goer.unit or next((lemmas[n + 1] for n, t in enumerate(tokens[:-1])
-                                               if t.isdigit()), "")
             elif not steps and len(ways) == 1 and _looks(lemmas, known):
                 goer.facing = cell(ways[0])
+            elif not steps and not ways and (round_ := next(
+                    (q for said, q in known.turns if said <= set(lemmas)), None)) is not None:
+                ahead = goer.facing or goer.going
+                goer.facing = ahead and _turned(ahead, round_)
+            elif not steps and not ways and who == 0 and any(
+                    said <= set(lemmas) for said in known.looks):
+                goer.facing = goer.going = None  # («Петя повернулся»: and which way is not told)
             else:
                 continue
             goers[last] = goer
@@ -398,6 +444,8 @@ def _on_which_side(side: str, goer: _Goer, lemmas: list[str], before: Sequence[s
         return None
     name = _lemma(goer.said)
     things = [w for w in lemmas if _is_thing(w) and w != name]
+    if not things and {"что", "кто"} & set(lemmas):
+        return _who_is_there(side, name, goer, before, known)
     told = [s for line in before[-_BACK:] for s in re.split(r"(?<=[.!?])\s+", line)]
     for line in reversed(told):
         there = _lemmas(line, (name,))
@@ -408,6 +456,27 @@ def _on_which_side(side: str, goer: _Goer, lemmas: list[str], before: Sequence[s
             so = known.seen_from(side, goer.facing) == known.way[way]
             return f"{'Да' if so else 'Нет'}, {thing} {'' if so else 'не '}{side}."
     return None
+
+
+def _who_is_there(side: str, name: str, goer: _Goer, before: Sequence[str],
+                  known: Lesson) -> str | None:
+    """«Что слева от Веры?»: all that was told to be on that side of her, the last word on each."""
+    where: dict[str, tuple[Cell, str]] = {}
+    for line in before[-_BACK:]:
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            words, there = _TOKEN.findall(sentence), _lemmas(sentence, (name,))
+            ways = [w for w in there if w in known.way]
+            if len(ways) != 1 or name not in there or "?" in sentence or _looks(there, known):
+                continue
+            first = next((n for n, w in enumerate(_lemma(w) for w in words) if _is_thing(w)), None)
+            if first is not None and _lemma(words[first]) != name:
+                where[_lemma(words[first])] = known.way[ways[0]], words[first]
+    cell = known.seen_from(side, goer.facing)
+    here = [_inside(_Goer(said)) for at, said in where.values() if at == cell]
+    if not here:
+        return None
+    said = here[0] if len(here) == 1 else f"{', '.join(here[:-1])} и {here[-1]}"
+    return f"{side.capitalize()} {said}."
 
 
 def answered(asked: str, before: Sequence[str] = ()) -> str | None:
