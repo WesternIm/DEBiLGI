@@ -4824,20 +4824,26 @@ class DialogueStructureLearning:
                     MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
                     (SemanticEvidence(prior["receipt_id"], "sent_turn", prior["response_text"],
                                       claim),), asked_word)
-        from debilgi.config import thought_numbers_enabled, thought_others_enabled
+        from debilgi.config import (
+            thought_frames_enabled,
+            thought_numbers_enabled,
+            thought_others_enabled,
+        )
 
         if (thought_others_enabled() or thought_numbers_enabled()) and (
                 variable["role"] == "cause" and prior and not limited):
             # (others) «Салли будет искать мяч в корзине.» … «Почему?»: what she did not see;
-            # (numbers) «25 + 6 = 31»: what the word asked about stood by in the lists before
-            from debilgi.language import who_saw
+            # (numbers) «25 + 6 = 31»: what the word asked about stood by in the lists before;
+            # (frames) «Кекс умнее.»: what was told of each, and what matters to the one who asks
+            from debilgi.language import frames, who_saw
             from debilgi.language.proposition_memory import PropositionMemory
             from debilgi.reckoning import ledgers
             from debilgi.reckoning.written import as_answer
 
             told = [text for _, text in await PropositionMemory(self._database).own_lines(event)]
             shown = (who_saw.why(told) if thought_others_enabled() else None) or (
-                ledgers.why(told) if thought_numbers_enabled() else None)
+                ledgers.why(told) if thought_numbers_enabled() else None) or (
+                    frames.why(told) if thought_frames_enabled() else None)
             if shown is not None:
                 claim = as_answer(shown)
                 return DerivedPlan(
