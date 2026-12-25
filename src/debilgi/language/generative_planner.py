@@ -2762,9 +2762,11 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное") -> str | None:
     """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
     from debilgi.language import taught
-    from debilgi.reckoning import abilities, ledgers, listed
+    from debilgi.reckoning import abilities, ledgers, listed, on_table
     from debilgi.reckoning.written import answered, recalled
 
+    if result := on_table.answered(asked, own):
+        return result
     return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
         asked) or abilities.answered(asked, dialogue) or (
             _in_shares(asked, own) or listed.answered(asked, own)) or (

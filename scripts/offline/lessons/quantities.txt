@@ -1,0 +1,31 @@
+# Measures used for comparing dimensions and clock readings.
+length|метр
+time|минута
+alias|ч|час
+# What was pointed to, and what was asked, with the word underlined by brackets.
+base|У призмы квадратное [основание].
+stock|В мешке [было] 18 груш.
+balance|Сколько груш [осталось]?
+rate|[Скорость] лодки 9 км/ч.
+distance|Какое [расстояние] прошла лодка?
+distance|Какой [путь] прошёл катер?
+denied|Он [не] взял яблок.
+# Two inputs and an observed output. The arithmetic is not supplied.
+distance|6|5|30
+distance|3|2|6
+portion|16|1/4|4
+portion|14|1/2|7
+# Inventory before, action with an amount, inventory afterwards.
+19|отдал 4|15
+16|отдала 7|9
+23|потерял 6|17
+18|потеряла 5|13
+17|взял 3|14
+12|взяла 5|7
+15|положил 8|23
+13|положила 4|17
+# Names of missing information
+missing|balance|начальное количество
+missing|square|форма основания
+missing|duration|время движения
+missing|rate|скорость
