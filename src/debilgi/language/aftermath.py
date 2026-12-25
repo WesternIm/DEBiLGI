@@ -388,9 +388,23 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
             if not state.negated and (thing := _whereabouts(state)) and not (
                     known.stays(fact)):  # («подошёл к окну»: and is in the same room)
                 out = [t for t in out if _whereabouts(t) != thing or t.negated]
-            out.append(replace(state, evidence=marks, confidence=fact.confidence))
+            out.append(replace(state, evidence=marks if guess or not _is_a_way(state) else (
+                *marks[:2], "guess", *marks[2:]), confidence=fact.confidence))
         out = _with_those_along(out, known, marks)
     return tuple(out)
+
+
+def _is_a_way(state: ClauseThought) -> bool:
+    """«Антон пошёл на восток»: which way is told, and whether he is there yet is not."""
+    from debilgi.config import thought_scene_enabled
+
+    if not thought_scene_enabled():
+        return False
+    from debilgi.reckoning import grid
+
+    known = grid.lesson()
+    return known is not None and any(d.role == "location" and d.argument.head.lemma in known.way
+                                     for d in state.dependencies)
 
 
 def _done_here(doing: ClauseThought, states, known: Lesson) -> tuple:

@@ -69,7 +69,9 @@ class Lesson:
     beside: dict[str, Cell] = field(default_factory=dict)  # «слева», for one who looks at ``at``
     at: Cell = (0, 1)
     between: frozenset[str] = frozenset()  # what stands between two sides told together
-    looks: frozenset[str] = frozenset()  # doings that tell where one looks
+    # what tells where one looks, all its words: «смотрит», «стоит лицом» (one who only stands
+    # somewhere looks nowhere yet)
+    looks: frozenset[frozenset[str]] = frozenset()
     asks: tuple[tuple[frozenset[str], str], ...] = ()
 
     def seen_from(self, word: str, facing: Cell) -> Cell:
@@ -147,7 +149,8 @@ def _learnt(path: Path, _changed: int) -> Lesson:
     # (a word told of no figure but squares, though others were shown: it says they are square)
     known.square = frozenset(w for w, of in told_of.items() if all(of) and not all(squares))
     known.between = frozenset(between)
-    known.looks = frozenset(w for one in looks for w in one if _is_doing(w))
+    known.looks = frozenset(frozenset(w for w in one if _is_doing(w) or _is_thing(w))
+                            for one in looks)
     name = frozenset.intersection(*(words for words, _ in asks)) if asks else frozenset()
     known.asks = tuple((words - name, what) for words, what in asks)
     return known
@@ -274,8 +277,15 @@ class _Goer:
     gone: int = 0
     unit: str = ""
     facing: Cell | None = None
+    going: Cell | None = None  # the way it last went: turned from that, where no look was told
     moved: bool = False
     lost: bool = False  # it went somewhere, and how far was not told
+
+
+def _looks(words: Iterable[str], known: Lesson) -> frozenset[str]:
+    """The words of a line that tell where one looks, where it has them all."""
+    said = set(words)
+    return max((q for q in known.looks if q <= said), key=len, default=frozenset())
 
 
 def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
@@ -297,7 +307,8 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
             ways = [w for w in lemmas if w in known.way or w in known.beside]
 
             def cell(word: str, goer=goer) -> Cell | None:
-                return known.way.get(word) or (goer.facing and known.seen_from(word, goer.facing))
+                ahead = goer.facing or goer.going
+                return known.way.get(word) or (ahead and known.seen_from(word, ahead))
 
             if steps and len(steps) == len(ways):
                 for n, word in zip(steps, ways, strict=True):
@@ -305,10 +316,10 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
                         goer.lost = True
                         break
                     goer.at = goer.at[0] + n * to[0], goer.at[1] + n * to[1]
-                    goer.gone, goer.moved = goer.gone + n, True
+                    goer.gone, goer.moved, goer.going = goer.gone + n, True, to
                 goer.unit = goer.unit or next((lemmas[n + 1] for n, t in enumerate(tokens[:-1])
                                                if t.isdigit()), "")
-            elif not steps and len(ways) == 1 and known.looks & set(lemmas):
+            elif not steps and len(ways) == 1 and _looks(lemmas, known):
                 goer.facing = cell(ways[0])
             else:
                 continue
@@ -351,10 +362,10 @@ def _of_going(asked: str, before: Sequence[str], known: Lesson) -> str | None:
     if who is None:
         return None
     goer, words = goers[who], set(lemmas)
-    if known.looks & words:
+    if looks := _looks(words, known):
         if goer.facing is None or goer.facing not in known.name:
             return None
-        doing = next(w for w in re.findall(r"[^\W\d_]+", told_here[-1]) if _lemma(w) in known.looks)
+        doing = " ".join(w for w in re.findall(r"[^\W\d_]+", told_here[-1]) if _lemma(w) in looks)
         return f"{goer.said} {doing} на {known.name[goer.facing]}."
     if (side := next((w for w in lemmas if w in known.beside), None)) is not None:
         return _on_which_side(side, goer, lemmas, before, known)
