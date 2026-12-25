@@ -166,6 +166,15 @@ def _called(words: list[str], thing: _Thing) -> str | None:
     return " ".join(named)
 
 
+def _may_be_who(word: str, cases: set) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return not DEFAULT_MORPHOLOGY.knows(word) or any(
+        r.part_of_speech == "noun" and r.case in cases and (
+            "anim" in r.grammemes or r.grammemes & {"Name", "Surn", "Orgn", "Geox"})
+        for r in _reads(word))
+
+
 def _same_doing(question: str, line: str) -> bool:
     """The deed asked of is told in the line («Что произошло?» asks for a deed, not for a thing)."""
     from debilgi.language.pointed import _in_it, _lemma
@@ -251,6 +260,8 @@ def told(question: str, line: str) -> str | None:
             cases = {"nominative"}
     fit = [t for t in things if not any(said[k] for k in range(t.a, t.b))
            and {c for c, _ in t.cases} & cases]
+    if what == "кто":  # («Кого назначил …?» is not «политику своего отца»)
+        fit = [t for t in fit if _may_be_who(words[t.head], cases)]
     # («к увеличению посёлков и обезлесению»: both, with one word before them)
     one = [t for t in fit if t.before == before and not (
         before is None and t.a and words[t.a - 1].casefold() in _JOIN)]

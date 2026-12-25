@@ -158,7 +158,9 @@ def piece(question: str, line: str) -> str | None:
     amounts = []
     for m in _AMOUNT.finditer(line):
         # (what a number is of stands before the next one: «390 миллиардов деревьев 16 000 видов»)
-        after = _SPOKEN.findall(re.split(r"[(;:.\d]", line[m.end():])[0])[:_BESIDE + 1]
+        # («со 415 000 до 587 000 километров»: both are of the same)
+        rest = re.sub(rf"^(\s*[^\W\d_]{{1,3}}\s+){_NUMBER}", r"\1", line[m.end():])
+        after = _SPOKEN.findall(re.split(r"[(;:.\d]", rest)[0])[:_BESIDE + 1]
         told = [_lemma(w.casefold())[0] for w in after]
         amounts.append((m.group(), after, told))
     amounts += [(w, _SPOKEN.findall(line[m.end():])[:_BESIDE + 1], [
