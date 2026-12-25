@@ -58,6 +58,7 @@ class Step:
 
     told: tuple[tuple[Way, int, int, bool], ...]
     then: tuple[Way, int, int, bool]
+    last: bool = False  # nothing goes on from it
 
 
 def enabled() -> bool:
@@ -103,7 +104,9 @@ def stand_of(thought: ClauseThought) -> tuple[Stand, ConceptArgument, ConceptArg
 
 class Lesson:
     def __init__(self, steps: Iterable[Step], shapes: dict[Way, ClauseThought]) -> None:
-        self.steps = tuple(dict.fromkeys(steps))
+        steps = tuple(dict.fromkeys(steps))
+        self.last = tuple(s for s in steps if s.last)
+        self.steps = tuple(s for s in steps if not s.last)
         self.shapes = shapes  # a way of standing → a thought told so
         self.ways = frozenset(w for s in self.steps for w, *_ in (*s.told, s.then) if w != ANY)
         doings: dict = defaultdict(set)
@@ -117,7 +120,7 @@ class Lesson:
                 self._first[way].append((step, at))
 
     def also(self, way: Way) -> frozenset[Way]:
-        """The ways that say the same as this one, only not how it stands there («стоит за», «за»)."""
+        """The ways that say the same as this one, with no doing told («стоит за», «за»)."""
         return frozenset({way, *(s.then[0] for s in self.steps if len(s.told) == 1
                                  and s.told[0][0] == way and s.told[0][1:] == s.then[1:]
                                  and s.then[0].word == way.word and s.then[0].role == way.role)})
@@ -179,6 +182,13 @@ class Lesson:
                     by_one[then.one].append(then)
                     by_other[then.other].append(then)
                     new.append(then)
+        for stand in list(found):
+            for step in self.last:
+                way, one, other, so = step.told[0]
+                if way == stand.way and so == stand.so:
+                    named = {one: stand.one, other: stand.other}
+                    way, one, other, so = step.then
+                    found.setdefault(Stand(way, named[one], named[other], so), found[stand])
         return found
 
 
@@ -206,7 +216,7 @@ def _learnt(path: Path, _changed: int) -> Lesson:
             continue
         told, then = line.split("|")
         read = [read_thoughts(s, perspective="other") for s in (
-            *sentences_of(told), then.lstrip("?! "))]
+            *sentences_of(told), then.lstrip("?!. "))]
         stands = [stand_of(t[0]) if len(t) == 1 else None for t in read]
         if None in stands:
             continue
@@ -219,7 +229,8 @@ def _learnt(path: Path, _changed: int) -> Lesson:
         if then.startswith("?"):
             not_so.append(Step(tuple(before), after))
         else:
-            shown.append(Step(tuple(before), (*after[:3], after[3] and not then.startswith("!"))))
+            shown.append(Step(tuple(before), (*after[:3], after[3] and not then.startswith("!")),
+                              then.startswith(".")))
     return Lesson((*shown, *_with_any(shown, not_so)), shapes)
 
 
