@@ -106,6 +106,11 @@ class Lesson:
         self.steps = tuple(dict.fromkeys(steps))
         self.shapes = shapes  # a way of standing → a thought told so
         self.ways = frozenset(w for s in self.steps for w, *_ in (*s.told, s.then) if w != ANY)
+        doings: dict = defaultdict(set)
+        for way in self.ways:
+            if way.doing != "быть" and self.plain(way) != way:
+                doings[self.plain(way)].add(way.doing)
+        self._whatever_done = frozenset(w for w, of in doings.items() if len(of) >= _FEW)
         self._first: dict = defaultdict(list)
         for step in self.steps:
             for at, (way, *_) in enumerate(step.told):
@@ -120,6 +125,14 @@ class Lesson:
     def plain(self, way: Way) -> Way:
         """The way itself, without how a thing stands there («лежит на»: «на»)."""
         return next((w for w in self.also(way) if w != way and w.doing == "быть"), way)
+
+    def heard(self, way: Way) -> Way | None:
+        """How a thing stands there, told by any doing: shown with so many doings alike, a place
+        holds with any («спит на коробке»: «на коробке»)."""
+        if way in self.ways:
+            return self.plain(way)
+        there = replace(way, doing="быть")
+        return there if there in self._whatever_done else None
 
     def carries(self, way: Way) -> bool:
         """Whether what stands so to a thing goes where that thing goes: it is in the same spot,
@@ -298,14 +311,20 @@ def _of_one(question: ClauseThought, facts: tuple[ClauseThought, ...], known: Le
 def _told(facts: Iterable[ClauseThought], known: Lesson) -> tuple[dict, dict, tuple]:
     """How things are told to stand, the last word on each; the things; and what is so no more."""
     from debilgi.language.aftermath import FOLLOWS
+    from debilgi.language.semantic_graph import proposition_key
 
     told, things, gone = {}, {}, []
     lines: dict[Stand, list[ClauseThought]] = defaultdict(list)  # each time it was told so
     for fact in facts:
         if fact.clause_kind == "statement" and (got := stand_of(fact)) is not None and (
-                got[0].way in known.ways):
+                there := known.heard(got[0].way)) is not None:
             stand, one, other = got
-            stand = replace(stand, way=known.plain(stand.way))
+            if stand.way not in known.ways:
+                if not stand.so:
+                    continue  # («не спит на полке»: it may well be there)
+                fact = replace(fact, evidence=(
+                    *fact.evidence, "guess", f"answer_on:{proposition_key(fact)!r}"))
+            stand = replace(stand, way=there)
             if FOLLOWS in fact.evidence and stand.so and stand not in told:
                 # it was put there: where it was, and what was beside it, is so no more
                 left = [s for s in told if s.one == stand.one or (
