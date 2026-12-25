@@ -3,17 +3,17 @@
 Made by `scripts/offline/module_map.py`, not by hand.
 
 
-## language: 154 modules, 82754 lines
+## language: 155 modules, 83024 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
-| language.dialogue_learning | 7923 | Learn adjacent human exchanges as acts and grammatical slots, not agent facts. | affect, arbitration, banter, chat_norms and 12 more | amend, apply, being, content |
+| language.dialogue_learning | 7929 | Learn adjacent human exchanges as acts and grammatical slots, not agent facts. | affect, arbitration, banter, chat_norms and 12 more | amend, apply, being, content |
 | language.semantic_graph | 6618 | Human propositions and scoped implications, independent of reply wording. | aftermath, applied, asked, asking and 48 more | apply, asking, being, beliefs |
-| language.generative_planner | 4500 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
+| language.generative_planner | 4510 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
 | language.proposition_memory | 3467 | Learn durable, attributed propositions from human events without a teacher. | bot, continuous, dialogue_learning, interlocutor_intent and 2 more | answer, being, beliefs, content |
 | language.structured_utterance | 2474 | Shadow structural analysis between word understanding and response planning. | affect, arbitration, assertion_memory, background and 46 more | fragments, inference, numbers, parts |
 | language.lexicon | 2269 | Local reference lexicon, personal meanings, server slang and explicit uncertainty. | background, bot, capabilities, causal_reasoning and 11 more | content |
-| language.morphology | 1833 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, abstract_reasoning, addressing, affect and 94 more | content, heard, loose, parts |
+| language.morphology | 1833 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, abstract_reasoning, addressing, affect and 95 more | content, heard, loose, parts |
 | language.soundness | 1799 | (``DEBILGI_THOUGHT_PARTS``) A thought is held against the whole clause it was read from. | being, by_means, pointed, proposition_memory and 2 more | beliefs, loose |
 | language.communication | 1779 | An intended reader update precedes wording and survives surface realization. | arbitration, continuous, dialogue_learning, dialogue_search and 6 more | ear, roles, speech, topics |
 | language.semantic_consultant | 1490 | Optional last-resort semantic consultation without surrendering response control. | background, bot, semantic_assimilation |  |
@@ -22,7 +22,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.capabilities | 1203 | Grounded capability reasoning for explicit modal questions. | generative_planner, lexical_matching |  |
 | language.marks | 1175 | Any language as an interface to the agent's thought: which mark shows which role. | concept_web, tongues, word_weight | apart |
 | language.semantic_assimilation | 1158 | Consolidate external semantic analysis into durable, provenance-aware lessons. | bot, replies |  |
-| language.scales | 983 | Things put in order: what is more, what is less, and what follows (``DEBILGI_THOUGHT_SCALES``). | asked, being, dialogue_learning, generative_planner and 5 more | asking, scales |
+| language.scales | 997 | Things put in order: what is more, what is less, and what follows (``DEBILGI_THOUGHT_SCALES``). | asked, being, dialogue_learning, frames and 6 more | asking, scales |
 | language.being | 967 | Lines that name no doing: where a thing is, who has it, how it is somewhere (``DEBILGI_THOUGHT_BEING``). | communication, dialogue_acts, dialogue_learning, generative_planner and 5 more | being, loose, numbers |
 | language.grammarian | 936 | The «grammarian» (stage 4.30, stage D of LAST_MESSAGE39): a small personal network that only *words* a finished plan. | communication, main, productive_nlg |  |
 | language.heard_forms | 895 | How people really write and use words, learned from their lines (``DEBILGI_THOUGHT_HEARD``). | aftermath, line_core, main, morphology and 12 more | heard |
@@ -90,6 +90,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.english_reading | 245 | English as a second interface to the agent's thought (offline: not in the live reply path yet; ``scripts/offline/bilingual_bench.py`` is where it is used). | **nobody** |  |
 | language.habits | 245 | Habits of a person (``DEBILGI_THOUGHT_HABITS``): an expectation built from what they told of themselves, and the surprise when a day goes otherwise. | dialogue_learning |  |
 | language.taught | 244 | What the developers told the agent (``DEBILGI_THOUGHT_TAUGHT``), kept apart from what people say. | continuous, generative_planner, replies, shelf | taught |
+| language.frames | 240 | What is better depends on what one goes by (``DEBILGI_THOUGHT_FRAMES``). | dialogue_learning, generative_planner |  |
 | language.lexical_matching | 239 | Exact-lemma matching policy and explicit guards for lexical false friends. | affect, background, capabilities, context_gate and 14 more |  |
 | language.abbreviations | 233 | Recognition, expansion, and alias generation for abbreviations. | content, lexicon, recovery, repository and 3 more |  |
 | language.held_thoughts | 232 | Thoughts as objects (``DEBILGI_THOUGHT_BELIEFS``): what someone holds, says or doubts. | applied, generative_planner, proposition_memory, semantic_graph | conditions, parts, revision |
@@ -208,7 +209,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | reckoning.hearing | 329 | From what the mind read in a line to the amounts told in it (``stories.Told``). | asked, shares, written |  |
 | reckoning.rounds | 314 | What comes after what (``DEBILGI_THOUGHT_TIME``): days, months, seasons, whose turn it is. | generative_planner, hours |  |
 | reckoning.rows | 301 | A long doing done the short way: «1 + 2 + 3 + … + 100». | abilities, grid, written |  |
-| reckoning.measures | 299 | Small and large measures (``DEBILGI_THOUGHT_TIME``): «Сколько секунд в 3 минутах?», «Что дольше, 3 минуты или 200 секунд?». | generative_planner, hours, rounds, shares |  |
+| reckoning.measures | 299 | Small and large measures (``DEBILGI_THOUGHT_TIME``): «Сколько секунд в 3 минутах?», «Что дольше, 3 минуты или 200 секунд?». | frames, generative_planner, hours, rounds and 1 more |  |
 | reckoning.heaps | 280 | What can be done with a heap of things, and what follows from it. | grid, rows, shares, signs and 2 more |  |
 | reckoning.hours | 278 | When and how long (``DEBILGI_THOUGHT_TIME``): points on a line and the lengths between them. | generative_planner |  |
 | reckoning.abilities | 271 | Abilities come to be used by themselves: numbers are shown and something is asked of them. | generative_planner, own_talk, written |  |
@@ -236,12 +237,12 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | play.myself | 59 | What one knows of oneself: which part of the mind has been right, and where. | mind |  |
 | play.rules | 28 | What a game is to the mind: rules it can ask, and nothing told about how to win. | mind, other, reasons, standing and 1 more |  |
 
-## (top): 29 modules, 3234 lines
+## (top): 29 modules, 3242 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
+| config | 1152 | Environment-backed application configuration. | addressing, affect, applied, arbitration and 52 more | amend, answer, apart, apply |
 | background | 1150 | Scheduled learning, graph maintenance, self-checks and restrained initiative. | bot |  |
-| config | 1144 | Environment-backed application configuration. | addressing, affect, applied, arbitration and 52 more | amend, answer, apart, apply |
 | secret_vault | 395 | Password-encrypted, Git-ignored storage for runtime credentials. | main |  |
 | simulation | 138 | Offline JSONL replay for inspecting the full shadow cognition chain. | **nobody** |  |
 | local_config | 101 | Create a Git-ignored, machine-local configuration file safely. | **nobody** |  |
