@@ -322,10 +322,13 @@ def _holds(asked: str, told: _Told, known: Lesson, lines: Sequence[str]) -> str 
     lemmas = [_lemma(w) for w in words]
     here = _told([asked.replace("?", "")], known)
     named = [t for t in _named(asked, told) if t not in here.sizes]
-    if len(named) != 1 or set(sizes := told.sizes[named[0]]) != set(SIDES) or (
-            way := short_way_to("cubes")) is None:
+    if len(named) != 1 or (way := short_way_to("cubes")) is None:
         return None
-    if any(known.counts.get(w) == "cubes" for w in lemmas) and not here.sizes:
+    sizes = told.sizes[named[0]]
+    much = any(known.counts.get(w) == "cubes" for w in lemmas) and not here.sizes
+    if set(sizes) != set(SIDES):
+        return _lacks(named[0], sizes, known) if much and len(sizes) > 1 else None
+    if much:
         units = ladder_of()
         least = min((per, w) for line in lines for w in _TOKEN.findall(line) if is_measure(w)
                     and (per := units.goes(w, "миллиметр")) is not None)[0]
@@ -344,6 +347,18 @@ def _holds(asked: str, told: _Told, known: Lesson, lines: Sequence[str]) -> str 
     if liquid is None or (cube := _cube_of(liquid)) is None:
         return None
     return f"{so_many(_much(sizes[s] for s in SIDES) * cube, liquid)}."
+
+
+def _lacks(thing: str, sizes: Sizes, known: Lesson) -> str:
+    """«Я не знаю, какая у комнаты высота.»: which side was not told, and so no count of cubes."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    side = next(s for s in SIDES if s not in sizes)
+    word = next(w for w, of in known.counts.items() if of == side)
+    gender = DEFAULT_MORPHOLOGY.best(word).gender or "feminine"
+    which = DEFAULT_MORPHOLOGY.inflect("какой", case="nominative", number="singular", gender=gender)
+    whose = DEFAULT_MORPHOLOGY.inflect(thing, case="genitive", number="singular") or thing
+    return f"Я не знаю, {which} у {whose} {word}."
 
 
 def _cube_of(unit: str) -> Fraction | None:

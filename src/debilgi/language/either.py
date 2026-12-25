@@ -87,7 +87,7 @@ def _denied(clause: str) -> str | None:
     at = next((i for i, r in enumerate(readings) if r and r[0].part_of_speech == "verb"), None)
     if at is None and len(words) > 1:
         at = next((i for i, r in enumerate(readings) if i and r and r[0].part_of_speech in {
-            "preposition", "adverb", "adjective", "noun"}), None)
+            "preposition", "adverb", "adjective", "participle", "noun"}), None)
     return None if at is None else " ".join((*words[:at], "не", *words[at:]))
 
 

@@ -3216,7 +3216,8 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return replace(as_answer(text), confidence=0.7, evidence=("shown", at))
 
     shown = f"«{line.strip().rstrip('.!…')}»"
-    claim = told(f"Ты написал {shown}." if clear else f"Может быть, ответ тут: {shown}.")
+    claim = told(f"Ты написал {shown}." if clear else (
+        f"Точно не знаю. Может быть, ответ тут: {shown}."))
     plan = MessagePlan(goal, claim)
     if (piece := pointed.piece(asked, line)) is not None:
         # («Наверное, в 1968 году. Ты написал «…».»; where the place is only likely, less sure)
