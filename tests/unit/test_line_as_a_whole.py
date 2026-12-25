@@ -139,6 +139,9 @@ def test_what_the_line_does_not_say_is_not_kept(line, why):
         roles = {d.role: d.argument.head.surface.casefold() for d in thought.dependencies}
         if thought.clause_kind != "statement":
             continue
+        if any(d.role == "subject" and "некоторый" in {m.lemma for m in d.argument.modifiers}
+               for d in thought.dependencies):
+            continue  # («некоторые кошки не любят воду»: that is what «not all» does say)
         said = (thought.negated, thought.predicate.lemma, roles.get("subject"),
                 roles.get("direct_object"))
         assert said not in {
