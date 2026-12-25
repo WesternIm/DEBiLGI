@@ -33,6 +33,8 @@ from tests.integration.test_asking_talk import _talk
     ],
 )
 async def test_recall_whole_claim(tmp_path, monkeypatch, turns, answer):
+    monkeypatch.setenv("DEBILGI_THINKING", "1")
+    monkeypatch.setenv("DEBILGI_THINKING_GENERALIZE", "1")
     for flag in config.THOUGHT_FLAGS:
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     assert await _talk(tmp_path, turns) == answer
