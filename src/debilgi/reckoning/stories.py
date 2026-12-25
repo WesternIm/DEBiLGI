@@ -44,6 +44,9 @@ class CannotBe(Exception):
         self.told = told
 
 
+_MOST_WAYS = 1000  # so many ways to understand a few words at once
+
+
 @dataclass(frozen=True)
 class Told:
     """One doing with an amount in it: who and what takes part, of what thing and how many."""
@@ -303,6 +306,8 @@ class Stories:
                     trial = Stories({**self.effects, **tried}, turns=self.turns)
                     if all(trial._comes_out(c) for c in ready):
                         grown.append(tried)
+            if len(grown) > _MOST_WAYS:
+                return []  # (nothing tells them apart, and trying them all has no end)
             found = grown
         return found
 
