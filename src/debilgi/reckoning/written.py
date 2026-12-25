@@ -175,21 +175,29 @@ def recalled(text: str, before: Iterable[str]) -> str | None:
 
     if "?" not in (text := same_marks(text)) or (known := signs()) is None or not known.same:
         return None
+    prior = _statements(before, known)
     own = _statements([text], known)
     question = " ".join(part.strip() for part in re.split(r"(?<=[!?;\n])|(?<=[.,])(?!\d)", text)
                         if known.same not in part)
     wanted = _names_in(question)
-    asked = wanted & {n for one in (*own, *_statements(before, known)) for n in _names_in(one)}
+    asked = wanted & {n for one in (*own, *prior) for n in _names_in(one)}
     if len(asked) != 1 or not abilities.asks_worth(question, asked):
         return None
-    said = [*_statements(before, known), *own]
+    said = [*prior, *own]
+    # A coefficient belongs to the equation, including in a previous turn.
+    # The sign reader handles bare assignments, the fraction reader implicit products.
+    relevant = next((one for one in reversed(said) if asked & _names_in(one)), None)
+    if relevant and _coefficient(relevant.partition(known.same)[0]) == 0:
+        from debilgi.reckoning import shares
+
+        return shares.answered(f"{relevant}. {question.strip()}")
     if (since := _step_by_step(said, known)) != said:
         return answered(". ".join([*_bearing_on(since, asked), question.rstrip(" ,.?") + "?"])) or (
             f"{next(iter(asked))} {known.same} ?")  # (a step it can not go: not known, and no sum)
     # (what a name is by a number and what it is by others may both be needed, to turn the one
     # round for another; where they do not agree, only the later one)
     for both in (False, True):
-        if found := _with_told(own, before, question, *asked, wanted, known, both):
+        if found := _with_told(own, prior, question, *asked, wanted, known, both):
             return found
     return None
 
@@ -235,7 +243,7 @@ def _with_told(own, before, question, name, wanted, known: Signs, both: bool) ->
         return _says_of(one, known), both and _is_number(one)
 
     said, told = {said_of(one) for one in own}, []
-    for one in reversed(_statements(before, known)):
+    for one in reversed(before):
         if said_of(one) not in said:
             said.add(said_of(one))
             told.append(one)
@@ -255,6 +263,18 @@ def _is_number(statement: str) -> bool:
     return re.fullmatch(r"\s*[^\W\d]\w*\s*[^\w\s]\s*\d+\s*", statement) is not None
 
 
+def _coefficient(left: str) -> int | None:
+    """Keep the whole numeric token, including grouped digits and decimals."""
+    if any(c.isdigit() for c in left):
+        from debilgi.reckoning import shares
+
+        tokens = shares.tokens(left)
+        if (len(tokens) >= 2 and tokens[-1].kind == "word" and len(tokens[-1].text) == 1
+                and tokens[-2].kind == "num" and tokens[-2].text[0].isdigit()):
+            return tokens[-2].start
+    return None
+
+
 def _statements(lines: Iterable[str], known: Signs) -> list[str]:
     """What the lines say to be the same, one by one."""
     found = []
@@ -264,7 +284,8 @@ def _statements(lines: Iterable[str], known: Signs) -> list[str]:
                 left = part.split(known.same)[0]
                 if not any(sign in left for sign in known.means) and (
                         name := re.search(r"[^\W\d]\w*\s*$", left)):
-                    part = part[name.start():]  # («если путь = 60»)
+                    start = _coefficient(left)
+                    part = part[name.start() if start is None else start:]  # («если путь = 60»)
                 found.append(part.strip())
     return found
 
