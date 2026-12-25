@@ -11,6 +11,7 @@ Nothing is claimed to be understood here: the place is found, or none is clear.
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections import Counter
@@ -121,7 +122,8 @@ def perhaps(question: str, texts: Sequence[str]) -> tuple[str, bool] | None:
     return line, clear and not whole
 
 
-_AMOUNT = re.compile(r"(?<![\w.,])\d+(?:[ \u00a0]\d{3}(?!\d))*(?:[.,]\d+)?%?(?![\w%])")
+_NUMBER = r"\d+(?:[ \u00a0]\d{3}(?!\d))*(?:[.,]\d+)?"
+_AMOUNT = re.compile(rf"(?<![\w.,]){_NUMBER}(?:\s?[—–-]\s?{_NUMBER})?%?(?![\w%])")
 _SPOKEN = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _BESIDE = 3  # so many words may stand between an amount and what it is of
 
@@ -155,13 +157,21 @@ def piece(question: str, line: str) -> str | None:
     asked = set(words_of(question))
     amounts = []
     for m in _AMOUNT.finditer(line):
-        after = _SPOKEN.findall(re.split(r"[(;:.]", line[m.end():])[0])[:_BESIDE + 1]
+        # (what a number is of stands before the next one: «390 миллиардов деревьев 16 000 видов»)
+        # («со 415 000 до 587 000 километров»: both are of the same)
+        rest = re.sub(rf"^(\s*[^\W\d_]{{1,3}}\s+){_NUMBER}", r"\1", line[m.end():])
+        after = _SPOKEN.findall(re.split(r"[(;:.\d]", rest)[0])[:_BESIDE + 1]
         told = [_lemma(w.casefold())[0] for w in after]
         amounts.append((m.group(), after, told))
     amounts += [(w, _SPOKEN.findall(line[m.end():])[:_BESIDE + 1], [
         _lemma(o.casefold())[0] for o in _SPOKEN.findall(line[m.end():])[:_BESIDE + 1]])
         for m in _SPOKEN.finditer(line) for w in [m.group()] if _counts(w)]
     fit = [(n, after, told) for n, after, told in amounts if of and of[0] in told]
+    if len(fit) > 1:
+        # («Сколько километров занимает бассейн?»: the number of the part that tells of that)
+        near = by_the_part(question, line, [line.index(n) for n, *_ in fit], [
+            w for w in of if all(w in told for *_, told in fit)])
+        fit = fit if near is None else [fit[near]]
     if len(fit) != 1 or n_in(fit[0][0], question):
         return None
     number, after, told = fit[0]
@@ -170,6 +180,37 @@ def piece(question: str, line: str) -> str | None:
     place = before is not None and not question.casefold().startswith(
         before[1].casefold()) and _lemma_part(before[1]) == "preposition"
     return " ".join((*((before[1].casefold(),) if place else ()), number, *after[:upto]))
+
+
+def _led(text: str) -> set[tuple[str, str]]:
+    """«вместо ножей»: a word with what leads it in."""
+    words = _SPOKEN.findall(text.casefold())
+    return {(a, _lemma(b)[0]) for a, b in itertools.pairwise(words)
+            if _lemma_part(a) == "preposition"}
+
+
+def by_the_part(question: str, line: str, places: Sequence[int], besides=(),
+                of_all: bool = False) -> int | None:
+    """Which of the places stands in the part of the line that says most of the question;
+    ``of_all``: and no other part says more."""
+    asked = Counter(w for w in words_of(question) if w not in besides)
+    # (what is in brackets is said by the way, and parts nothing)
+    plain = re.sub(r"\([^()]*\)", lambda m: " " * len(m[0]), line)
+    cuts = [0, *(m.end() for m in re.finditer(r"[,;:]\s|\s[—–-]\s", plain)), len(line)]
+    parts = {(a, b): sum(_in_it(w, asked) > 0 for w in set(words_of(plain[a:b])))
+             for a, b in itertools.pairwise(cuts)}
+    told = [next(n for (a, b), n in parts.items() if a <= at < b) if plain[at].strip() else -1
+            for at in places]
+    best = max(told)
+    if of_all:
+        if best < max(parts.values()):
+            return None
+        # («… вместо ножей?»: how it was done is told in another part, so is what was asked for)
+        a, b = next(p for p in parts if p[0] <= places[told.index(best)] < p[1])
+        how = _led(question) & _led(plain)
+        if not how <= _led(plain[a:b]):
+            return None
+    return told.index(best) if best > 0 and told.count(best) == 1 else None
 
 
 _CAPITAL = re.compile(r"(?:(?<![^\W\d_])[А-ЯЁA-Z][\w’'-]*\.?)(?:\s+(?:де|фон|ван|да|ди|дю|аль|the|of)?\s*"
@@ -257,4 +298,4 @@ def understood(line: str) -> bool:
     return all(word in held for word in words_of(line))
 
 
-__all__ = ["best", "perhaps", "place", "understood", "words_of"]
+__all__ = ["best", "by_the_part", "perhaps", "place", "understood", "words_of"]
