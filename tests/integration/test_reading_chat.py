@@ -43,3 +43,17 @@ async def test_surrounding_question_reaches_chat(tmp_path):
             answer = await chat.say(line, reply=False)
             assert monotonic() - start < 5
             assert answer and answer != "Не получилось прочитать сообщение."
+
+
+async def test_console_capability_is_not_available_to_messages(tmp_path, monkeypatch):
+    from scripts.offline import console_files
+
+    def forbidden(*args):
+        raise AssertionError("An incoming chat message must not read the inbox")
+
+    (tmp_path / "входящие").mkdir()
+    (tmp_path / "входящие" / "hidden.txt").write_text("secret-8182", encoding="utf-8")
+    monkeypatch.setattr(console_files, "_open", forbidden)
+    async with OfflineChat(tmp_path / "empty.sqlite3") as chat:
+        answer = await chat.say("посмотри hidden.txt", reply=False)
+        assert "secret-8182" not in (answer or "")

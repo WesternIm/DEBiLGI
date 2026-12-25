@@ -12,7 +12,9 @@ service, traces) runs on a local database and a local transport.
     # 3. talk to it in the console, on a copy of the seeded database
     python scripts/offline/seed_harness.py chat /tmp/seed.sqlite3
 
-Run with ``PYTHONPATH=src``. Seed events are ordinary messages between other people
+    python scripts/offline/seed_harness.py tasks задачи.txt
+
+Seed events are ordinary messages between other people
 (``source='seed_corpus_toloka'``, ids ``seed:toloka:<dialogue>:<turn>``): language data, never
 the agent's own experience or rewarded actions.
 """
@@ -26,6 +28,7 @@ import dataclasses
 import hashlib
 import html
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -36,6 +39,8 @@ from time import perf_counter
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ in ("__main__", "__mp_main__"):
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 GUILD = 1_700_000_000_000_000_001
 CHANNEL = 1_700_000_000_000_000_002
 USER = 1_700_000_000_000_000_100
@@ -211,12 +216,14 @@ class OfflineChat:
         await self.bot.pipeline.publish(event)
         prepared = await asyncio.wait_for(self.workflow.prepare(event), 600)
         sent = None
+        self.last_source = None
         if prepared is not None:
             validated = await self.workflow.validate(event, prepared)
             if validated is not None:
                 receipt = await self.transport.send(event, validated)
                 await self.workflow.record_sent(event, validated, receipt)
                 self.previous = receipt
+                self.last_source = validated.response_source
                 sent = validated.text
         await self.bot.pipeline.join()
         self.last_reason = None
@@ -245,8 +252,10 @@ class OfflineChat:
 
 
 async def chat(path: Path, *, in_place: bool, person: int) -> None:
+    from scripts.offline import console_files
+
     target = path
-    if not in_place:
+    if not in_place and path.exists():
         target = path.with_name(f"{path.stem}.chat-{datetime.now():%Y%m%d-%H%M%S}.sqlite3")
         with (closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as source,
               closing(sqlite3.connect(target)) as copy):
@@ -271,7 +280,14 @@ async def chat(path: Path, *, in_place: bool, person: int) -> None:
             if line.startswith("/who"):
                 session.person, session.previous = int(line.split()[1]), None
                 continue
-            reply = await session.say(line)
+            name = console_files.request(line)
+            if name is not None:
+                reply = await console_files.inspect_file(session, name)
+                if not reply:
+                    print("DEBiLGI молчит", flush=True)
+                    continue
+            else:
+                reply = await session.say(line)
             if reply:
                 print(f"DEBiLGI: {reply}", flush=True)
             else:
@@ -294,7 +310,21 @@ def main() -> None:
     talking.add_argument("--in-place", action="store_true",
                          help="write into this database instead of a fresh copy")
     talking.add_argument("--person", type=int, default=0)
+    tasks = commands.add_parser("tasks", help="independent questions with optional TSV answers")
+    tasks.add_argument("path", type=Path)
+    tasks.add_argument("--jobs", type=int, help="limit the number of worker processes")
     args = parser.parse_args()
+    if args.command in {"chat", "tasks"}:
+        os.environ.setdefault("DEBILGI_THOUGHT", "all")
+    if args.command == "tasks":
+        from scripts.offline.batch_tasks import run
+
+        if args.jobs is not None and args.jobs < 1:
+            parser.error("--jobs must be positive")
+        try:
+            raise SystemExit(run(args.path, args.jobs))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     if args.command == "toloka":
         print(f"{toloka_to_jsonl(args.tsv, args.output)} dialogues -> {args.output}")
     elif args.command == "seed":
