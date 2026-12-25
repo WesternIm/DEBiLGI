@@ -93,6 +93,21 @@ def _things(words: list[str]) -> list[_Thing]:
     return found
 
 
+def _done_or_doing(words: list[str], at: int) -> set[str]:
+    """«Что протекает между …?» asks who does it, «Что представил Стиглиц?», «Что назвали …?»
+    what it is done to: by the one the question names, or by a doing nobody is named for."""
+    doing = next((r for w in words[at + 1:] for r in _reads(w.casefold())[:1]
+                  if r.part_of_speech == "verb" and "VERB" in r.grammemes), None)
+    named = any(_is(w, "noun", "pronoun") and {c for c, _ in _cases(w, "noun", "pronoun")} & {
+        "nominative"} and not (n and _is(words[n - 1], "preposition"))
+        and not (doing is not None and doing.number and doing.number not in {
+            m for c, m in _cases(w, "noun", "pronoun") if c == "nominative"})
+        for n, w in enumerate(words) if n > at)
+    if doing is None:
+        return {"nominative", "accusative"}
+    return {"accusative"} if named or doing.number == "plural" else {"nominative"}
+
+
 def _asks(words: list[str]):
     """(preposition, the word that asks, the thing it asks of or ``None``, its cases, numbers)."""
     for i, word in enumerate(words[:6]):
@@ -106,8 +121,10 @@ def _asks(words: list[str]):
             return None  # («Подтверждения чего …?»: it is asked of the word before)
         lemma = next((r.lemma for r in reads if r.part_of_speech != "conjunction"), low)
         if lemma in {"кто", "что"}:
-            return before, lemma, None, {r.case for r in reads if r.case and (
-                before or r.case != "prepositional")}, None
+            cases = {r.case for r in reads if r.case and (before or r.case != "prepositional")}
+            if not cases and low == "что":  # (which it is hardly ever, the dictionary says)
+                cases = {"accusative"} if before else _done_or_doing(words, i)
+            return before, lemma, None, cases, None
         if lemma in {"какой", "который", "каков"}:
             j = i + 1
             while j < len(words) and (_is(words[j], "adjective", "participle") or any(
@@ -149,6 +166,17 @@ def _called(words: list[str], thing: _Thing) -> str | None:
     return " ".join(named)
 
 
+def _same_doing(question: str, line: str) -> bool:
+    """The deed asked of is told in the line («Что произошло?» asks for a deed, not for a thing)."""
+    from debilgi.language.pointed import _in_it, _lemma
+
+    deeds = [Counter({_lemma(w.casefold())[0]: 1}) for w in _TOKEN.findall(question)
+             if _is(w.casefold(), "verb") and {"VERB", "INFN"} & set(
+                 _reads(w.casefold())[0].grammemes)]
+    told = [_lemma(w.casefold())[0] for w in _TOKEN.findall(line) if w[0].isalpha()]
+    return bool(deeds) and all(any(_in_it(w, d) > 0 for w in told) for d in deeds[:1])
+
+
 def undergone(question: str, line: str) -> bool:
     """The deed asked of is told in the line of the one it was done to («была похищена»)."""
     asked = {r.lemma for w in _TOKEN.findall(question) for r in _reads(w.casefold())[:1]
@@ -159,12 +187,12 @@ def undergone(question: str, line: str) -> bool:
 
 def told(question: str, line: str) -> str | None:
     """The words of the line that stand in the form asked for, when only one thing does."""
-    from debilgi.language.pointed import _in_it, _lemma, words_of
+    from debilgi.language.pointed import _in_it, _lemma, by_the_part, words_of
 
     asks = _asks(_TOKEN.findall(question))
     if asks is None:
         return None
-    before, _, of, cases, numbers = asks
+    before, what, of, cases, numbers = asks
     if "не" in question.casefold().split():
         return None  # («Чем не являются …?»: much is not there)
     line = re.sub(r"\[[^\]]*\]", " ", line)
@@ -180,6 +208,13 @@ def told(question: str, line: str) -> str | None:
     def more(thing: _Thing) -> str:
         return " " + text(thing.head + 1, thing.b) if thing.b > thing.head + 1 else ""
 
+    if what == "кто" and re.match(r"(?i)\W*кто\s+так\w+\s", question):
+        # («Кто такой Стиглиц?», «экономист Джозеф Стиглиц»: what stands before the name)
+        named = [t for t in things if t.b > t.head + 1 and not said[t.head] and all(
+            said[k] and _large(words[k]) for k in range(t.head + 1, t.b)) and not any(
+            r.grammemes & {"Name", "Surn", "Patr", "Geox"} for r in _reads(words[t.head]))]
+        called = {_called(words, t).casefold() if _called(words, t) else None for t in named}
+        return called.pop() if len(called) == 1 else None
     if of is not None:
         kind = _lemma(of.casefold())[0]
         own = {text(t.a, t.b).casefold(): t for t in things
@@ -198,6 +233,14 @@ def told(question: str, line: str) -> str | None:
                 return name + more(thing)
             return (f"{thing.before} " if before and thing.before == before else "") + text(
                 thing.a, thing.b)
+        if before and not own and _same_doing(question, line):
+            # («В какой организации он должен зарегистрироваться?»: the only place told of there)
+            fit = [t for t in things if t.before == before and not any(
+                said[k] for k in range(t.a, t.b))]
+            near = by_the_part(question, line, [spans[t.head][0] for t in fit], of_all=True) if (
+                fit) else None
+            if near is not None:
+                return f"{before} {text(fit[near].a, fit[near].b)}"
         return None
     by = False
     if undergone(question, line):
@@ -211,6 +254,11 @@ def told(question: str, line: str) -> str | None:
     # («к увеличению посёлков и обезлесению»: both, with one word before them)
     one = [t for t in fit if t.before == before and not (
         before is None and t.a and words[t.a - 1].casefold() in _JOIN)]
+    if what == "что" and not before and one:
+        if not _same_doing(question, line):
+            return None
+        near = by_the_part(question, line, [spans[t.head][0] for t in one], of_all=True)
+        one = [] if near is None else [one[near]]
     if len({text(t.a, t.b).casefold() for t in one}) != 1:
         return None
     upto = one[0].b
