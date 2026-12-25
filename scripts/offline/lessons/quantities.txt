@@ -97,3 +97,40 @@ distance|Турист [проехал] 12 км.
 distance|Турист [прошёл] 4 км.
 per|За 4 единицы [на] 2 часа.
 per|Пять единиц [в] час.
+
+# New kinds need only a type, annotated observations and a relation.
+type|price|рубль|numbers||цена
+type|cost|рубль|numbers||стоимость
+alias|руб|рубль
+price|[Цена] карандаша 7 рублей.
+price|Карандаш [стоит] 7 рублей.
+balance|[Купил] 4 карандаша.
+balance|[Количество] карандашей 8.
+balance|Сколько карандашей [купил]?
+cost|[Стоимость] покупки 35 рублей.
+cost|Сколько [стоят] карандаши?
+link|cost|price|balance||relation
+cost|3|5|15
+cost|2|7|14
+
+type|consumption|л/км|numbers||расход
+type|fuel|л|numbers||топливо
+consumption|[Расход] 0,3 л/км.
+fuel|[Топливо] 18 л.
+fuel|Сколько [бензина]?
+link|fuel|consumption|distance||relation
+fuel|1/5|30|6
+fuel|1/4|40|10
+
+type|output|шт|numbers||работа
+type|productivity|шт/ч|numbers||производительность
+alias|шт|штука
+alias|деталь|штука
+output|[Работа] 15 шт.
+output|[Выпуск] 18 шт.
+output|Сколько [деталей]?
+productivity|[Производительность] 6 шт/ч.
+duration@output|Станок [работал] 4 часа.
+link|output|productivity|duration||relation
+output|4|5|20
+output|9|3|27
