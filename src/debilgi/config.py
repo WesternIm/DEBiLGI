@@ -531,6 +531,13 @@ def thought_beliefs_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_table_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TABLE=1``: the games it can play are played in talk: called to by name,
+    moved by words, and asked «почему?» of. Off: they are played only by the scripts."""
+    return os.environ.get("DEBILGI_THOUGHT_TABLE", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_senses_enabled() -> bool:
     """``DEBILGI_THOUGHT_SENSES=1``: a word whose uses fall apart into ways that share nothing,
     each with places of its own («ключ» beside «замок» and «открыть», «ключ» beside «вода» and
@@ -653,7 +660,7 @@ THOUGHT_FLAGS = (
     "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
     "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
     "RULES", "SAME_LINE", "SATIATION", "SCALES", "SCENE", "SELF", "SENSES", "SHARES", "SPEECH",
-    "SURPRISE", "TAUGHT", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
+    "SURPRISE", "TABLE", "TAUGHT", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE", "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {

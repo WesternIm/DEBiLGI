@@ -491,6 +491,8 @@ class SafeMentionReplyService:
             },
         )
         context = await self._reply_context(event, intent)
+        if (played := await self._at_the_table(event, intent, context)) is not None:
+            return played
         await self._trace_step(
             event.event_id,
             stage="context",
@@ -607,6 +609,28 @@ class SafeMentionReplyService:
             },
         )
         return prepared
+
+    async def _at_the_table(self, event: Event, intent, context) -> PreparedReply | None:
+        """(``DEBILGI_THOUGHT_TABLE``) A turn of a game played with this person here, or one that
+        calls to it: what is answered is a move and the board, and no meaning to weigh."""
+        from debilgi.config import thought_table_enabled
+
+        if not thought_table_enabled() or context.personality is None:
+            return None
+        from debilgi.play.table import Tables
+
+        self._tables = getattr(self, "_tables", None) or Tables()
+        who = (event.guild_id, event.channel_id, event.actor_id)
+        text = await asyncio.to_thread(self._tables.said, who, context.prompt)
+        if text is None:
+            return None
+        await self._trace_step(
+            event.event_id, stage="prepared", component="table", status="ready",
+            summary="a turn of a game", details={"text": text})
+        return PreparedReply(
+            text=text, intent_id=intent.intent_id, tokens=tokenize(text),
+            genome_signature=context.personality.genome_signature,
+            candidate_count=1, response_source="game")
 
     async def prepare_initiative(self, event: Event) -> PreparedReply | None:
         if event.payload.get("author_is_bot"):

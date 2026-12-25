@@ -19,7 +19,7 @@ from debilgi.language.structured_utterance import analyze_structured_utterance
 logger = logging.getLogger("debilgi.context_gate")
 
 _MESSAGE_TYPES = {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
-_BOUND_SOURCES = frozenset({"fallback", "short_act", "contextual_learning"})
+_BOUND_SOURCES = frozenset({"game", "fallback", "short_act", "contextual_learning"})
 
 
 @dataclass(frozen=True, slots=True)
