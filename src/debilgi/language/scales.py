@@ -118,6 +118,14 @@ class _Line:
             return next((replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
                          for r in self.readings[i]), None)
         reads = self.readings[i] if i < len(self.readings) else ()
+        if reads and len(self.tokens) <= 5 and self._new(i) and any(
+                self.compared(n) is not None for n in range(1, len(self.tokens))):
+            # («Кляпс тяжелее дрюма.»: nothing else is said, so the new words are the things)
+            word = self.word(i)
+            return self.reading(i, lambda r: r.part_of_speech == "noun" and (
+                r.features().get("case") == case)) or (replace(
+                    reads[0], part_of_speech="noun", lemma=word, case=case, number="singular")
+                    if case == "nominative" else None)
         if not reads or reads[0].part_of_speech not in {"noun", "pronoun", "adjective"}:
             return None
 
@@ -131,6 +139,12 @@ class _Line:
             return self.reading(i, lambda r: fits(r) and r.is_known and not (
                 r.grammemes & {"Name", "Surn", "Patr"}))
         return found
+
+    def _new(self, i: int) -> bool:
+        from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+        return self.word(i).isalpha() and len(self.word(i)) > 2 and not (
+            DEFAULT_MORPHOLOGY.knows(self.word(i)))
 
     def compared(self, i: int) -> ConceptLexeme | None:
         """The word at ``i`` as a quality in the comparative form."""
