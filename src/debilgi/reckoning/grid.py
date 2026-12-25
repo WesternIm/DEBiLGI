@@ -73,6 +73,7 @@ class Lesson:
     # somewhere looks nowhere yet)
     looks: frozenset[frozenset[str]] = frozenset()
     turns: tuple[tuple[frozenset[str], int], ...] = ()  # «развернулся»: so many quarters round
+    onward: frozenset[str] = frozenset()  # («потом», «ещё»: words that leave the way as it was)
     asks: tuple[tuple[frozenset[str], str], ...] = ()
 
     def seen_from(self, word: str, facing: Cell) -> Cell:
@@ -147,6 +148,9 @@ def _learnt(path: Path, _changed: int) -> Lesson:
             known.turns += tuple((frozenset(_lemmas(said)[1:]), next(
                 q for q in range(4) if _turned((0, 1), q) == known.way[to.strip()]))
                 for said, to in (r.split("|") for r in rows))
+        elif kind == "дальше":
+            heard = [_lemmas(row) for row in rows]
+            known.onward = frozenset(w for row in heard for w in row) - frozenset(heard[0])
         elif kind == "спросили":
             asks += [(frozenset(_lemmas(q)), what) for q, what in (r.split("|") for r in rows)]
     known.counts = {word: min(names, key=list(COUNTS).index) for word, names in fits.items()
@@ -285,12 +289,41 @@ class _Goer:
     going: Cell | None = None  # the way it last went: turned from that, where no look was told
     moved: bool = False
     lost: bool = False  # it went somewhere, and how far was not told
+    doings: frozenset[str] = frozenset()  # («пройти»: what its going was called)
 
 
 def _looks(words: Iterable[str], known: Lesson) -> frozenset[str]:
     """The words of a line that tell where one looks, where it has them all."""
     said = set(words)
     return max((q for q in known.looks if q <= said), key=len, default=frozenset())
+
+
+def _steps_told(sentence: str, known: Lesson) -> list[str]:
+    """«Прошёл 3 км, потом повернул налево и прошёл 2 км»: one doing after another, each told
+    apart. «Реку, которая течёт…» stays whole: that begins no doing of his."""
+    out = [""]
+    for part in re.split(r"(,\s+|\s+и\s+)", sentence):
+        words = _lemmas(part)
+        first = next((w for w in words if w not in known.onward), None)
+        if first and _is_doing(first) and any(map(_is_doing, _lemmas(out[-1]))):
+            out.append(part)
+        else:
+            out[-1] += part
+    return out
+
+
+def _is_done(tokens: list[str]) -> bool:
+    """A length gone, and not one that is wished for, denied, or lies there: «Магазин в 3 км на
+    север», «Рома не прошёл 3 км», «Рома хочет пройти 3 км»."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    at = next(n for n, t in enumerate(tokens) if t.isdigit())
+    if at and (read := DEFAULT_MORPHOLOGY.best(tokens[at - 1].casefold())) is not None and (
+            read.part_of_speech == "preposition") and tokens[at - 1].casefold() != "на":
+        return False
+    words = [DEFAULT_MORPHOLOGY.best(t.casefold()) for t in tokens if not t.isdigit()]
+    return "не" not in {t.casefold() for t in tokens} and not any(
+        w is not None and {"INFN", "futr", "COND"} & set(w.grammemes) for w in words)
 
 
 def _same_kind(unit: str, other: str) -> bool:
@@ -324,9 +357,8 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
     goers: dict[str, _Goer] = {}
     last = None
     for line in lines:
-        for sentence in re.split(r"(?<=[.!?])\s+", line):
-            if "?" in sentence:
-                continue
+        for sentence in (step for one in re.split(r"(?<=[.!?])\s+", line) if "?" not in one
+                         for step in _steps_told(one, known)):
             tokens = _TOKEN.findall(sentence)
             lemmas = [_lemma(t) for t in tokens]
             who = next((n for n, w in enumerate(lemmas) if _is_thing(w) and w not in known.way
@@ -344,10 +376,17 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
 
             units = [lemmas[n + 1] if n + 1 < len(tokens) else "" for n, t in enumerate(tokens)
                      if t.isdigit()]
-            if len(steps) == 1 and not ways and goer.moved and _same_kind(
-                    units[0], goer.unit) and (
-                    ahead := goer.facing or goer.going) in known.name:
-                ways = [known.name[ahead]]  # («повернул направо. Прошёл 3 км.»: straight on)
+            if steps and not _is_done(tokens):
+                continue
+            if len(steps) == 1 and not ways and goer.moved and _same_kind(units[0], goer.unit):
+                doing = {w for w in lemmas if _is_doing(w)}
+                rest = {w for w in lemmas if w.isalpha()} - {last, *units} - known.onward - doing
+                ahead = goer.facing or goer.going
+                if len(doing) < 2 and not rest and ahead in known.name:
+                    ways = [known.name[ahead]]  # («повернул направо. Прошёл 3 км.»: straight on)
+                elif doing & goer.doings:  # («прошёл 3 км к реке»: gone, and it is not known where)
+                    goer.lost = True
+                    continue
             if steps and len(steps) == len(ways):
                 if (steps := _in_its_measure(steps, units, goer)) is None:
                     goer.lost = True
@@ -358,6 +397,9 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
                         break
                     goer.at = goer.at[0] + n * to[0], goer.at[1] + n * to[1]
                     goer.gone, goer.moved, goer.going = goer.gone + n, True, to
+                goer.doings |= {w for w in lemmas if _is_doing(w)}
+            elif steps and goer.moved and {w for w in lemmas if _is_doing(w)} & goer.doings:
+                goer.lost = True
             elif not steps and len(ways) == 1 and _looks(lemmas, known):
                 goer.facing = cell(ways[0])
             elif not steps and not ways and (round_ := next(

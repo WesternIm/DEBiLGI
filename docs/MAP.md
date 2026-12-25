@@ -175,13 +175,13 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | cognition.expectations | 136 | Expectation models and similarity-weighted categorical prediction. | bot, core_repository, difference, learning and 2 more |  |
 | cognition.difference | 75 | Prediction error for categorical expectations. | core, core_repository, world_model |  |
 
-## reckoning: 15 modules, 6283 lines
+## reckoning: 15 modules, 6325 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
 | reckoning.shares | 1123 | Numbers that are parts, and what people ask of them (``DEBILGI_THOUGHT_SHARES``): «20% от 50», «2,5 * 4», «3x + 7 = 1», «Билет стоил 500, цена выросла на 20%. | asked, asking, boxes, generative_planner and 1 more |  |
 | reckoning.stories | 856 | Heaps told of in words: «У Пети было 5 яблок. | asked, hearing, own_talk |  |
-| reckoning.grid | 490 | A plane of cells to think on (``DEBILGI_THOUGHT_SCENE``): how big a thing is, and where one comes by going. | aftermath, boxes, generative_planner, measures |  |
+| reckoning.grid | 532 | A plane of cells to think on (``DEBILGI_THOUGHT_SCENE``): how big a thing is, and where one comes by going. | aftermath, boxes, generative_planner, measures |  |
 | reckoning.written | 486 | A turn with a line of signs in it («Сколько будет 2 + 3?», «x + 2 = 5, чему равен x?», «S = v * t. | abilities, dialogue_learning, generative_planner, replies |  |
 | reckoning.boxes | 436 | Things that have a height (``DEBILGI_THOUGHT_SCENE``): how much a box holds, whether a thing goes into it, how high the top of what stands on what is. | generative_planner |  |
 | reckoning.asked | 384 | «Сколько яблок осталось у Пети?» answered from what was told, by heaps (``DEBILGI_THOUGHT_NUMBERS``). | generative_planner, own_talk, semantic_graph, shares and 1 more | shares |
