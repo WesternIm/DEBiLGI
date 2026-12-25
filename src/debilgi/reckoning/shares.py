@@ -24,7 +24,7 @@ import operator
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -46,6 +46,10 @@ _ODD = tuple(Fraction(n, 7) for n in (1, 10, 24, 40, 66, -12, -31))  # nobody's 
 _SURE = 3.0  # so many times likelier than that something else is asked
 _MAY = 0.2
 NOTHING = "-"
+_HOW_MANY = "сколько"
+_SHOWN = 3  # so many requests show what they have in common
+_SAID_OF = "the deed told of"  # «Маша |отдала| 20%. Сколько |отдала| Маша?»
+_OF_ELSE = "a part of a thing not named before"  # («8 яблок. Съел половину |торта|.»)
 _WHOLE = "the whole"  # asked how many there are of what a part was told of
 
 
@@ -135,6 +139,7 @@ class Token:
     start: int
     end: int
     value: Fraction | None = None
+    sort: str = ""  # what it is, where the word before it says so
 
 
 @dataclass(frozen=True)
@@ -183,6 +188,17 @@ def _lemma(word: str) -> str:
     return (word.casefold() if best is None else best.lemma).replace("ё", "е")
 
 
+def _things_of(word: str) -> str | None:
+    """«Сколько |пирожков|», «6 |рядов|»: things are counted, whatever else is written so."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    best = DEFAULT_MORPHOLOGY.best(word.casefold())
+    if best is None or best.part_of_speech not in {"adjective", "participle", "verb"}:
+        return None
+    return next((r.lemma.replace("ё", "е") for r in DEFAULT_MORPHOLOGY.parse_word(word.casefold())
+                 if r.part_of_speech == "noun" and r.case == "genitive"), None)
+
+
 def _counted(word: str) -> Fraction | None:
     """«две» is two: how the lesson of heaps names the numbers."""
     from debilgi.reckoning.asked import lesson as heaps_lesson
@@ -202,6 +218,10 @@ def tokens(text: str) -> list[Token]:
             found.append(Token("num", said, said, start, end, value))
         elif part["word"]:
             many = _counted(said) if len(said) > 2 else None
+            if many is None and found and (found[-1].kind == "num" or found[
+                    -1].key == _HOW_MANY) and (thing := _things_of(said)):
+                found.append(Token("word", said, thing, start, end, sort="noun"))
+                continue
             found.append(Token("num" if many is not None else "word", said, _lemma(said) if len(
                 said) > 1 else said.casefold(), start, end, many))
         else:
@@ -643,6 +663,9 @@ def _values(line: list[Token], text: str, known: Signs) -> list[Value]:
             if (one := _value(line[at:stop], known)) is not None:
                 # («чисел 4»: just four)
                 said = text[line[at + one[3]].start:line[stop - 1].end]
+                if at + one[3] == stop - 1 and one[2] is None and (
+                        line[stop - 1].text[0].isalpha()):
+                    said = told(one[1], text)  # («трём» is written 3, «треть» 1/3)
                 before = line[at - 1] if at else None
                 place = before.key if before is not None and _sort(before) == "preposition" else ""
                 found.append(Value(one[0] + place if one[0] in "n%" else one[0], said, one[1],
@@ -697,8 +720,8 @@ def _sort(token: Token) -> str:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
     from debilgi.language.structured_utterance import role
 
-    if token.kind != "word":
-        return token.kind
+    if token.kind != "word" or token.sort:
+        return token.sort or token.kind
     if role(token.text.casefold()) == "question" or role(token.key) == "question":
         return "question"
     best = DEFAULT_MORPHOLOGY.best(token.text.casefold())
@@ -777,6 +800,19 @@ def _told_apart(words, values, line) -> list[tuple[str, str, bool]]:
     thing = next((w for (_, before), (w, sort) in itertools.pairwise(asked)
                   if sort == "noun" and before != "preposition"), None)
     like = {w for w, sort, asked in words if sort in {*_TELLING, "verb"} and not asked}
+    done = set()  # the deeds a part was told of
+    for v in values:
+        if v.name == "%" and len(values) > 1 and v.end < len(line):
+            of = line[v.end]
+            if _sort(of) == "noun" and sum(t.key == of.key for t in line) == 1:
+                marks.append((_OF_ELSE, "mark", True))
+        if v.name == "%":
+            a = max((n for n in range(v.start) if line[n].text in _STOPS), default=-1)
+            b = next((n for n in range(v.end, len(line)) if line[n].text in _STOPS), len(line))
+            done |= {t.key for t in line[a + 1:b]}
+    if any(w == _HOW_MANY for w, _ in asked) and any(
+            w in done and sort == "verb" for w, sort in asked):
+        marks.append((_SAID_OF, "mark", True))
     if any(w in like for w, _ in asked):
         thing = None  # («10% марок старые. Сколько |старых| марок?», «Половину конфет |съели|.»)
     for v in values:  # («20% |деревьев| яблони. Сколько |деревьев|?»)
@@ -793,6 +829,8 @@ class Way_:
     percent: bool
     met: Counter
     many: int
+    signs: frozenset[str] = frozenset()  # what every request of it has and no other one («поровну»)
+    tells: frozenset[str] = frozenset()  # what some of them have and no other one («осталось»)
 
 
 @dataclass
@@ -801,6 +839,21 @@ class Lesson:
     ways: dict[tuple[str, ...], list[Way_]] = field(default_factory=dict)
     idle: dict[tuple[str, ...], tuple[Counter, int]] = field(default_factory=dict)
 
+    def _mark_signs(self, sorts: Mapping[str, str]) -> None:
+        def shape(way: Way_) -> str:
+            return re.sub(r"[а-яё']+", "", _shape(way.tree))
+
+        every = [(way, shape(way)) for ways in self.ways.values() for way in ways]
+        for names, ways in self.ways.items():
+            for n, way in enumerate(ways):
+                others = {w for one, made in every if made != shape(way) for w in one.met} | {
+                    w for w in self.idle.get(names, (Counter(), 0))[0]}
+                if way.many >= _SHOWN:
+                    own = {w: met for w, met in way.met.items() if met >= _SHOWN
+                           and w not in others and sorts[w] not in {"noun", "letter"}}
+                    ways[n] = replace(way, tells=frozenset(own), signs=frozenset(
+                        w for w, met in own.items() if met == way.many and sorts[w] != "mark"))
+
     def _always(self, percent: bool) -> set[str]:
         """The words that no request answered so was ever told without («процент»)."""
         every = [{w for w, met in way.met.items() if met >= way.many}
@@ -808,21 +861,24 @@ class Lesson:
         return set.intersection(*every) if every else set()
 
     def way_of(self, request: Request) -> Way_ | None:
-        ways = self.ways.get(request.names, ())
+        words = {w for w, *_ in request.words}
+        ways = [w for w in self.ways.get(request.names, ()) if w.signs <= words]
         if not ways or _tells_more(request, ways):
             return None
-        words = {w for w, *_ in request.words}
         idle, times = self.idle.get(request.names, (Counter(), 0))
         met = [(w.met, w.many) for w in ways] + ([(idle, times)] if times else [])
         known = {w for of, _ in met for w in of}
         anywhere = {w: sum(of[w] / many for of, many in met) / len(met) for w in words & known}
-        marks = {w for w, sort, _ in request.words if sort == "mark"}
-        # (a mark that such requests always have is missed where it is not)
+        # (a mark or a telling word that such requests have is missed where it is not)
+        telling = {_WHOLE}.union(*(w.tells for w in ways)) - {_SAID_OF}
         scores = [sum(math.log(of[w] / many + _MAY * anywhere[w]) for w in anywhere) + sum(
-            math.log(1 - of[w] / many + _MAY) for w in of if w == _WHOLE and w not in marks)
+            math.log(1 - of[w] / many + _MAY) for w in of if w in telling and w not in words)
                   for of, many in met]
         best = max(range(len(met)), key=scores.__getitem__)
-        if best >= len(ways) or any(
+        told = [n for n, w in enumerate(ways) if w.tells & words]
+        if len(told) == 1:
+            best = told[0]
+        elif best >= len(ways) or any(
                 scores[best] - s < math.log(_SURE) for n, s in enumerate(scores) if n != best):
             return None
         way = ways[best]
@@ -831,9 +887,16 @@ class Lesson:
         units = {t.key for v in request.values for t in tokens(request.line)[v.end:v.end + 1]}
         # (a doing or a small word that never stood in such a request may turn all of it)
         free = {"letter"} if request.names == ("=",) else {"noun", "letter", *_TELLING}
+        if len(told) == 1:  # («поровну» and «осталось» tell what is asked, whatever was done)
+            free = free | {"verb"}
         return way if all(w in way.met or sort in free or (
             sort == "unknown" and w in units)
                           for w, sort, _ in request.words) else None
+
+
+def _shape(tree: Tree) -> str:
+    return tree.name if tree.way is None else (
+        f"({_shape(tree.left)} {id(tree.way)} {_shape(tree.right)})")
 
 
 _TELLING = frozenset({"adjective", "participle"})
@@ -891,6 +954,8 @@ def learn(signs: Signs, cases: Iterable[tuple[str, str]]) -> Lesson:
                 best, fit[0][2], Counter(w for r, *_ in fit for w in {w for w, *_ in r.words}),
                 len(fit)))
             left = [case for case in left if case not in fit]
+    self._mark_signs({w: sort for shown in groups.values() for r, *_ in shown
+                      for w, sort, _ in r.words})
     return self
 
 

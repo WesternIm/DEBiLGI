@@ -117,11 +117,20 @@ class _Line:
                         r.number != "plural") for r in self.readings[i]):
             return next((replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
                          for r in self.readings[i]), None)
-        return self.reading(i, lambda r: r.part_of_speech in {"noun", "pronoun"}
-                            and r.features().get("case") == case and (
-                                large or r.is_known and r.score >= 0.1)
-                            and self.readings[i][0].part_of_speech in {
-                                "noun", "pronoun", "adjective"})
+        reads = self.readings[i] if i < len(self.readings) else ()
+        if not reads or reads[0].part_of_speech not in {"noun", "pronoun", "adjective"}:
+            return None
+
+        def fits(r) -> bool:
+            return r.part_of_speech in {"noun", "pronoun"} and r.features().get("case") == case
+
+        found = self.reading(i, lambda r: fits(r) and (large or r.is_known and r.score >= 0.1))
+        if found is None and sum(r.score for r in reads if fits(r) and r.is_known
+                                 and r.part_of_speech == "noun") >= 0.1:
+            # («где кит?»: names nobody meant here share out what the word is)
+            return self.reading(i, lambda r: fits(r) and r.is_known and not (
+                r.grammemes & {"Name", "Surn", "Patr"}))
+        return found
 
     def compared(self, i: int) -> ConceptLexeme | None:
         """The word at ``i`` as a quality in the comparative form."""

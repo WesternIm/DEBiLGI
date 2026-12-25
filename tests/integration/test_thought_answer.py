@@ -59,7 +59,8 @@ def test_no_record_no_plan(answering):
     assert plan("Где живёт брат Оли?", records("Петя — брат Оли.")) == ()
 
 
-def test_a_question_about_me_or_you_is_not_this_ones(answering):
+def test_a_question_about_me_or_you_is_not_this_ones(answering, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_TAUGHT", "0")  # (it was told where it lives)
     assert plan("Где ты живёшь?", records("Петя живёт в Туле.")) == ()
 
 

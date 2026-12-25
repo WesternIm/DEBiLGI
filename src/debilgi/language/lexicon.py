@@ -22,18 +22,13 @@ from debilgi.language.abbreviations import (
 from debilgi.language.content import content_lemmas
 from debilgi.language.definition_relations import definition_relations
 from debilgi.language.lexical_matching import fuzzy_match_allowed
-from debilgi.language.morphology import DEFAULT_MORPHOLOGY, POS_NAMES
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY, POS_NAMES, dictionary
 from debilgi.language.ruwordnet import LexicalLink, RuWordNet
 from debilgi.language.tokenizer import (
     normalize_word,
     words_from_text,
 )
 from debilgi.storage.database import Database
-
-try:  # Optional at runtime; the service retains a deterministic local fallback.
-    import pymorphy3  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - depends on deployment extras
-    pymorphy3 = None
 
 _MESSAGE_TYPES = {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
 _EXPLICIT_DEFINITION_RE = re.compile(
@@ -316,7 +311,7 @@ class LexiconService:
         self.curiosity_threshold = curiosity_threshold
         self.curiosity_question_cooldown = curiosity_question_cooldown
         self.curiosity_max_consecutive_questions = curiosity_max_consecutive_questions
-        self._morph = pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+        self._morph = dictionary()
         self._study_notifier: Callable[[], None] | None = None
         if getattr(database, "_meaning_lexicon", None) is None:
             database._meaning_lexicon = self

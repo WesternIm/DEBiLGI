@@ -22,6 +22,8 @@ _ROOT = 5  # so many letters shared from the start, and most of the word, make o
 _KIN = 0.6
 _BEFORE = 0.5
 COVER, LEAD = 0.4, 0.2  # on texts others wrote questions to: right about 14 times of 15
+MAYBE_COVER, MAYBE_LEAD = 0.3, 0.1  # and so five times of six
+_LONG = 7
 _MOST = 120  # so many of the sentences told last are looked through
 
 
@@ -99,13 +101,24 @@ def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None
 def place(question: str, texts: Sequence[str]) -> str | None:
     """The one sentence told before where the question is clearly about, if it was not understood
     whole: what was, is answered or not known by what it says."""
+    found = perhaps(question, texts)
+    return found[0] if found is not None and found[1] else None
+
+
+def perhaps(question: str, texts: Sequence[str]) -> tuple[str, bool] | None:
+    """(the sentence the question is about, whether that is clear or only likely)."""
     from debilgi.language.unread_parts import sentences_of
 
     lines = [one for text in texts for one in sentences_of(text) if one and "?" not in one][-_MOST:]
     found = best(question, lines)
-    if found is None or found[1] < COVER or found[2] < LEAD or understood(lines[found[0]]):
+    if found is None or found[1] < MAYBE_COVER or found[2] < MAYBE_LEAD:
         return None
-    return lines[found[0]]
+    line, clear = lines[found[0]], found[1] >= COVER and found[2] >= LEAD
+    # a short one said all it says; in a long one what is asked may be said in other words
+    whole, long = understood(line), len(words_of(line)) >= _LONG
+    if whole and not (clear and long) or not clear and not long:
+        return None
+    return line, clear and not whole
 
 
 _AMOUNT = re.compile(r"(?<![\w.,])\d+(?:[ \u00a0]\d{3}(?!\d))*(?:[.,]\d+)?%?(?![\w%])")
@@ -129,8 +142,16 @@ def piece(question: str, line: str) -> str | None:
         return None if re.search(r"(?<!\d)\d{4}(?!\d)|\d+-[а-я]", rest) or re.search(
             rf"{re.escape(fit[0])}-\w", line) or re.search(r"(?i)\bлет$", fit[0]) else fit[0]
     if (many := re.search(r"\bскольк\w*\s+(.+)", low)) is None:
-        return _name(question, line)
-    of = words_of(many[1])[:3]
+        from debilgi.language import asked_form
+
+        return not asked_form.undergone(question, line) and _name(
+            question, line) or asked_form.told(question, line)
+    of = []  # («Сколько стран содержат …?»: what is counted ends where the doing begins)
+    for word in _WORD.findall(many[1]):
+        lemma, tells = _lemma(word)
+        if len(of) == 3 or _does(word):
+            break
+        of += [lemma] if tells else []
     asked = set(words_of(question))
     amounts = []
     for m in _AMOUNT.finditer(line):
@@ -145,7 +166,10 @@ def piece(question: str, line: str) -> str | None:
         return None
     number, after, told = fit[0]
     upto = told.index(next(w for w in reversed(of) if w in told and w in asked)) + 1
-    return " ".join((number, *after[:upto]))
+    before = re.search(r"([^\W\d_]+)\s+$", line[:line.index(number)])
+    place = before is not None and not question.casefold().startswith(
+        before[1].casefold()) and _lemma_part(before[1]) == "preposition"
+    return " ".join((*((before[1].casefold(),) if place else ()), number, *after[:upto]))
 
 
 _CAPITAL = re.compile(r"(?:(?<![^\W\d_])[А-ЯЁA-Z][\w’'-]*\.?)(?:\s+(?:де|фон|ван|да|ди|дю|аль|the|of)?\s*"
@@ -194,6 +218,19 @@ def _name(question: str, line: str) -> str | None:
     return next(iter(found.values())) if len(found) == 1 else None
 
 
+def _lemma_part(word: str) -> str | None:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return r.part_of_speech if (r := DEFAULT_MORPHOLOGY.best(word.casefold())) else None
+
+
+def _does(word: str) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    r = DEFAULT_MORPHOLOGY.best(word)
+    return r is not None and bool({"VERB", "PRTS", "INFN"} & set(r.grammemes))
+
+
 def n_in(number: str, question: str) -> bool:
     return number in question
 
@@ -220,4 +257,4 @@ def understood(line: str) -> bool:
     return all(word in held for word in words_of(line))
 
 
-__all__ = ["best", "place", "understood", "words_of"]
+__all__ = ["best", "perhaps", "place", "understood", "words_of"]

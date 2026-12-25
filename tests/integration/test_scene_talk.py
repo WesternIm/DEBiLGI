@@ -1,4 +1,5 @@
-"""A told scene in talk: what follows of it, who «он» is by what happened, counts on cells."""
+"""A told scene in talk: what follows of it, who «он» is by what happened, counts on cells; and
+what the agent says of itself, which its developers told it, whatever a person says it is."""
 
 from __future__ import annotations
 
@@ -34,6 +35,10 @@ async def chat(tmp_path, monkeypatch):
     (["Ключ в сумке.", "Аня унесла сумку на кухню.", "Ключ на кухне?"], "ключ на кухне"),
     (["Кляпс левее зумрика. Зумрик левее бурляка.", "Что между кляпсом и бурляком?"], "зумрик"),
     (["Кухня 5 на 2 метра.", "Какая площадь кухни?"], "5 * 2 = 10"),
+    (["Ты бот?"], "я бот"),
+    (["Ты человек.", "Ты человек?"], "я не человек"),
+    (["Ты любишь пиво?"], "не знаю"),
+    (["Ты умеешь считать?"], "вышло «2 + 3 = 5»"),
 ])
 async def test_talk(chat, talk, answer):
     for line in talk:

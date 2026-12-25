@@ -737,12 +737,21 @@ _TO_WHOM: ContextVar[str] = ContextVar("said_to_whom", default="")
 _STRICTLY: ContextVar[bool] = ContextVar("read_strictly", default=False)
 
 
+# How often one line may be tried in one way or another before what is not found is left: a long
+# line has thousands of ways through it, and of the lines understood at all 199 of 200 took fewer.
+_MOST_TRIES = 300  # for each sentence
+_TRIES: ContextVar[list[int] | None] = ContextVar("tries", default=None)
+
+
+def tired() -> bool:
+    """The line being read was tried so often that what is found of a piece of it now is no word
+    on the piece itself."""
+    return (tries := _TRIES.get()) is not None and tries[0] > tries[1]
+
+
 @read_once
 def read_thoughts(
-    text: str | StructuredUtterance, *, perspective: str = "user",
-    heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
-    freely: bool = True,
-) -> tuple[ClauseThought, ...]:
+    text: str | StructuredUtterance, **named) -> tuple[ClauseThought, ...]:
     """A turn read into the thoughts it carries, one per clause (``DEBILGI_THOUGHT_LANGUAGE``).
 
     People put several things in one line: «Привет! Как дела?», «Я студент, а ты чем
@@ -757,6 +766,21 @@ def read_thoughts(
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
     """
+    if _TRIES.get() is not None:
+        return _read_freely(text, **named)
+    said = text.text if isinstance(text, StructuredUtterance) else text
+    token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
+    try:
+        return _read_freely(text, **named)
+    finally:
+        _TRIES.reset(token)
+
+
+def _read_freely(
+    text: str | StructuredUtterance, *, perspective: str = "user",
+    heard: tuple[ClauseThought, ...] = (), before: tuple[ClauseThought, ...] = (),
+    freely: bool = True,
+) -> tuple[ClauseThought, ...]:
     from debilgi.config import thought_asking_enabled, thought_loose_enabled
 
     freely = freely and not _STRICTLY.get() and thought_loose_enabled()
@@ -805,7 +829,25 @@ def read_thoughts(
         _STRICTLY.reset(strictly)
     found = found or freely and _read_turn(
         text, perspective=perspective, heard=heard, before=before, freely=True) or ()
+    if not found and freely and isinstance(text, str) and (led := _LED_IN.match(text)):
+        # («а что такое любовь?»: the small word only leads in)
+        return read_thoughts(led[1], perspective=perspective, heard=heard, before=before)
+    if not found and freely and isinstance(text, str) and text.strip() and (
+            text.rstrip()[-1].isalnum()):
+        # («где кит», «что такое любовь»: it begins with the word that asks, only the mark is not
+        # there)
+        first = text.split()[0].casefold()
+        asked = read_thoughts(text.rstrip() + "?", perspective=perspective, heard=heard,
+                              before=before)
+        if len(asked) == 1 and asked[0].clause_kind == "question" and any(
+                d.argument.head.surface.casefold() == first and (
+                    d.role == asked[0].focus_role or d.argument.head.part_of_speech in {
+                        "pronoun", "adverb"}) for d in asked[0].dependencies):
+            return asked
     return found
+
+
+_LED_IN = re.compile(r"\s*(?:а|ну|и|так|да|ладно|но),?\s+(\S+\s+\S.*)", re.S | re.I)
 
 
 _TO_SOMEONE = re.compile(r"((?:RT\s+)?@[\w.\-]+)[:,]?\s+(?![-–—=])(\S.*)", re.S)
@@ -884,7 +926,7 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
         # a word nobody knows may be a word of its own, so the line is read as written first
         found = _read_full(put, perspective=perspective, heard=heard, before=before)
     if own_word_enabled():
-        from debilgi.language import by_means, purpose, what_kind
+        from debilgi.language import by_means, purpose, what_kind, whose
         from debilgi.language.being import asked_what, told_what
         from debilgi.language.productive_nlg import of_what_or_why
 
@@ -898,11 +940,13 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
+        ) or whose.read(
+            line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or by_means.read_we(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=())
         ) or told_what(line, perspective) or asked_what(
             line, lambda rest: _read_full(rest, perspective=perspective, heard=(), before=()))
-        found = as_written(found, line)
+        found = tuple(map(whose.focused, as_written(found, line)))
     if not found and freely and not isinstance(text, StructuredUtterance) and not before:
         from debilgi.language import (
             as_usual,
@@ -910,11 +954,17 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             loose_reading,
             parted,
             rearranged,
+            run_together,
             writing,
         )
 
         def as_it_stands(put: str) -> tuple[ClauseThought, ...]:
-            return read_thoughts(put, perspective=perspective, freely=False)
+            # (a piece is not cut again: its words were set apart with the whole line)
+            whole = run_together._CHOOSING.set(True)
+            try:
+                return read_thoughts(put, perspective=perspective, freely=False)
+            finally:
+                run_together._CHOOSING.reset(whole)
 
         def plain(put: str) -> tuple[ClauseThought, ...]:
             return as_it_stands(put) or rearranged.read(put, as_it_stands)
@@ -1628,6 +1678,10 @@ def _read_thoughts(
 
     if not thought_language_enabled():
         return ()
+    if (tries := _TRIES.get()) is not None:
+        tries[0] += 1
+        if tired():
+            return ()
     if thought_rules_enabled() and isinstance(text, str) and (unsure := _guess_read(text)):
         # (rules) «Наверное, сын Кати живёт в Омске»: what is said is a guess, and stays one
         word, rest = unsure
@@ -2734,9 +2788,10 @@ def _answered_by(question: ClauseThought, fact: ClauseThought) -> ClauseThought 
             or dict(fact.predicate.features).get("tense", "present")
             != dict(question.predicate.features).get("tense", "present")):
         return None
+    from debilgi.language import whose
     from debilgi.language.what_kind import fits
 
-    if not fits(question, fact):
+    if not fits(question, fact) or not whose.fits(question, fact):
         return None  # («Какого цвета Мурка?»: not that she is kind)
     held = _held(question, fact)
     question = _asked_of(question, held)
@@ -3795,9 +3850,11 @@ def _moves_on_records(
             answers, following, asks = search((*facts, *taken))
             corrections = corrections or following
     if thought_scales_enabled():
+        from debilgi.language import whose
         from debilgi.language.what_kind import likeness, told_beside
 
-        if not answers and (beside := told_beside(question, facts)):
+        if not answers and (beside := told_beside(question, facts) or whose.told_beside(
+                question, facts)):
             answers, corrections, asks = search((*facts, *beside))
         answers = likeness(question, answers)
     if len(answers) > 1 and (named := {

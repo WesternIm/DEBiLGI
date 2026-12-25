@@ -378,9 +378,15 @@ def _existential_predicate_index(
     )
 
 
+@lru_cache(maxsize=1)
+def dictionary():
+    """The dictionary of forms, one for all who look into it: a copy is 20 MB."""
+    return pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+
+
 class RussianMorphology:
     def __init__(self) -> None:
-        self._analyzer = pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+        self._analyzer = dictionary()
         self._spelling_correction = lru_cache(maxsize=32768)(self._spelling_correction)
 
     def knows(self, word: str) -> bool:

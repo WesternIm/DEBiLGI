@@ -237,7 +237,7 @@ def _says(line: str, places: frozenset[str] = frozenset()) -> tuple[tuple, int]:
 
     choosing = _CHOOSING.set(True)
     try:
-        thoughts = sound(read_thoughts(line), line)
+        thoughts = sound(read_thoughts(line, freely=False), line)
     finally:
         _CHOOSING.reset(choosing)
     held = set(_words_in(thoughts))

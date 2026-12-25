@@ -23,6 +23,9 @@ def flags(monkeypatch):
     for flag in THOUGHT_FLAGS:
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     monkeypatch.delenv(asked.ENV_LESSON, raising=False)
+    from debilgi.language import heard_forms
+
+    heard_forms._loaded.cache_clear()  # (what was read of it with other switches is not kept)
 
 
 def rows(name):
