@@ -186,7 +186,7 @@ def told(question: str, line: str) -> str | None:
                if _lemma(words[t.head].casefold())[0] == kind and (
                    {n for _, n in t.cases} & numbers) and any(
                    not said[k] and _tells(words[k]) for k in range(t.a, t.b))
-               and not (t.b == t.head + 1 and any(  # («самый большой город»: which one, is not said)
+               and not (t.b == t.head + 1 and any(  # («самый большой город»: which one?)
                    _lemma(words[k].casefold())[0] == "самый" for k in range(t.a, t.b)))}
         if len(own) == 1:
             thing = next(iter(own.values()))
