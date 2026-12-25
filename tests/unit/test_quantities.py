@@ -162,3 +162,71 @@ def test_operations_require_consistent_evidence(tmp_path, monkeypatch):
             assert (op(Fraction(7), Fraction(3)) if op else None) == expected
     finally:
         on_table.lesson.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        ("Путь 84 км. Скорость 56 км/ч. Какое время движения?", "= 1,5 ч."),
+        ("Ехал 3 часа. Путь 54 км. Какая скорость?", "= 18 км/ч."),
+        ("Скорость 24 км/ч. 45 минут. Какой путь?", "= 18 км."),
+        ("Дно сосуда квадратное. Объём 144 см³. Высота 4 см. Какой периметр?", "= 24 см."),
+        ("У Васи было 36 монет, он отдал половину, а потом потерял 7. Сколько осталось?", "= 11."),
+        ("Скорость 55 км/ч. Отдыхал с 8:10 до 9:10. Какой путь?", "не знаю"),
+        ("Скорость 55 км/ч. Дремал 2 часа. Какой путь?", "не знаю"),
+        ("Предельная скорость 80 км/ч. Ехал 3 часа. Какой путь?", "не знаю"),
+        ("Было 24 монеты. Надеялся отдать половину. Потерял 4. Сколько осталось?", "не знаю"),
+        (
+            "Было 24 монеты. Отдал половину. Вернули треть отданного. Потерял 4. Сколько осталось?",
+            "не знаю",
+        ),
+        ("Скорость 70 км/ч. Ехал 2 часа. Какой путь не проехал?", "не знаю"),
+        ("Скорость 0 км/ч. Путь 0 км. Сколько времени?", "не знаю"),
+    ],
+)
+def test_reversals_and_unexplained_context(text, result):
+    assert result in on_table.answered(text)
+
+
+def test_fresh_relation_from_lesson_only(monkeypatch, tmp_path):
+    path = tmp_path / "examples.txt"
+    path.write_text(
+        """type|a||numbers||шаг
+type|b||numbers||размах
+type|c||numbers||граница
+connector|[Какая] величина?
+a|[Шаг] 2.
+b|[Размах] 7.
+c|[Граница] 9.
+link|c|a|b||example
+c|2|7|9
+c|5|3|8
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(on_table, "_LESSON", path)
+    on_table.lesson.cache_clear()
+    try:
+        assert "= 17." in on_table.answered("Шаг 6. Размах 11. Какая граница?")
+        assert "= 6." in on_table.answered("Граница 17. Размах 11. Какой шаг?")
+        assert "= 11." in on_table.answered("Шаг 6. Граница 17. Какой размах?")
+    finally:
+        on_table.lesson.cache_clear()
+
+
+def test_every_lesson_relation_can_recover_each_column():
+    known = on_table.lesson()
+    for link in [*known.relations, *known.changes.values(), known.portion]:
+        inputs = tuple(map(Fraction, (11, 3)[: len(link.kinds) - 1]))
+        values = (*inputs, link.directions[-1](*inputs))
+        keys = tuple(Quantity(k, "x", "") for k in link.kinds)
+        for i, goal in enumerate(keys):
+            table = Table()
+            for j, key in enumerate(keys):
+                if i != j:
+                    table.tell(key, values[j], "given")
+            for rule in link.rules(keys):
+                table.offer(rule)
+            result = table.solve(goal)
+            assert result.answer is not None, (link.kinds, i)
+            assert result.answer.value == values[i]

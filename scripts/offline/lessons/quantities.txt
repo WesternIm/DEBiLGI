@@ -1,21 +1,51 @@
-# Measures used for comparing dimensions and clock readings.
-length|метр
-time|минута
-alias|ч|час
-# What was pointed to, and what was asked, with the word underlined by brackets.
-base|У призмы квадратное [основание].
-stock|В мешке [было] 18 груш.
+# type | identifier | reference unit | switch | role | name when missing
+# [example] words are read as lemmas. A question mark teaches a question cue.
+# link | result | first | second (empty for unary) | prerequisite | evidence
+# Rows below each link give input(s) followed by the observed result.
+type|square||scene|trait|форма основания
+type|borders|см|scene||периметр
+type|side|см|scene||сторона
+type|long|см|scene|axis|длина
+type|wide|см|scene|axis|ширина
+type|high|см|scene|axis|высота
+type|area|см²|scene||площадь
+type|cubes|см³|scene||объём
+type|fits||scene|compare|размеры
+context|[Основание] сосуда круглое.
+context|[Дно] сосуда круглое.
+square|Основание сосуда [квадратное].
+side|[Сторона] основания 8 см.
+borders|[Периметр] основания 36 см.
+long|Брусок [длиной] 8 см.
+wide|Брусок [шириной] 5 см.
+high|Брусок [высотой] 6 см.
+area|[Площадь] основания 12 см².
+cubes|[Объём] сосуда 30 см³.
+fits|Брусок [влезет] в сундук?
+fits|Брусок [поместится] в сундук?
+link|borders|side||square|grid
+borders|3|12
+borders|7|28
+link|area|side||square|grid
+area|3|9
+area|5|25
+link|long|side||square|grid
+long|3|3
+long|7|7
+link|wide|side||square|grid
+wide|3|3
+wide|7|7
+link|cubes|area|high||boxes
+cubes|6|7|42
+cubes|9|2|18
+
+type|balance||shares|state|начальное количество
+balance|В мешке [было] 18 груш.
+balance|[Имелось] 9 груш.
 balance|Сколько груш [осталось]?
-rate|[Скорость] лодки 9 км/ч.
-distance|Какое [расстояние] прошла лодка?
-distance|Какой [путь] прошёл катер?
-denied|Он [не] взял яблок.
-# Two inputs and an observed output. The arithmetic is not supplied.
-distance|6|5|30
-distance|3|2|6
-portion|16|1/4|4
-portion|14|1/2|7
-# Inventory before, action with an amount, inventory afterwards.
+context|[Потом] добавил пять.
+context|[Затем] добавил пять.
+# state | verb and observed amount | resulting state
 19|отдал 4|15
 16|отдала 7|9
 23|потерял 6|17
@@ -24,8 +54,46 @@ portion|14|1/2|7
 12|взяла 5|7
 15|положил 8|23
 13|положила 4|17
-# Names of missing information
-missing|balance|начальное количество
-missing|square|форма основания
-missing|duration|время движения
-missing|rate|скорость
+15|съел 7|8
+19|потратил 8|11
+portion|16|1/4|4
+portion|14|1/2|7
+
+type|rate|км/ч|time||скорость
+type|duration|ч|time|interval|время движения
+type|distance|км|time||путь
+alias|ч|час
+alias|мин|минута
+alias|с|секунда
+rate|[Скорость] лодки 9 км/ч.
+distance|[Расстояние] 6 км.
+distance|[Путь] 20 км.
+duration|[Время] движения 4 ч.
+duration|[Длительность] поездки 4 часа.
+duration@distance|Он [ехал] 5 часов.
+duration@distance|Он [шёл] 3 часа.
+duration@distance|Он [плыл] 2 часа.
+duration@distance|Он [двигался] 4 часа.
+duration@distance|Он [летел] 2 часа.
+context|Время [движения] 4 ч.
+context|Длительность [поездки] 2 часа.
+link|distance|rate|duration||relation
+distance|6|5|30
+distance|3|2|6
+
+# Function words attested in assertions
+connector|[У] мастера было 5 заготовок.
+connector|[Он] взял 2 заготовки.
+connector|[Она] взяла 2 заготовки.
+connector|[Я] взял 2 заготовки.
+connector|[А] потом взял 2.
+connector|[И] потом взял 2.
+connector|[С] 7:00 до 12:00.
+connector|С 7:00 [до] 12:00.
+connector|[В] сосуде было 10 л.
+connector|[Какой] результат?
+connector|[Сколько] единиц?
+distance|Турист [проехал] 12 км.
+distance|Турист [прошёл] 4 км.
+per|За 4 единицы [на] 2 часа.
+per|Пять единиц [в] час.

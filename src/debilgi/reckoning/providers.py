@@ -3,24 +3,8 @@
 from dataclasses import replace
 from fractions import Fraction
 
-from debilgi.reckoning import boxes, grid, ledgers, measures
+from debilgi.reckoning import boxes, measures
 from debilgi.reckoning.quantities import Quantity, Rule, Table
-
-
-def _side(border: Fraction) -> Fraction | None:
-    """Invert the learnt grid count on equal sides. Check it in the forward direction."""
-    if border <= 0 or not grid.short_way_to("borders"):
-        return None
-    per = grid.counted("borders", 1, 1)
-    if not per:
-        return None
-    side = border / per
-    return side if grid.counted("borders", side, side) == border else None
-
-
-def _volume(*sizes: Fraction) -> Fraction | None:
-    way = boxes.short_way_to("cubes")
-    return way(dict(zip(boxes.SIDES, sizes, strict=True))) if way else None
 
 
 def _fits(*sizes: Fraction) -> Fraction | None:
@@ -48,53 +32,34 @@ def conversions(table: Table):
     return offers
 
 
-def plane(goal: Quantity):
-    if goal.kind in ("long", "wide"):
-        shape = Quantity("square", goal.owner, "")
-        border = replace(goal, kind="borders")
-        yield Rule((shape, border), goal, "grid", lambda same, n: _side(n) if same else None)
+def _from_source(goal, source):
+    """Single-skill callers may request one provider in their own linear unit."""
+    from debilgi.reckoning.on_table import lesson
+
+    known = lesson()
+    base = goal.unit.rstrip("²³")
+    for link in known.relations:
+        if link.source != source or goal.kind not in link.kinds:
+            continue
+
+        def key(kind):
+            unit = known.kinds[kind].unit
+            suffix = unit[len(unit.rstrip("²³")) :]
+            return Quantity(kind, goal.owner, base + suffix if unit else "")
+
+        keys = tuple(map(key, link.kinds))
+        guard = (key(link.guard),) if link.guard else ()
+        yield from (r for r in link.rules(keys, guard) if r.gives == goal)
 
 
-def solid(goal: Quantity):
-    if goal.kind == "cubes":
-        sides = tuple(
-            Quantity(axis, goal.owner, goal.unit.removesuffix("³")) for axis in boxes.SIDES
-        )
-        yield Rule(sides, goal, "boxes", _volume)
+def plane(goal):
+    return _from_source(goal, "grid")
+
+
+def solid(goal):
+    return _from_source(goal, "boxes")
 
 
 def fitting(goal: Quantity, owners: list[str], unit: str) -> Rule:
     needs = tuple(Quantity(axis, name, unit) for name in owners for axis in boxes.SIDES)
     return Rule(needs, goal, "boxes", _fits)
-
-
-def inventory(changes: dict[int, str]):
-    def offers(goal: Quantity):
-        if goal.kind == "balance" and goal.step in changes:
-            change = ledgers.WAYS[changes[goal.step]]
-            before = replace(goal, step=goal.step - 1)
-            amount = replace(goal, kind="amount")
-
-            def remaining(a, b):
-                got = change([a, b])
-                return got if got >= 0 else None
-
-            yield Rule((before, amount), goal, "ledgers", remaining)
-
-    return offers
-
-
-def portions(operation):
-    def offers(goal: Quantity):
-        if goal.kind == "amount" and goal.step and operation:
-            before = replace(goal, kind="balance", step=goal.step - 1)
-            ratio = replace(goal, kind="ratio")
-            yield Rule((before, ratio), goal, "shares", operation)
-
-    return offers
-
-
-def distance(rate: Quantity, operation) -> Rule:
-    length, per = rate.unit.split("/")
-    duration = Quantity("duration", rate.owner, per)
-    return Rule((rate, duration), Quantity("distance", rate.owner, length), "rate", operation)

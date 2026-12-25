@@ -1,88 +1,40 @@
-"""Offer quantities from one problem to a common table, leaving single skills available."""
+"""Read one problem into one table. A measurement needs a fully understood clause."""
 
 from __future__ import annotations
 
-import re
-from collections import defaultdict
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
 from debilgi import config
+from debilgi.language import thinking
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-from debilgi.reckoning import boxes, grid, hours, ledgers, measures, providers, shares
+from debilgi.language.semantic_graph import read_thoughts
+from debilgi.reckoning import hours, measures, providers, shares
 from debilgi.reckoning.quantities import Quantity, Rule, Table
+from debilgi.reckoning.relations import Lesson, load, word
 
-_TOKEN = re.compile(r"\d+(?:[.,]\d+)?|[^\W\d_]+|[%/]")
 _LESSON = Path(__file__).resolve().parents[3] / "scripts/offline/lessons/quantities.txt"
-Binary = Callable[[Fraction, Fraction], Fraction | None]
-
-
-def _word(w: str) -> str:
-    return measures.lemma(w)[0]
-
-
-@dataclass
-class Lesson:
-    labels: dict[str, str] = field(default_factory=dict)
-    missing: dict[str, str] = field(default_factory=dict)
-    units: dict[str, str] = field(default_factory=dict)
-    operations: dict[str, Binary] = field(default_factory=dict)
-    changes: dict[str, str] = field(default_factory=dict)
+_SWITCHES = {
+    "scene": config.thought_scene_enabled,
+    "shares": config.thought_shares_enabled,
+    "time": config.thought_time_enabled,
+    "numbers": config.thought_numbers_enabled,
+}
 
 
 @lru_cache
-def lesson() -> Lesson:
-    """Keep only the operation supported by every example of the same kind."""
-    result = Lesson()
-    pairs = defaultdict(list)
-    changes = defaultdict(list)
-    for line in _LESSON.read_text("utf-8").splitlines():
-        if not line or line.startswith("#"):
-            continue
-        name, *data = line.split("|")
-        if name == "missing":
-            result.missing[data[0]] = data[1]
-        elif name == "alias":
-            result.units[data[0]] = data[1]
-        elif name.isdigit():
-            verb, amount = data[0].split()
-            changes[_word(verb)].append((Fraction(name), Fraction(amount), Fraction(data[1])))
-        elif len(data) == 3:
-            pairs[name].append(tuple(map(Fraction, data)))
-        elif "[" in data[0]:
-            result.labels[_word(data[0].split("[")[1].split("]")[0])] = name
-        else:
-            result.units[name] = data[0]
-    for name, examples in pairs.items():
-        ways = [w for w in shares.ASKED_WAYS if all(w(a, b) == c for a, b, c in examples)]
-        if len(ways) == 1:
-            result.operations[name] = ways[0]
-    for verb, examples in changes.items():
-        matches = [
-            k for k, op in ledgers.WAYS.items() if all(op([a, b]) == c for a, b, c in examples)
-        ]
-        if len(matches) == 1:
-            result.changes[verb] = matches[0]
-    return result
+def lesson():
+    return load(_LESSON, _LESSON.stat().st_mtime_ns)
 
 
-def _table(known: Lesson) -> Table:
-    """The same capabilities are available regardless of which question was asked."""
-    table = Table()
-    table.provide(providers.conversions(table))
-    if config.thought_scene_enabled():
-        table.provide(providers.plane)
-        table.provide(providers.solid)
-    if config.thought_shares_enabled():
-        table.provide(providers.portions(known.operations.get("portion")))
-    return table
+class Unclear(Exception):
+    """Recognised question, but no safe interpretation of the premises."""
 
 
-def _unknown(lacks: Sequence[str] = ()) -> str:
-    return "Я не знаю." if not lacks else "Я не знаю: " + ", ".join(lacks) + "."
+def _unknown(lacks=()):
+    return "Я не знаю." if not lacks else "Я не знаю: " + ", ".join(dict.fromkeys(lacks)) + "."
 
 
 @lru_cache
@@ -95,325 +47,431 @@ def _short(unit: str) -> str:
     return min(
         (u for u in choices if len(u) < len(unit) and ladder.goes(unit, u) == 1),
         key=lambda u: (len(u), u),
-        default=_word(unit),
+        default=word(unit),
     )
 
 
-def _show(table: Table, goal: Quantity, label: str, missing: dict[str, str]) -> str:
-    found = table.solve(goal)
-    if not found.answer:
-        lacks = list(dict.fromkeys(missing[k.kind] for k in found.missing if k.kind in missing))
-        return _unknown(lacks)
-    number = shares.told(
-        found.answer.value,
-        str(found.answer.value) if found.answer.value.denominator > 10**6 else "",
+def _factor(unit, reference, known):
+    unit = known.units.get(unit, known.units.get(word(unit), unit))
+    reference = known.units.get(reference, reference)
+    if unit == reference:
+        return Fraction(1)
+    if "/" in unit or "/" in reference:
+        if "/" not in unit or "/" not in reference:
+            raise Unclear
+        a, b = unit.split("/", 1)
+        c, d = reference.split("/", 1)
+        return _factor(a, c, known) / _factor(b, d, known)
+    for power, mark in enumerate(("²", "³"), 2):
+        if unit.endswith(mark) and reference.endswith(mark):
+            return _factor(unit[:-1], reference[:-1], known) ** power
+    factor = measures.ladder_of().goes(
+        known.units.get(unit, unit), known.units.get(reference, reference)
     )
-    unit = goal.unit if goal.kind != "balance" else ""
-    if unit:
-        base = unit.removesuffix("³")
-        unit = " " + _short(base) + unit[len(base) :]
-    return f"{label.capitalize()} = {number}{unit}."
+    if not factor:
+        raise Unclear
+    return factor
 
 
-def _shape(lines: list[str], question: list[str], known: Lesson) -> str | None:
-    plane, solid = grid.lesson(), boxes.lesson()
-    if not plane or not solid:
-        return None
-    ask = [_word(w) for w in question]
-    volume = next((w for w in ask if solid.counts.get(w) == "cubes"), None)
-    fit = bool(solid.goes.intersection(ask))
-    if not (volume or fit):
-        return None
+def _unit(tokens, i, known):
+    if i >= len(tokens):
+        return "", i
+    u = tokens[i].text.lower()
+    if not measures.is_measure(u) and u not in known.units and word(u) not in known.units:
+        return "", i
+    i += 1
+    if i < len(tokens) and tokens[i].text in ("²", "³"):
+        return u + tokens[i].text, i + 1
+    if i + 1 < len(tokens) and tokens[i].text == "/":
+        return u + "/" + tokens[i + 1].text.lower(), i + 2
+    return u, i
 
-    kinds = {**plane.counts, **solid.counts}
-    # Keep plain solid measurements on their original path.
-    independent = plane.counts.keys() - solid.counts.keys() - plane.square
-    if volume and not any(_word(w) in independent for line in lines for w in _TOKEN.findall(line)):
-        return None
-    if fit and any(w[0].isdigit() for w in question):
-        return None
-    dims = defaultdict(list)
-    square = {}
-    current = ""
-    for line in lines:
-        raw = _TOKEN.findall(line)
-        words = [_word(w) for w in raw]
-        base = [i for i, w in enumerate(words) if known.labels.get(w) == "base"]
-        axes = [i for i, w in enumerate(words) if w in kinds]
-        if not base and not axes:
+
+def _clauses(text):
+    start = 0
+    for token in shares.tokens(text):
+        if token.text in (",", ".", ";", "!", "?"):
+            if part := text[start : token.start].strip():
+                yield part
+            start = token.end
+    if part := text[start:].strip():
+        yield part
+
+
+@dataclass(frozen=True)
+class Reading:
+    source: str
+    kind: str
+    owner: str
+    value: Fraction
+    unit: str = ""
+    actor: str = ""
+    relative: bool = False
+    interval: tuple = ()
+    scope: str = ""
+
+
+def _cue(tokens, known):
+    return {known.labels.get(word(t.text), word(t.text)) for t in tokens if t.kind == "word"} & (
+        known.kinds.keys() | known.changes.keys()
+    )
+
+
+def _read(text: str, known: Lesson):
+    tokens = shares.tokens(text)
+    cues = _cue(tokens, known)
+    thoughts = read_thoughts(text)
+    if any(c.negated or c.clause_kind != "statement" for c in thoughts):
+        raise Unclear
+    # The semantic reader resolves inflected predicates and their participants.
+    subjects = set()
+    for c in thoughts:
+        predicate = c.predicate.lemma
+        if predicate in known.changes:
+            cues.add(predicate)
+        for dep in c.dependencies:
+            if dep.role == "subject":
+                subjects.add(dep.argument.head.lemma)
+    scopes = {known.scopes[word(t.text)] for t in tokens if word(t.text) in known.scopes}
+    if len(cues) > 1 or len(scopes) > 1:
+        raise Unclear
+    kind = next(iter(cues), "")
+    info = known.kinds.get(kind)
+    role = info.role if info else ""
+    used = set()
+    relative = False
+    unit = ""
+    interval = ()
+    if ":" in text:
+        if role != "interval" or not (clock := hours.lesson()):
+            raise Unclear
+        stamp = hours.heard(text, clock[1])
+        interval = stamp.points
+        if (
+            len(interval) != 2
+            or any(k != "clock" for k, _ in interval)
+            or interval[0][1] > interval[1][1]
+        ):
+            raise Unclear
+        if sum(t.kind == "num" for t in tokens) != 4:
+            raise Unclear
+        used = {i for i, t in enumerate(tokens) if t.kind == "num" or t.text == ":"}
+        value = hours._ways(stamp, ()).get("apart")
+        if value is None or not (
+            minutes := clock[1].minutes(known.units.get(info.unit, info.unit))
+        ):
+            raise Unclear
+        value /= minutes
+        unit = info.unit
+    elif role == "trait":
+        value = Fraction(1)
+    else:
+        values = shares._values(tokens, text, shares.lesson().signs)
+        if not values and not cues and not any(t.kind == "num" for t in tokens):
+            if any(measures.lemma(t.text)[1] == "verb" for t in tokens):
+                raise Unclear
+            return None
+        if not values or values[0].worth is None:
+            raise Unclear
+        number = values[0]
+        value = number.worth
+        relative = number.name == "%"
+        unit, end = _unit(tokens, number.end, known)
+        if (
+            unit
+            and info
+            and "/" in info.unit
+            and end < len(tokens)
+            and word(tokens[end].text) in known.per
+        ):
+            end += 1
+            if len(values) > 1 and values[1].start == end:
+                divisor = values.pop(1)
+                if not divisor.worth or divisor.worth < 0:
+                    raise Unclear
+                value /= divisor.worth
+                end = divisor.end
+            denominator, end = _unit(tokens, end, known)
+            if not denominator:
+                raise Unclear
+            unit += "/" + denominator
+        if len(values) != 1:
+            raise Unclear
+        used.update(range(number.start, end))
+        if not kind and unit:
+            compatible = set()
+            for k, spec in known.kinds.items():
+                if spec.unit:
+                    try:
+                        _factor(unit, spec.unit, known)
+                        compatible.add(k)
+                    except Unclear:
+                        pass
+            if len(compatible) == 1:
+                kind = compatible.pop()
+                info = known.kinds[kind]
+                role = info.role
+        if relative and (kind not in known.changes or not 0 <= value <= 1):
+            raise Unclear
+        if info and info.unit:
+            if not unit:
+                raise Unclear
+            value *= _factor(unit, info.unit, known)
+        elif unit and kind:
+            raise Unclear
+    owners = []
+    actors = []
+    for i, t in enumerate(tokens):
+        if i in used:
             continue
-        first = next((i for i, w in enumerate(raw) if w[0].isdigit()), len(raw))
-        names = [
-            w
-            for i, w in enumerate(words[:first])
-            if i not in base + axes and w not in plane.square and measures.names(raw[i])
-        ]
-        if any(known.labels.get(w) == "denied" for w in words) or re.search(r"[-−]\s*\d", line):
-            return "Я не знаю."
-        if len(names) > 1:
-            return "Я не знаю."
-        if names:
-            current = names[0]
-        if (set(words) - kinds.keys()) & plane.square:
-            square[current] = line
-        for i, stop in zip(axes, [*axes[1:], len(raw)], strict=False):
-            nums = [j for j in range(i + 1, stop) if raw[j][0].isdigit()]
-            if not nums:
-                continue
-            j = nums[0]
-            if (
-                len(nums) != 1
-                or j + 1 >= stop
-                or not measures.number(raw[j])
-                or not measures.ladder_of().goes(raw[j + 1], known.units["length"])
-            ):
-                return "Я не знаю."
-            dims[current].append((kinds[words[i]], raw[j + 1], measures.number(raw[j]), line))
-    if not dims:
+        key, pos = measures.lemma(t.text)
+        if key in known.labels or key in known.changes:
+            continue
+        if key in known.connectors:
+            continue
+        if (
+            t.kind != "word"
+            or not measures.names(t.text)
+            or pos in ("verb", "adjective", "adverb", "participle", "particle")
+        ):
+            raise Unclear
+        reading = DEFAULT_MORPHOLOGY.best(t.text.lower())
+        case = reading.case if reading else None
+        if kind in known.changes and case == "dative":
+            continue
+        if (role == "state" and i < number.start) or (
+            kind in known.changes and (case == "nominative" or key in subjects)
+        ):
+            actors.append(key)
+        else:
+            owners.append(key)
+    if len(owners) > 1 or len(actors) > 1:
+        raise Unclear
+    if not kind:
         return None
-    names = [w for w in ask if w in dims]
-    if volume and any(
-        measures.lemma(w)[1] == "noun"
-        and _word(w) not in dims
-        and _word(w) != volume
-        and not measures.is_measure(w)
-        for w in question
-    ):
-        return "Я не знаю."
-    if fit and len({u for items in dims.values() for _, u, *_ in items}) == 1 and not square:
-        return None
-    if fit:
-        if len(names) != 2 or len(set(names)) != 2:
-            return None
-        into = [
-            w
-            for i, w in enumerate(ask)
-            if i and w in names and measures.lemma(question[i - 1])[1] == "preposition"
-        ]
-        if len(into) != 1:
-            return None
-        names.sort(key=lambda n: n == into[0])
-    elif not names and len(dims) == 1:
-        names = list(dims)
-    elif len(names) != 1:
-        return "Я не знаю."
+    if value < 0:
+        raise Unclear
+    return Reading(
+        text,
+        kind,
+        next(iter(owners), ""),
+        value,
+        unit,
+        next(iter(actors), ""),
+        relative,
+        interval,
+        next(iter(scopes), ""),
+    )
 
-    units = [w for w in question if measures.is_measure(w)]
-    if units and (len(units) > 1 or not measures.ladder_of().goes(units[0], known.units["length"])):
+
+def _query(tokens, known):
+    cues = {}
+    names = []
+    units = []
+    skip = 0
+    unclear = False
+    for i, t in enumerate(tokens):
+        if i < skip:
+            continue
+        key, pos = measures.lemma(t.text)
+        if t.kind == "num":
+            return None
+        if key in known.questions and pos != "participle":
+            cues[known.questions[key]] = t.text
+        elif key in known.labels:
+            if known.labels[key] in known.kinds and pos != "participle":
+                cues.setdefault(known.labels[key], t.text)
+        elif t.kind == "word" and (measures.is_measure(t.text) or t.text in known.units):
+            unit, skip = _unit(tokens, i, known)
+            units.append(unit)
+        elif key in known.connectors or (pos == "participle" and key in known.questions):
+            continue
+        elif pos == "noun" or (pos in ("", "interjection") and measures.names(t.text)):
+            names.append((key, bool(i and measures.lemma(tokens[i - 1].text)[1] == "preposition")))
+        else:
+            unclear = True
+    if len(cues) != 1 or len(units) > 1 or not cues.keys() <= known.kinds.keys():
         return None
-    unit = units[0] if units else dims[names[0]][0][1]
-    table = _table(known)
-    for owner in names:
-        for kind, u, value, line in dims[owner]:
-            key = Quantity(kind, owner, u)
-            table.tell(key, value, line)
-        if owner in square:
-            table.tell(Quantity("square", owner, ""), Fraction(1), square[owner])
-    missing = {**{v: k for k, v in kinds.items()}, **known.missing}
-    if fit:
-        goal = Quantity("fits", names[0], "")
-        table.offer(providers.fitting(goal, names, unit))
-        found = table.solve(goal)
-        if found.answer:
-            return "Да." if found.answer.value else "Нет."
-        return _unknown(
-            list(dict.fromkeys(missing[k.kind] for k in found.missing if k.kind in missing))
+    k, label = cues.popitem()
+    return k, label, names, next(iter(units), ""), unclear
+
+
+def _put(table, reading, key, known):
+    if reading.interval:
+        inputs = tuple(Quantity(k, key.owner, "", i) for i, (k, v) in enumerate(reading.interval))
+        for q, (_, v) in zip(inputs, reading.interval, strict=True):
+            table.tell(q, v, reading.source)
+
+        def elapsed(a, b):
+            return reading.value if (a, b) == tuple(v for _, v in reading.interval) else None
+
+        table.offer(Rule(inputs, key, "hours", elapsed))
+    elif reading.unit and reading.unit != key.unit:
+        given = replace(key, unit=reading.unit)
+        factor = _factor(reading.unit, key.unit, known)
+        table.tell(given, reading.value / factor, reading.source)
+        table.offer(Rule((given,), key, "measures", lambda n: n * factor))
+    else:
+        table.tell(key, reading.value, reading.source)
+
+
+def _solve(readings, query, known):
+    kind, label, names, wanted, unclear = query
+    if unclear:
+        raise Unclear
+    spec = known.kinds[kind]
+    state = known.role("state")
+    table = Table()
+    owners = set()
+    states = {}
+    scopes = {}
+    named = {r.owner for r in readings if r.kind in known.kinds and r.owner}
+    current = next(iter(named)) if len(named) == 1 else ""
+    actor = item = ""
+    for r in readings:
+        if not thinking.goes_on():
+            raise Unclear
+        if r.kind in known.changes:
+            if state not in states:
+                return _unknown([known.kinds[state].name])
+            if (r.actor and r.actor != actor) or (r.owner and r.owner != item):
+                raise Unclear
+            previous = states[state]
+            after = replace(previous, step=previous.step + 1)
+            amount = replace(after, kind="amount")
+            if r.relative:
+                ratio = replace(after, kind="ratio")
+                table.tell(ratio, r.value, r.source)
+                if not known.portion:
+                    raise Unclear
+                for rule in known.portion.rules((previous, ratio, amount)):
+                    table.offer(rule)
+            else:
+                table.tell(amount, r.value, r.source)
+            for rule in known.changes[r.kind].rules((previous, amount, after)):
+                table.offer(rule)
+            states[state] = after
+            continue
+        info = known.kinds[r.kind]
+        if not _SWITCHES[info.switch]():
+            raise Unclear
+        if r.owner:
+            current = r.owner
+        owner = current
+        if r.scope and scopes.setdefault((owner, r.kind), r.scope) != r.scope:
+            raise Unclear
+        key = Quantity(r.kind, owner, info.unit)
+        if r.kind == state:
+            if state in states:
+                raise Unclear
+            actor, item = r.actor, owner
+            states[state] = key
+        owners.add(owner)
+        _put(table, r, key, known)
+    if not owners:
+        return None
+    for owner in owners:
+        known.bind(
+            table,
+            owner,
+            states if owner == item else {},
+            {k: v for (o, k), v in scopes.items() if o == owner},
         )
-    goal = Quantity("cubes", names[0], unit + "³")
-    return _show(table, goal, volume, missing)
-
-
-def _stock(lines: list[str], question: list[str], known: Lesson) -> str | None:
-    label = next((w for w in question if known.labels.get(_word(w)) == "balance"), None)
-    if not label:
-        return None
-    taught = shares.lesson()
-    if not taught:
-        return None
-    table = _table(known)
-    current = None
-    changes = {}
-    person = item = ""
-    for line in lines:
-        words = _TOKEN.findall(line)
-        keys = [_word(w) for w in words]
-        nums = [i for i, w in enumerate(words) if w[0].isdigit()]
-        if any(known.labels.get(k) == "stock" for k in keys):
-            if (
-                len(nums) != 1
-                or nums[0] + 1 == len(words)
-                or current
-                or any(known.labels.get(k) == "denied" for k in keys)
-                or re.search(r"[-−]\s*\d", line)
-            ):
-                return None
-            owners = [
-                k
-                for k in keys[: nums[0]]
-                if k not in known.labels and measures.lemma(k)[1] == "noun"
-            ]
-            if len(owners) > 1:
-                return None
-            person = next(iter(owners), "")
-            item = keys[nums[0] + 1]
-            current = Quantity("balance", person, item)
-            table.tell(current, measures.number(words[nums[0]]), line)
-            continue
-        action = [known.changes[k] for k in keys if k in known.changes]
-        if not current:
-            if action and any(
-                v.name == "%" for v in shares._values(shares.tokens(line), line, taught.signs)
-            ):
-                return _unknown([known.missing["balance"]])
-            continue
-        if any(known.labels.get(k) == "denied" for k in keys) or re.search(r"[-−]\s*\d", line):
-            return None
-        if not action:
-            if item in keys or any(measures.lemma(w)[1] == "verb" for w in words):
-                return None
-            continue
-        tokens = shares.tokens(line)
-        given = shares._values(tokens, line, taught.signs)
-        if len(action) != 1 or len(given) != 1 or given[0].worth is None:
-            return None
-        value = given[0]
-        for i, token in enumerate(tokens):
-            if value.start <= i < value.end or not token.text.isalpha():
+    if spec.role == "compare":
+        if len(names) != 2 or sum(p for n, p in names) != 1 or {n for n, p in names} != owners:
+            raise Unclear
+        ordered = [n for n, p in sorted(names, key=lambda pair: pair[1])]
+        goal = Quantity(kind, ordered[0], "")
+        table.offer(providers.fitting(goal, ordered, known.kinds[known.role("axis")].unit))
+    else:
+        explicit = {n for n, p in names if n != actor}
+        if not explicit and len(owners) == 1:
+            explicit = owners
+        if len(explicit) != 1 or not explicit <= owners:
+            return None if spec.role == "state" else _unknown()
+        owner = next(iter(explicit))
+        goal = states.get(kind, Quantity(kind, owner, spec.unit))
+    result = table.solve(goal)
+    if not result.answer:
+        if result.conflict:
+            raise Unclear
+        # Report only unresolved premises of a partially grounded route.
+        missing = []
+        for target, rules in table.offers.items():
+            if target in result.facts or target.owner != goal.owner:
                 continue
-            reading = DEFAULT_MORPHOLOGY.best(token.text.casefold())
-            if (
-                reading
-                and reading.part_of_speech == "noun"
-                and reading.case == "nominative"
-                and _word(token.text) not in (item, person)
-            ):
-                return "Я не знаю."
-        if value.end < len(tokens):
-            noun = tokens[value.end].text
-            if measures.lemma(noun)[1] == "noun" and _word(noun) != item:
-                return None
-        step = current.step + 1
-        kind = "ratio" if value.name == "%" else "amount"
-        if kind == "ratio" and not 0 <= value.worth <= 1:
-            return "Я не знаю."
-        table.tell(replace(current, kind=kind, step=step), value.worth, line)
-        changes[step] = action[0]
-        current = replace(current, step=step)
-    if not current or not changes or not any(q.kind == "ratio" for q in table.given):
-        return None
-    if any(
-        measures.lemma(w)[1] == "noun" and _word(w) not in (item, person)
-        for w in question
-        if w != label
-    ):
-        return None
-    table.provide(providers.inventory(changes))
-    return _show(table, current, label, {})
+            for rule in rules:
+                if any(q in result.facts for q in rule.needs):
+                    missing.extend(
+                        known.kinds[q.kind].name
+                        for q in rule.needs
+                        if q not in result.facts and q.kind in known.kinds and q != goal
+                    )
+        return _unknown(missing)
+    if spec.role == "compare":
+        return "Да." if result.answer.value else "Нет."
+    value = result.answer.value
+    unit = goal.unit
+    if wanted:
+        suffix = unit[len(unit.rstrip("²³")) :]
+        if suffix and not wanted.endswith(suffix):
+            wanted += suffix
+        value /= _factor(wanted, unit, known)
+        unit = _short(wanted.rstrip("²³")) + suffix
+    number = shares.told(value, str(value) if value.denominator > 10**6 else "")
+    if unit and unit == word(unit) and measures.lemma(unit)[1] == "noun" and len(unit) > 2:
+        plural = DEFAULT_MORPHOLOGY.inflect(unit, case="genitive", number="plural")
+        return f"{label.capitalize()} = {measures.so_many(value, plural or unit)}."
+    return f"{label.capitalize()} = {number}{' ' + unit if unit else ''}."
 
 
-def _travel(lines: list[str], question: list[str], known: Lesson) -> str | None:
-    label = next((w for w in question if known.labels.get(_word(w)) == "distance"), None)
-    if not label or "distance" not in known.operations or not (held := hours.lesson()):
-        return None
-    times = held[1]
-    rates = []
-    periods = []
-    for line in lines:
-        words = _TOKEN.findall(line)
-        if any(known.labels.get(_word(w)) == "rate" for w in words):
-            for i, w in enumerate(words):
-                if w == "/" and i >= 2 and i + 1 < len(words) and words[i - 2][0].isdigit():
-                    rates.append((words[i - 2], words[i - 1], words[i + 1], line))
-        if ":" in line:
-            stamp = hours.heard(line, times)
-            if len(stamp.points) == 2 and all(p[0] == "clock" for p in stamp.points):
-                periods.append((stamp, line))
-    if not rates:
-        return _unknown([known.missing["rate"]]) if periods else None
-    if not periods:
-        return _unknown([known.missing["duration"]])
-    if len(rates) != 1 or len(periods) != 1:
-        return "Я не знаю."
-    if any(known.labels.get(_word(w)) == "denied" for line in lines for w in _TOKEN.findall(line)):
-        return "Я не знаю."
-    speed, unit, per, source = rates[0]
-    per = known.units.get(per, per)
-    if (
-        re.search(r"[-−]\s*\d", source)
-        or not times.minutes(per)
-        or not times.ladder.goes(unit, known.units["length"])
-    ):
-        return None
-    stamp, line = periods[0]
-    if stamp.points[0][1] > stamp.points[1][1]:
-        return "Я не знаю."
-    table = _table(known)
-    names = {
-        _word(w)
-        for w in (*_TOKEN.findall(source), *_TOKEN.findall(line), *question)
-        if w.isalpha()
-        and w not in known.units
-        and _word(w) not in known.labels
-        and measures.lemma(w)[1] not in ("preposition", "adverb", "verb")
-        and measures.names(w)
-        and not measures.is_measure(w)
-    }
-    if len(names) > 1:
-        return "Я не знаю."
-    rate = Quantity("rate", next(iter(names), ""), unit + "/" + per)
-    table.tell(rate, measures.number(speed), source)
-    duration = Quantity("duration", rate.owner, known.units["time"])
-    points = tuple(
-        Quantity(kind, rate.owner, duration.unit, i) for i, (kind, _) in enumerate(stamp.points)
-    )
-    for key, (_, value) in zip(points, stamp.points, strict=True):
-        table.tell(key, value, line)
-
-    def elapsed(start, end):
-        given = replace(
-            stamp, points=tuple((p.kind, n) for p, n in zip(points, (start, end), strict=True))
-        )
-        return hours._ways(given, ()).get("apart")
-
-    table.offer(Rule(points, duration, "hours", elapsed))
-    offer = providers.distance(rate, known.operations["distance"])
-    table.offer(offer)
-    wanted = [w for w in question if measures.is_measure(w)]
-    if len(wanted) > 1:
-        return None
-    goal = replace(offer.gives, unit=wanted[0]) if wanted else offer.gives
-    return _show(table, goal, label, {})
-
-
-def answered(asked: str, before: Sequence[str] = ()) -> str | None:
+def answered(asked, before=()):
     if (
         not config.thought_numbers_enabled()
         or asked.count("?") != 1
         or not asked.rstrip().endswith("?")
+        or not _LESSON.is_file()
     ):
         return None
-    *lines, last = re.split(r"[.!;](?!\d)\s*", asked.strip())
-    question = _TOKEN.findall(last)
-    if not question or not lines and not before:
+    if not any(c.isdigit() for c in asked) and not any(
+        c.isdigit() for turn in before for c in turn
+    ):
         return None
-    if not any(re.search(r"\d", line) for line in lines):
+    *lines, last = list(_clauses(asked)) or [""]
+    if not lines:
         context = []
         for previous in reversed(before):
             if "?" in previous:
                 break
-            context.append(previous.strip().rstrip("."))
-        lines[:0] = re.split(r"[.!;](?!\d)\s*", ". ".join(reversed(context)))
-    if not any(re.search(r"\d", line) for line in lines):
-        return None
-    if not _LESSON.is_file():
+            context.append(previous)
+        lines[:0] = _clauses(". ".join(reversed(context)))
+    if not any(c.isdigit() for c in "".join(lines)):
         return None
     known = lesson()
-    if any(known.labels.get(_word(w)) == "denied" for w in question):
+    query = _query(shares.tokens(last), known)
+    if not query or not _SWITCHES[known.kinds[query[0]].switch]():
         return None
-    if config.thought_scene_enabled() and (answer := _shape(lines, question, known)):
-        return answer
-    if config.thought_shares_enabled() and (answer := _stock(lines, question, known)):
-        return answer
-    if config.thought_time_enabled():
-        return _travel(lines, question, known)
-    return None
+    cues = set().union(*(_cue(shares.tokens(line), known) for line in lines))
+    if not cues or cues == {query[0]}:
+        return None
+    # Plain dimensions already belong to a single skill.
+    if known.kinds[query[0]].role != "compare" and all(
+        k in known.kinds and known.kinds[k].role == "axis" for k in cues
+    ):
+        return None
+    # Keep isolated ledger calculations with the existing skill. Only a relative
+    # change combined with other steps needs the shared state in a conversation.
+    if known.kinds[query[0]].role == "state" and query[0] in cues:
+        if before and len(lines) == 2 and any(r in cues for r in known.changes):
+            return None
+        if not any(
+            v.name == "%"
+            for line in lines
+            for v in shares._values(shares.tokens(line), line, shares.lesson().signs)
+        ):
+            return None
+    try:
+        readings = [r for line in lines if (r := _read(line, known))]
+        return _solve(readings, query, known)
+    except Unclear:
+        return _unknown()
