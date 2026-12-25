@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
-from debilgi.language import aftermath, purpose
+from debilgi.language import aftermath, purpose, thinking
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument
 
@@ -131,6 +131,9 @@ def _as_line(said: str) -> Line:
 _SEEN_WHERE = re.compile(r"(.+?),\s+(?:куда|где|как|откуда)\s+(.+?)[.!…]*", re.IGNORECASE)
 
 
+_SEEN_HOW = re.compile(r".+?,\s+как\s+(.+?)[.!…]*", re.IGNORECASE)
+
+
 def _of_the_told(said: str) -> Line | None:
     """«Мария вышла и не видела»: what it was, was told just before, for one can not see nothing;
     «Вера не видела, куда Глеб положил деньги»: that is said here."""
@@ -176,7 +179,17 @@ def _told_to(clause: str) -> tuple[tuple[str, ...], bool]:
 def story(texts: Iterable[str]) -> tuple[Line, ...]:
     from debilgi.language.unread_parts import sentences_of
 
-    return tuple(_line(s) for text in texts for s in sentences_of(text) if s and "?" not in s)
+    lines: list[Line] = []
+    for one in (s for text in texts for s in sentences_of(text) if s and "?" not in s):
+        line = _line(one)
+        if line.about and (how := _SEEN_HOW.fullmatch(one)) and not any(
+                line.about <= _lemmas(was.said) for was in lines):
+            # («Маша видела, как Олег переложил кольцо в сумку»: told nowhere else, so told here)
+            it = _line(f"{how[1][:1].upper()}{how[1][1:]}.")
+            if it.thoughts:
+                lines.append(it)
+        lines.append(line)
+    return tuple(lines)
 
 
 _IN_TRUTH = re.compile(r"(?:а\s+)?где\s+(.+?)\s+на\s+самом\s+деле", re.IGNORECASE)
@@ -382,8 +395,11 @@ def seen_by(who: str, lines: Sequence[Line], lesson: Lesson, doubt: str = ""
                     _same(n, who) for n in line.names):
                 mind = [(i, t) for i in range(at) for t in lines[i].thoughts]
             if line.of_it in lesson.sees and any(_same(n, who) for n in line.names):
-                of = tuple((i, t) for i in range(at) for t in lines[i].thoughts if len(
-                    line.about & _lemmas(lines[i].said)) > 1) if line.about else last
+                # (of all that was told before, what is likest to what is said to be seen)
+                like = [len(line.about & _lemmas(lines[i].said)) if lines[i].thoughts else 0
+                        for i in range(at)]
+                of = tuple((i, t) for i in range(at) for t in lines[i].thoughts if like[i] == max(
+                    like) > 1) if line.about else last
                 mind = [m for m in mind if m not in of] + ([] if line.denied else list(of))
             for thought in line.thoughts:  # («была в другой комнате …»)
                 there.goes(thought)
@@ -643,6 +659,7 @@ def learnt() -> Lesson | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> Lesson:
     cases = []
     for row in path.read_text(encoding="utf-8").splitlines():

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.reckoning import rows
 
 ENV_LESSON = "DEBILGI_ABILITIES_LESSON"
@@ -167,6 +168,7 @@ def _worths() -> Lesson | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt_worths(path: Path, _changed: int) -> Lesson:
     from debilgi.reckoning.written import answered as in_signs
 
@@ -236,6 +238,7 @@ def _cases(path: Path) -> list[tuple[str, str]]:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> tuple[Lesson, tuple]:
     """The lesson, and the words of each of its requests with what they ask for."""
     cases, told = _cases(path), []

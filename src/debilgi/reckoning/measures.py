@@ -19,7 +19,10 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
+
 ENV_LESSON = "DEBILGI_MEASURES_LESSON"
+
 _ROOT = Path(__file__).resolve().parents[3]
 _TOKEN = re.compile(r"\d+(?:[.,]\d+)?|[^\W\d_]+(?:-[^\W\d_]+)*|[^\w\s]")
 _ENDS = re.compile(r"(?:ами|ями|ой|ей|ом|ем|ов|ев|ам|ям|ах|ях|[аяыиуюеоь])$")
@@ -247,6 +250,7 @@ def lesson() -> tuple[Lesson, tuple[str, ...]] | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(told: Path, months: Path, asked: Path, *_changed: int) -> tuple[
         Lesson, tuple[str, ...]]:
     lines = (*_lines(told), *_lines(months))

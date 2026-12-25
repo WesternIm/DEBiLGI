@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
-from debilgi.language import stands
+from debilgi.language import stands, thinking
 from debilgi.language.stands import Stand, Way
 
 ENV_LESSON = "DEBILGI_ENDS_LESSON"
@@ -128,6 +128,7 @@ def lesson():
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int, known) -> dict[frozenset[str], object]:
     """The words of a question → the ways the one asked for stands to all others, or ``between``,
     ``middle``."""

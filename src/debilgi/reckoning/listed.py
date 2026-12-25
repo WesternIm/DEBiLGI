@@ -15,6 +15,7 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.reckoning.ledgers import WAYS, _reckoned
 
 _LESSON = Path(__file__).resolve().parents[3] / "scripts" / "offline" / "lessons" / "listed.txt"
@@ -46,6 +47,7 @@ def lesson() -> Lesson | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> Lesson:
     may: dict[frozenset[str], set[str]] = {}
     for line in path.read_text("utf-8").splitlines():

@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 
 ENV_SECONDS = "DEBILGI_THINK_SECONDS"
 
@@ -64,4 +65,21 @@ def was_stopped() -> bool:
     return (turn := _TURN.get()) is not None and turn.stopped
 
 
-__all__ = ["ENV_SECONDS", "goes_on", "of_a_turn", "seconds", "was_stopped"]
+def aside(learn: Callable) -> Callable:
+    """A lesson is learnt whole and once for all turns, so its time is not taken of this one."""
+
+    @wraps(learn)
+    def learning(*args, **named):
+        turn, since = _TURN.get(), time.monotonic()
+        token = _TURN.set(None)
+        try:
+            return learn(*args, **named)
+        finally:
+            _TURN.reset(token)
+            if turn is not None:
+                turn.until += time.monotonic() - since
+
+    return learning
+
+
+__all__ = ["ENV_SECONDS", "aside", "goes_on", "of_a_turn", "seconds", "was_stopped"]

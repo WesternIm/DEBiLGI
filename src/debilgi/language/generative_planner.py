@@ -2768,7 +2768,8 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
     return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
         asked) or abilities.answered(asked, dialogue) or (
             _in_shares(asked, own) or listed.answered(asked, own)) or (
-                _on_the_grid(asked, own)) or _in_time(asked, own) or _in_frames(asked, own) or ledgers.answered(asked, own, hedge)
+                _on_the_grid(asked, own)) or _in_time(asked, own) or _in_frames(
+                    asked, own) or ledgers.answered(asked, own, hedge)
 
 
 def _in_shares(asked: str, before: list[str]) -> str | None:

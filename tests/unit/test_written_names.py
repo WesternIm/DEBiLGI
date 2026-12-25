@@ -59,3 +59,19 @@ def test_what_is_not_all_understood_is_left(asked) -> None:
 ])
 def test_what_is_missing_is_told_and_nothing_is_echoed(asked, said) -> None:
     assert answered(asked) == said
+
+
+@pytest.mark.parametrize("before, asked, said", [
+    (["a = 5", "a = a + 3"], "Чему равно a?", "a = 8"),
+    ([], "x = 7; x = x * 2; Чему равен x?", "x = 14"),
+    (["a = 5", "y = a * 2", "a = a + 3"], "Чему равен y?", "y = 10"),  # (said of what it was)
+    (["a = 5", "a = a + 3", "y = a * 2"], "Чему равен y?", "y = 16"),
+    (["шмяк = 4", "шмяк = шмяк * шмяк"], "Чему равен шмяк?", "шмяк = 16"),
+    (["x = 2 * x - 4"], "Чему равен x?", "x = 4"),  # (told of nowhere before: it is found)
+    (["b = b + 1"], "Чему равно b?", None),
+    (["a = 2", "a = a - 9", "a = a * 3"], "Чему равно a?", "a = ?"),  # (below nought: not learnt)
+])
+def test_a_name_said_by_itself_is_a_step(before, asked, said):
+    from debilgi.reckoning import written
+
+    assert written.recalled(asked, before) == said

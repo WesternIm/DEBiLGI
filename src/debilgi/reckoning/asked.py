@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
@@ -66,6 +67,7 @@ def _ears() -> tuple[tuple[str, str], ...]:
 
 
 @by_voice(2)
+@thinking.aside
 def _learnt(path: Path, _changed: int, _heard_with) -> Lesson:
     numbers: dict[str, int] = {}
     stories, cases = Stories(), []
