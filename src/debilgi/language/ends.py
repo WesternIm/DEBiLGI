@@ -24,13 +24,22 @@ _ROOT = Path(__file__).resolve().parents[3]
 _ITSELF = "*"  # the way named in the question
 _BETWEEN, _MIDDLE = "between", "middle"
 _BACK = 30
+_WORD = re.compile(r"[^\W\d_]+")
+
+
+def _may_be(word: str) -> set[str]:
+    """What a word may be of: «выше» is a word of its own, and of «высокий» as well."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.scales import _quality
+
+    return {word, *(_quality(r.lemma) for r in DEFAULT_MORPHOLOGY.parse_word(word))}
 
 
 def _lemmas(line: str) -> list[str]:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     found = []
-    for word in re.findall(r"[^\W\d_]+", line.casefold()):
+    for word in _WORD.findall(line.casefold()):
         read = DEFAULT_MORPHOLOGY.best(word)
         found.append(word if read is None else read.lemma)
     return found
@@ -69,7 +78,8 @@ def _unheard(lines: Sequence[str], ways: set[Way]) -> bool:
     from debilgi.language.unread_parts import sentences_of
 
     words = {w for way in ways for w in way.word.split()}
-    return any(not s.endswith("?") and words & set(_lemmas(s)) and not any(
+    return any(not s.endswith("?") and any(
+        words & _may_be(w) for w in _WORD.findall(s.casefold())) and not any(
         stands.stand_of(t) for t in read_told(s))
         for line in lines for s in sentences_of(line))
 
@@ -90,8 +100,12 @@ def _asked(line: str, things: Sequence[str], known) -> tuple[frozenset[str], lis
     the way of standing it names."""
     lemmas = _lemmas(line)
     named = _named(lemmas, things)
-    way = next((w for w in sorted(known.ways, key=str) if w.role == "comparison"
-                and w.word in lemmas), None)
+    way = None
+    for at, word in enumerate(_WORD.findall(line.casefold())):
+        may_be = _may_be(word)
+        if way is None and (way := next((w for w in sorted(known.ways, key=str) if (
+                w.role == "comparison" and w.word in may_be)), None)) is not None:
+            lemmas[at] = way.word
     doings = {w.doing for w in known.ways}
     rest = {_ITSELF if way and w == way.word else w for w in lemmas
             if w not in {"что", "кто", "самый"} | doings and w not in " ".join(named).split()}
@@ -187,6 +201,7 @@ def answered(asked: str, before: Sequence[str]) -> str | None:
     else:
         ways = {way} if place == _ITSELF else place
         rows = {t for s in found if s.so and s.way in ways for t in (s.one, s.other)}
+        rows = set(named) or rows  # («Что выше, чашка или стол?»: only these two)
         who = [t for t in rows if ways & _ways(found, t, [o for o in rows if o != t])]
         if who and _unheard([*before[-_BACK:], *told], {
                 s.way for s in found if {s.one, s.other} & rows and s.way.role == "comparison"}
@@ -195,6 +210,8 @@ def answered(asked: str, before: Sequence[str]) -> str | None:
     if not who or len(who) > 1 and place != _BETWEEN:
         return None
     names = [_its_name(said[one]) for one in who]
+    if named and place == _ITSELF:
+        line = line.split(",")[0]  # («Чашка выше.»: not «чашка выше, чашка или стол»)
     return _as_asked(line, names[0]) if len(names) == 1 else (
         f"{', '.join(names[:-1])} и {names[-1]}.")
 

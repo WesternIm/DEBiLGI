@@ -275,6 +275,11 @@ def is_measure(word: str) -> bool:
     return (held := lesson()) is not None and _shipped(held[1]).known(word)
 
 
+def ladder_of() -> Ladder:
+    """The steps the developers told of."""
+    return Ladder() if (held := lesson()) is None else _shipped(held[1])
+
+
 @lru_cache(maxsize=2)
 def _shipped(told: tuple[str, ...]) -> Ladder:
     return ladder(told)
