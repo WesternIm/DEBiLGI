@@ -265,7 +265,7 @@ def told(question: str, line: str) -> str | None:
     # («к увеличению посёлков и обезлесению»: both, with one word before them)
     one = [t for t in fit if t.before == before and not (
         before is None and t.a and words[t.a - 1].casefold() in _JOIN)]
-    if what == "что" and not before and one:
+    if what == "что" and not before and one and cases <= {"nominative", "accusative"}:
         if not _same_doing(question, line):
             return None
         near = by_the_part(question, line, [spans[t.head][0] for t in one], of_all=True)
