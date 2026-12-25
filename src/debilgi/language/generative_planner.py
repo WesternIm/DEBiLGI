@@ -3217,10 +3217,11 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     shown = f"«{line.strip().rstrip('.!…')}»"
     claim = told(f"Ты написал {shown}." if clear else f"Может быть, ответ тут: {shown}.")
     plan = MessagePlan(goal, claim)
-    if clear and (piece := pointed.piece(asked, line)) is not None:
-        # («Наверное, в 1968 году. Ты написал «…».»)
-        plan = MessagePlan(goal, told(f"{_unsure_word(context).capitalize()}, {piece}."),
-                           follow_up=claim)
+    if (piece := pointed.piece(asked, line)) is not None:
+        # («Наверное, в 1968 году. Ты написал «…».»; where the place is only likely, less sure)
+        claim = told(f"Ты написал {shown}.")
+        unsure = _unsure_word(context).capitalize() if clear else "Может быть"
+        plan = MessagePlan(goal, told(f"{unsure}, {piece}."), follow_up=claim)
     return (DerivedPlan(plan, "show_place", (SemanticEvidence(
         at, "told_line", line, claim),), goal.question_word),)
 
