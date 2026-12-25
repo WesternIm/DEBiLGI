@@ -1422,6 +1422,7 @@ class SafeMentionReplyService:
                 )
                 from debilgi.config import (
                     thought_dispute_enabled,
+                    thought_frames_enabled,
                     thought_numbers_enabled,
                     thought_parts_enabled,
                     thought_revision_enabled,
@@ -1438,6 +1439,11 @@ class SafeMentionReplyService:
                         from debilgi.language import nuances
 
                         nuances.NEAR.set(context.word_vectors)
+                elif thought_frames_enabled() and (
+                        (context.prior_bot_turn or {}).get("response_text") or "").endswith("?"):
+                    # Only the same person's evidence can complete a clarification.
+                    context = replace(
+                        context, own_lines=await self._proposition_memory.own_lines(event))
                 if thought_parts_enabled() and WHO_BEFORE.search(context.written_prompt):
                     context = replace(context, lines_before=(
                         await self._proposition_memory.lines_before(event)))
