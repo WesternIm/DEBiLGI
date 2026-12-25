@@ -3,13 +3,13 @@
 Made by `scripts/offline/module_map.py`, not by hand.
 
 
-## language: 148 modules, 81614 lines
+## language: 148 modules, 81615 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
 | language.dialogue_learning | 7929 | Learn adjacent human exchanges as acts and grammatical slots, not agent facts. | affect, arbitration, banter, chat_norms and 12 more | amend, apply, being, content |
 | language.semantic_graph | 6618 | Human propositions and scoped implications, independent of reply wording. | aftermath, applied, asked, asking and 48 more | apply, asking, being, beliefs |
-| language.generative_planner | 4512 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
+| language.generative_planner | 4513 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
 | language.proposition_memory | 3467 | Learn durable, attributed propositions from human events without a teacher. | bot, continuous, dialogue_learning, interlocutor_intent and 2 more | answer, being, beliefs, content |
 | language.structured_utterance | 2474 | Shadow structural analysis between word understanding and response planning. | affect, arbitration, assertion_memory, background and 45 more | fragments, inference, numbers, parts |
 | language.lexicon | 2203 | Local reference lexicon, personal meanings, server slang and explicit uncertainty. | background, bot, capabilities, causal_reasoning and 11 more | content |
