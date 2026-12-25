@@ -550,6 +550,9 @@ class ResponseArbitrator:
             if (not score.eligible or candidate.source != "semantic_reasoning"
                     or not plan or not metadata.get("premises")):
                 continue
+            if _in_signs(plan["claim"]):  # (reckoned: it is said as it came out)
+                usable.append(score)
+                continue
             thought = thought_from_data(plan["claim"])
             supported = supported_alternative(kwargs["prompt"], options, thought)
             from debilgi.config import thought_either_enabled
@@ -968,6 +971,9 @@ class ResponseArbitrator:
                 (researched_fact_surface and issue == "unexpected_valency_role")
                 # (asking) a told line given back word for word: how it is said is not the agent's
                 or _is_their_line(candidate.metadata)
+                # («Какой день после вторника?» — «Среда.»: what was asked for, and it alone)
+                or (issue == "nominal_fragment" and _in_signs(
+                    (candidate.metadata.get("message_plan") or {}).get("claim") or {}))
                 # (answer on records) «брат подруги Иры»: whose someone is, which the older
                 # reader takes for an object; the thought reader read the answer back as planned
                 or (candidate.metadata.get("thought_read_back") is True
@@ -1135,8 +1141,7 @@ def extract_features(
         else 0.0
     )
     repetition_penalty = response_repetition(text, recent_replies)
-    in_signs = any(((d.get("argument") or {}).get("head") or {}).get("part_of_speech") == "as_said"
-                   for d in claim.get("dependencies", ()))
+    in_signs = _in_signs(claim)
     # (a line of signs says the same letter over and over and is as long as what it shows: that
     # is no poor wording)
     intra_phrase_repetition = 0.0 if in_signs else 1.0 - len(set(words)) / max(1, len(words))
@@ -1146,7 +1151,8 @@ def extract_features(
         and surface.hard_issues
         and not (set(surface.hard_issues) - COMPOSED_SURFACE_SOFT_ISSUES)
     )
-    broken_surface_penalty = 0.15 if soft_surface else float(bool(surface.hard_issues))
+    broken_surface_penalty = 0.15 if soft_surface else float(bool(
+        set(surface.hard_issues) - ({"nominal_fragment"} if in_signs else set())))
     broken_surface_penalty = max(broken_surface_penalty, .25 * marked_order)
     context = candidate.metadata.get("choice_context", {})
     traits, affect = context.get("personality", {}), context.get("affect", {})
@@ -1350,6 +1356,12 @@ def _question_response_rejection(
     if required in {"answer", "repair"}:
         return "question_does_not_fulfill_answer_or_repair"
     return None
+
+
+def _in_signs(claim) -> bool:
+    """The thought is what is to be shown, just as it stands."""
+    return any(((d.get("argument") or {}).get("head") or {}).get("part_of_speech") == "as_said"
+               for d in claim.get("dependencies", ()))
 
 
 def _is_their_line(metadata) -> bool:

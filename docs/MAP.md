@@ -3,26 +3,26 @@
 Made by `scripts/offline/module_map.py`, not by hand.
 
 
-## language: 152 modules, 82186 lines
+## language: 154 modules, 82754 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
-| language.dialogue_learning | 7917 | Learn adjacent human exchanges as acts and grammatical slots, not agent facts. | affect, arbitration, banter, chat_norms and 12 more | amend, apply, being, content |
-| language.semantic_graph | 6567 | Human propositions and scoped implications, independent of reply wording. | aftermath, applied, asked, asking and 47 more | apply, asking, being, beliefs |
-| language.generative_planner | 4431 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
-| language.proposition_memory | 3461 | Learn durable, attributed propositions from human events without a teacher. | bot, continuous, dialogue_learning, interlocutor_intent and 2 more | answer, being, beliefs, content |
+| language.dialogue_learning | 7923 | Learn adjacent human exchanges as acts and grammatical slots, not agent facts. | affect, arbitration, banter, chat_norms and 12 more | amend, apply, being, content |
+| language.semantic_graph | 6618 | Human propositions and scoped implications, independent of reply wording. | aftermath, applied, asked, asking and 48 more | apply, asking, being, beliefs |
+| language.generative_planner | 4500 | Evidence -> independent meaning plans -> grammar; no act-to-reply table. | answer_selection, canonical_claims, dialogue_learning, interlocutor_intent and 4 more | answer, apply, asking, being |
+| language.proposition_memory | 3467 | Learn durable, attributed propositions from human events without a teacher. | bot, continuous, dialogue_learning, interlocutor_intent and 2 more | answer, being, beliefs, content |
 | language.structured_utterance | 2474 | Shadow structural analysis between word understanding and response planning. | affect, arbitration, assertion_memory, background and 46 more | fragments, inference, numbers, parts |
 | language.lexicon | 2269 | Local reference lexicon, personal meanings, server slang and explicit uncertainty. | background, bot, capabilities, causal_reasoning and 11 more | content |
-| language.morphology | 1833 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, abstract_reasoning, addressing, affect and 89 more | content, heard, loose, parts |
+| language.morphology | 1833 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, abstract_reasoning, addressing, affect and 94 more | content, heard, loose, parts |
 | language.soundness | 1799 | (``DEBILGI_THOUGHT_PARTS``) A thought is held against the whole clause it was read from. | being, by_means, pointed, proposition_memory and 2 more | beliefs, loose |
-| language.communication | 1776 | An intended reader update precedes wording and survives surface realization. | arbitration, continuous, dialogue_learning, dialogue_search and 6 more | ear, roles, speech, topics |
+| language.communication | 1779 | An intended reader update precedes wording and survives surface realization. | arbitration, continuous, dialogue_learning, dialogue_search and 6 more | ear, roles, speech, topics |
 | language.semantic_consultant | 1490 | Optional last-resort semantic consultation without surrendering response control. | background, bot, semantic_assimilation |  |
-| language.productive_nlg | 1477 | Productive Russian NLG over semantic roles, not authored reply templates. | aftermath, all_and_some, answer_selection, applied and 70 more | content, inference, language, parts |
-| language.arbitration | 1412 | Cross-source response candidates, common scoring and deterministic arbitration. | arbitration_repository, continuous, replies | asking, either, habits, order |
+| language.productive_nlg | 1477 | Productive Russian NLG over semantic roles, not authored reply templates. | aftermath, all_and_some, answer_selection, applied and 71 more | content, inference, language, parts |
+| language.arbitration | 1424 | Cross-source response candidates, common scoring and deterministic arbitration. | arbitration_repository, continuous, replies | asking, either, habits, order |
 | language.capabilities | 1203 | Grounded capability reasoning for explicit modal questions. | generative_planner, lexical_matching |  |
 | language.marks | 1175 | Any language as an interface to the agent's thought: which mark shows which role. | concept_web, tongues, word_weight | apart |
 | language.semantic_assimilation | 1158 | Consolidate external semantic analysis into durable, provenance-aware lessons. | bot, replies |  |
-| language.scales | 974 | Things put in order: what is more, what is less, and what follows (``DEBILGI_THOUGHT_SCALES``). | asked, being, dialogue_learning, generative_planner and 5 more | asking, scales |
+| language.scales | 983 | Things put in order: what is more, what is less, and what follows (``DEBILGI_THOUGHT_SCALES``). | asked, being, dialogue_learning, generative_planner and 5 more | asking, scales |
 | language.being | 967 | Lines that name no doing: where a thing is, who has it, how it is somewhere (``DEBILGI_THOUGHT_BEING``). | communication, dialogue_acts, dialogue_learning, generative_planner and 5 more | being, loose, numbers |
 | language.grammarian | 936 | The «grammarian» (stage 4.30, stage D of LAST_MESSAGE39): a small personal network that only *words* a finished plan. | communication, main, productive_nlg |  |
 | language.heard_forms | 895 | How people really write and use words, learned from their lines (``DEBILGI_THOUGHT_HEARD``). | aftermath, line_core, main, morphology and 12 more | heard |
@@ -43,7 +43,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.response_trace | 587 | Durable, event-scoped observability for the complete reply pipeline. | arbitration, bot, delivery, meaning_intents and 2 more |  |
 | language.concept_web | 583 | One web of concepts for all languages: a concept is a node of its own, a word only its name. | **nobody** |  |
 | language.canonical_claims | 544 | Canonical values for PropositionMemory; no separate store or reply policy. | communication, continuous, dialogue_learning, generative_planner and 5 more | answer, content, parts, scales |
-| language.aftermath | 527 | What a doing leaves behind it (``DEBILGI_THOUGHT_APPLY``): «Мария пошла в сад» → «Мария в саду». | ends, generative_planner, purpose, semantic_graph and 3 more |  |
+| language.aftermath | 527 | What a doing leaves behind it (``DEBILGI_THOUGHT_APPLY``): «Мария пошла в сад» → «Мария в саду». | ends, generative_planner, purpose, semantic_graph and 4 more |  |
 | language.language_clusters | 523 | A language is a concept the agent makes itself, not a label of the alphabet. | semantic_graph |  |
 | language.relation_reasoning | 497 | General relation questions grounded in morphology, lexical types and subject facts. | capabilities, generative_planner |  |
 | language.shelf | 490 | What the agent read in books (``DEBILGI_THOUGHT_TAUGHT``): known, thought with, not talked like. | continuous, dialogue_learning, generative_planner |  |
@@ -86,14 +86,15 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.entities | 287 | Entity and identity context extracted before lexical uncertainty handling. | continuous, models, proposition_memory, replies and 2 more |  |
 | language.dialogue_curriculum | 274 | Small, varied multi-turn conversations used as a conversational foundation. | **nobody** |  |
 | language.views | 264 | The same thing told from the other side (``DEBILGI_THOUGHT_ASKING``). | generative_planner, read_once, scales, why_so |  |
+| language.pointed | 260 | Where it was told: a line not understood whole can still be shown (``DEBILGI_THOUGHT_LOOSE``). | asked_form, generative_planner |  |
 | language.english_reading | 245 | English as a second interface to the agent's thought (offline: not in the live reply path yet; ``scripts/offline/bilingual_bench.py`` is where it is used). | **nobody** |  |
 | language.habits | 245 | Habits of a person (``DEBILGI_THOUGHT_HABITS``): an expectation built from what they told of themselves, and the surprise when a day goes otherwise. | dialogue_learning |  |
+| language.taught | 244 | What the developers told the agent (``DEBILGI_THOUGHT_TAUGHT``), kept apart from what people say. | continuous, generative_planner, replies, shelf | taught |
 | language.lexical_matching | 239 | Exact-lemma matching policy and explicit guards for lexical false friends. | affect, background, capabilities, context_gate and 14 more |  |
 | language.abbreviations | 233 | Recognition, expansion, and alias generation for abbreviations. | content, lexicon, recovery, repository and 3 more |  |
-| language.taught | 233 | What the developers told the agent (``DEBILGI_THOUGHT_TAUGHT``), kept apart from what people say. | continuous, generative_planner, replies, shelf | taught |
 | language.held_thoughts | 232 | Thoughts as objects (``DEBILGI_THOUGHT_BELIEFS``): what someone holds, says or doubts. | applied, generative_planner, proposition_memory, semantic_graph | conditions, parts, revision |
 | language.supposing | 229 | What may be so, and nobody told (``DEBILGI_THOUGHT_SURPRISE`` with ``DEBILGI_THOUGHT_PARTS``). | dialogue_learning, generative_planner |  |
-| language.pointed | 223 | Where it was told: a line not understood whole can still be shown (``DEBILGI_THOUGHT_LOOSE``). | generative_planner |  |
+| language.asked_form | 226 | What of a found line is asked for: it stands there in the form the question asks for it in (``DEBILGI_THOUGHT_LOOSE``). | pointed |  |
 | language.word_relations | 220 | Learn lexical dependencies and preserve grammatical participants in speech. | dialogue_learning, interlocutor_intent, planning, proposition_memory and 1 more |  |
 | language.ends | 218 | The ends of a row and its middle (``DEBILGI_THOUGHT_SCENE``): «Что внизу?», «Кто последний?», «Что между стулом и окном?», «Что южнее всего?». | generative_planner, own_trials |  |
 | language.what_kind | 216 | Of what kind a quality is («Какого цвета Карлуша?»): «серый» is a colour because people say «серого цвета». | asking, generative_planner, heard_forms, semantic_graph and 1 more |  |
@@ -125,6 +126,7 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.set_in | 145 | A bare answer set into the question it answers, in the place of the word that asks. | because, proposition_memory |  |
 | language.structural_learning | 140 | Sparse online features for learning response structure without an LLM. | arbitration, arbitration_repository |  |
 | language.own_trials | 137 | «Ты умеешь складывать?»: it tries, and says what came of it (``DEBILGI_THOUGHT_SELF``). | generative_planner | self |
+| language.whose | 134 | Whose a thing is («Чей телефон лежит на столе?», «Чья это машина?»): asked of the one told beside the thing («телефон Маши», «мой зонт») or of the one it belongs to. | generative_planner, semantic_graph |  |
 | language.measured | 130 | «У Веры на 6 бусин больше, чем у Инны», «в 3 раза меньше»: so many, told beside another heap (``DEBILGI_THOUGHT_NUMBERS``). | productive_nlg, semantic_graph |  |
 | language.ways | 126 | All the ways things may be, given what was told under conditions (``DEBILGI_THOUGHT_ASKING``). | semantic_graph |  |
 | language.addressing_curriculum | 115 | Dialogue drills for Russian direct address and its ambiguous neighbours. | **nobody** |  |
@@ -140,8 +142,8 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.by_contradiction | 85 | «Если Захар спит, то лампа не горит. | semantic_graph |  |
 | language.why_so | 85 | Whom «он» is in «Сундук не влез в ящик, потому что он большой» (``DEBILGI_THOUGHT_SCENE``). | left_out, semantic_graph | scene |
 | language.same_marks | 82 | One mark for what every script writes in its own way: «？», «؟» and «?» all ask; and what stands on a letter belongs to its word: «Фи́зика», «بِسْمِ», «हिन्दी» are one word each. | entities, language_clusters, marks, replies and 4 more |  |
+| language.read_once | 81 | A line read once is not read again in the same turn. | semantic_graph |  |
 | language.clarification_policy | 80 | Recognize contact and keep lexical research out of questions to a speaker. | arbitration, dialogue_learning, generative_planner, replies and 1 more |  |
-| language.read_once | 77 | A line read once is not read again in the same turn. | semantic_graph |  |
 | language.lexical_gaps | 74 | Separate missing definitions from information needed for the current task. | arbitration |  |
 | language.processing_outcomes | 73 | Durable diagnostic storage for semantic planning and realization outcomes. | bot, replies |  |
 | language.repair_signals | 67 | Shared, conservative signals that the user is correcting a prior answer. | dialogue_acts, dialogue_state, feedback, response_requirements |  |
@@ -179,13 +181,14 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | cognition.expectations | 136 | Expectation models and similarity-weighted categorical prediction. | bot, core_repository, difference, learning and 2 more |  |
 | cognition.difference | 75 | Prediction error for categorical expectations. | core, core_repository, world_model |  |
 
-## discord: 9 modules, 5516 lines
+## discord: 10 modules, 5827 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
-| discord.replies | 3020 | Narrow opt-in bridge from a stored intent to a harmless text reply. | bot | answer, asking, content, dispute |
+| discord.replies | 3050 | Narrow opt-in bridge from a stored intent to a harmless text reply. | bot | answer, asking, content, dispute |
 | discord.commands | 1069 | Read-only diagnostics exposed as administrator-only slash commands. | bot |  |
 | discord.bot | 605 | Discord bot composition root. | commands, main |  |
+| discord.table | 281 | A game played in talk (``DEBILGI_THOUGHT_TABLE``): the mind that plays and the one that talks are the same one. | replies |  |
 | discord.delivery | 254 | Single-consumer durable replies with conservative handling of ambiguous sends. | bot, events |  |
 | discord.reply_workflow | 231 | Preparation and post-send bookkeeping for durable gateway reply jobs. | bot, delivery |  |
 | discord.events | 165 | Discord gateway listeners that only normalize and persist observations. | bot |  |
@@ -193,28 +196,52 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | discord.archive | 52 | Discord history adapter for the language archive importer. | bot |  |
 | discord.permissions | 23 | Minimal Discord gateway intents and bot permissions. | bot |  |
 
-## reckoning: 11 modules, 4774 lines
+## reckoning: 14 modules, 5739 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
-| reckoning.shares | 1035 | Numbers that are parts, and what people ask of them (``DEBILGI_THOUGHT_SHARES``): «20% от 50», «2,5 * 4», «3x + 7 = 1», «Билет стоил 500, цена выросла на 20%. | asked, asking, generative_planner |  |
-| reckoning.stories | 851 | Heaps told of in words: «У Пети было 5 яблок. | asked, hearing, own_talk |  |
+| reckoning.shares | 1104 | Numbers that are parts, and what people ask of them (``DEBILGI_THOUGHT_SHARES``): «20% от 50», «2,5 * 4», «3x + 7 = 1», «Билет стоил 500, цена выросла на 20%. | asked, asking, generative_planner, measures |  |
+| reckoning.stories | 856 | Heaps told of in words: «У Пети было 5 яблок. | asked, hearing, own_talk |  |
 | reckoning.written | 486 | A turn with a line of signs in it («Сколько будет 2 + 3?», «x + 2 = 5, чему равен x?», «S = v * t. | abilities, dialogue_learning, generative_planner, replies |  |
-| reckoning.grid | 410 | A plane of cells to think on (``DEBILGI_THOUGHT_SCENE``): how big a thing is, and where one comes by going. | generative_planner |  |
+| reckoning.grid | 410 | A plane of cells to think on (``DEBILGI_THOUGHT_SCENE``): how big a thing is, and where one comes by going. | generative_planner, measures |  |
 | reckoning.asked | 384 | «Сколько яблок осталось у Пети?» answered from what was told, by heaps (``DEBILGI_THOUGHT_NUMBERS``). | generative_planner, own_talk, semantic_graph, shares and 1 more | shares |
 | reckoning.hearing | 329 | From what the mind read in a line to the amounts told in it (``stories.Told``). | asked, shares, written |  |
+| reckoning.rounds | 314 | What comes after what (``DEBILGI_THOUGHT_TIME``): days, months, seasons, whose turn it is. | generative_planner, hours |  |
 | reckoning.rows | 301 | A long doing done the short way: «1 + 2 + 3 + … + 100». | abilities, grid, written |  |
+| reckoning.measures | 299 | Small and large measures (``DEBILGI_THOUGHT_TIME``): «Сколько секунд в 3 минутах?», «Что дольше, 3 минуты или 200 секунд?». | generative_planner, hours, rounds, shares |  |
 | reckoning.heaps | 280 | What can be done with a heap of things, and what follows from it. | grid, rows, shares, signs and 2 more |  |
+| reckoning.hours | 278 | When and how long (``DEBILGI_THOUGHT_TIME``): points on a line and the lengths between them. | generative_planner |  |
 | reckoning.abilities | 271 | Abilities come to be used by themselves: numbers are shown and something is asked of them. | generative_planner, own_talk, written |  |
 | reckoning.ledgers | 251 | What a word does to the numbers beside it, found from lists alone. | dialogue_learning, generative_planner |  |
 | reckoning.signs | 176 | Signs are one more language for what is done with heaps: «5 - 2 = 3». | written |  |
 
-## (top): 27 modules, 3210 lines
+## play: 16 modules, 3476 lines
+
+| part | lines | what it is for | called by | flags |
+|---|---|---|---|---|
+| play.mind | 510 | A mind for games it is told only the rules of. | blind, other, table, why |  |
+| play.hand | 387 | Driving a pointer: a movement is thrown whole, and gets more exact with every repeat. | **nobody** |  |
+| play.sight | 380 | Following things that have no names, through crossings and out of sight. | carry, chain, follow, hand and 3 more |  |
+| play.reflex | 377 | Acting in time: what to press, how soon, and where it will be when the press gets there. | carry, chain, hand, range |  |
+| play.reasons | 289 | Why a move wins: what on the board it hangs on, told by how things stand to one another. | mind |  |
+| play.blind | 276 | Games where all choose at once, or where not everything is shown. | **nobody** |  |
+| play.player | 240 | The one who plays: watches, keeps in mind what went out of sight, shows a place, learns by it. | **nobody** |  |
+| play.standing | 205 | How well one stands, seen at a glance: by what is on the board, without playing on. | mind |  |
+| play.chain | 189 | Deeds one after another, where only the last is felt: take, bring, let go. | hand |  |
+| play.why | 152 | «Why did you move so?», found out and not made up: what is on the board is taken away thing by thing, and what the move does not outlive is its reason. | table |  |
+| play.causes | 131 | What brings what about, told from what only comes along with it. | room |  |
+| play.reads | 105 | Reads how another player chooses where all choose at once. | blind |  |
+| play.other | 85 | Who sits across the board: what they will do next, and how they go about it. | **nobody** |  |
+| play.habits | 63 | The web of actions: what I see, what I do, what I expect of it. | player, reflex |  |
+| play.myself | 59 | What one knows of oneself: which part of the mind has been right, and where. | mind |  |
+| play.rules | 28 | What a game is to the mind: rules it can ask, and nothing told about how to win. | mind, other, reasons, standing and 1 more |  |
+
+## (top): 29 modules, 3234 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
 | background | 1150 | Scheduled learning, graph maintenance, self-checks and restrained initiative. | bot |  |
-| config | 1127 | Environment-backed application configuration. | addressing, affect, applied, arbitration and 52 more | amend, answer, apart, apply |
+| config | 1144 | Environment-backed application configuration. | addressing, affect, applied, arbitration and 52 more | amend, answer, apart, apply |
 | secret_vault | 395 | Password-encrypted, Git-ignored storage for runtime credentials. | main |  |
 | simulation | 138 | Offline JSONL replay for inspecting the full shadow cognition chain. | **nobody** |  |
 | local_config | 101 | Create a Git-ignored, machine-local configuration file safely. | **nobody** |  |
@@ -250,6 +277,19 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
 | dataset.self_dataset | 1292 | Build a feedback-aware Instruction/Q&A corpus and a growing concept graph. | background, bot, context_gate, dataset and 5 more |  |
+
+## games: 8 modules, 1125 lines
+
+| part | lines | what it is for | called by | flags |
+|---|---|---|---|---|
+| games.chess | 228 | Chess by its rules alone: how each piece goes, check, mate, and when nobody wins. | table |  |
+| games.boards | 226 | Games with turns, by their rules alone; the mind that plays them knows none of these names. | table |  |
+| games.pendulum | 161 | Pendulum, the card game of the bot's owner, by its rules alone. | **nobody** |  |
+| games.follow | 147 | Following games: cups and a ball, and their kin, for ``debilgi.play``. | **nobody** |  |
+| games.range | 135 | A training ground for quickness: lights, choices and moving targets, for ``debilgi.play``. | drive |  |
+| games.carry | 106 | A training ground for carrying: take a thing, bring it to its place, let it go. | **nobody** |  |
+| games.drive | 86 | A training ground for the hand: the same lights and targets, with a pointer that has to be driven there. | carry |  |
+| games.room | 36 | A room of things that set one another off, and nobody tells which. | **nobody** |  |
 
 ## memory: 2 modules, 915 lines
 

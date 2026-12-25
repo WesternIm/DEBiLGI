@@ -63,7 +63,8 @@ async def test_talk(tmp_path, talk, answer):
     assert said == answer
 
 
-async def test_a_second_question_is_not_the_first_one_again(tmp_path):
+async def test_a_second_question_is_not_the_first_one_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_TIME", "0")
     async with harness.OfflineChat(tmp_path / "second.sqlite3") as chat:
         first = await chat.say("Какой день после вторника?")
         second = await chat.say("Какой месяц после марта?")
