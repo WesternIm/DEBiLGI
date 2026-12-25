@@ -1083,7 +1083,9 @@ async def test_learned_question_keeps_reported_past_tense(reactive_service):
     assert diagnostic["content"]["reverse_check"]["passed"]
 
 
-async def test_why_after_sent_unknown_reuses_its_scoped_query(reactive_service):
+async def test_why_after_sent_unknown_reuses_its_scoped_query(
+        reactive_service, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_TAUGHT", "0")  # (it was told of itself nothing)
     service, learning, demonstrate, ask = reactive_service
     from debilgi.language.proposition_memory import PropositionMemory
 
@@ -1278,7 +1280,9 @@ async def test_attribute_ellipsis_binds_the_argument_of_a_delivered_question(rea
         "SELECT 1 FROM language_observed_exchanges WHERE answer_event_id=?", (current.event_id,))
 
 
-async def test_single_unknown_has_a_second_move_from_its_actual_receipt(reactive_service):
+async def test_single_unknown_has_a_second_move_from_its_actual_receipt(
+        reactive_service, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_TAUGHT", "0")  # (it was told of itself nothing)
     from debilgi.language.proposition_memory import PropositionMemory
 
     service, learning, demonstrate, ask = reactive_service
