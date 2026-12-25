@@ -58,6 +58,7 @@ class Step:
 
     told: tuple[tuple[Way, int, int, bool], ...]
     then: tuple[Way, int, int, bool]
+    last: bool = False  # nothing goes on from it
 
 
 def enabled() -> bool:
@@ -103,16 +104,23 @@ def stand_of(thought: ClauseThought) -> tuple[Stand, ConceptArgument, ConceptArg
 
 class Lesson:
     def __init__(self, steps: Iterable[Step], shapes: dict[Way, ClauseThought]) -> None:
-        self.steps = tuple(dict.fromkeys(steps))
+        steps = tuple(dict.fromkeys(steps))
+        self.last = tuple(s for s in steps if s.last)
+        self.steps = tuple(s for s in steps if not s.last)
         self.shapes = shapes  # a way of standing → a thought told so
         self.ways = frozenset(w for s in self.steps for w, *_ in (*s.told, s.then) if w != ANY)
+        doings: dict = defaultdict(set)
+        for way in self.ways:
+            if way.doing != "быть" and self.plain(way) != way:
+                doings[self.plain(way)].add(way.doing)
+        self._whatever_done = frozenset(w for w, of in doings.items() if len(of) >= _FEW)
         self._first: dict = defaultdict(list)
         for step in self.steps:
             for at, (way, *_) in enumerate(step.told):
                 self._first[way].append((step, at))
 
     def also(self, way: Way) -> frozenset[Way]:
-        """The ways that say the same as this one, only not how it stands there («стоит за», «за»)."""
+        """The ways that say the same as this one, with no doing told («стоит за», «за»)."""
         return frozenset({way, *(s.then[0] for s in self.steps if len(s.told) == 1
                                  and s.told[0][0] == way and s.told[0][1:] == s.then[1:]
                                  and s.then[0].word == way.word and s.then[0].role == way.role)})
@@ -120,6 +128,14 @@ class Lesson:
     def plain(self, way: Way) -> Way:
         """The way itself, without how a thing stands there («лежит на»: «на»)."""
         return next((w for w in self.also(way) if w != way and w.doing == "быть"), way)
+
+    def heard(self, way: Way) -> Way | None:
+        """How a thing stands there, told by any doing: shown with so many doings alike, a place
+        holds with any («спит на коробке»: «на коробке»)."""
+        if way in self.ways:
+            return self.plain(way)
+        there = replace(way, doing="быть")
+        return there if there in self._whatever_done else None
 
     def carries(self, way: Way) -> bool:
         """Whether what stands so to a thing goes where that thing goes: it is in the same spot,
@@ -166,6 +182,13 @@ class Lesson:
                     by_one[then.one].append(then)
                     by_other[then.other].append(then)
                     new.append(then)
+        for stand in list(found):
+            for step in self.last:
+                way, one, other, so = step.told[0]
+                if way == stand.way and so == stand.so:
+                    named = {one: stand.one, other: stand.other}
+                    way, one, other, so = step.then
+                    found.setdefault(Stand(way, named[one], named[other], so), found[stand])
         return found
 
 
@@ -193,7 +216,7 @@ def _learnt(path: Path, _changed: int) -> Lesson:
             continue
         told, then = line.split("|")
         read = [read_thoughts(s, perspective="other") for s in (
-            *sentences_of(told), then.lstrip("?! "))]
+            *sentences_of(told), then.lstrip("?!. "))]
         stands = [stand_of(t[0]) if len(t) == 1 else None for t in read]
         if None in stands:
             continue
@@ -206,7 +229,8 @@ def _learnt(path: Path, _changed: int) -> Lesson:
         if then.startswith("?"):
             not_so.append(Step(tuple(before), after))
         else:
-            shown.append(Step(tuple(before), (*after[:3], after[3] and not then.startswith("!"))))
+            shown.append(Step(tuple(before), (*after[:3], after[3] and not then.startswith("!")),
+                              then.startswith(".")))
     return Lesson((*shown, *_with_any(shown, not_so)), shapes)
 
 
@@ -298,14 +322,20 @@ def _of_one(question: ClauseThought, facts: tuple[ClauseThought, ...], known: Le
 def _told(facts: Iterable[ClauseThought], known: Lesson) -> tuple[dict, dict, tuple]:
     """How things are told to stand, the last word on each; the things; and what is so no more."""
     from debilgi.language.aftermath import FOLLOWS
+    from debilgi.language.semantic_graph import proposition_key
 
     told, things, gone = {}, {}, []
     lines: dict[Stand, list[ClauseThought]] = defaultdict(list)  # each time it was told so
     for fact in facts:
         if fact.clause_kind == "statement" and (got := stand_of(fact)) is not None and (
-                got[0].way in known.ways):
+                there := known.heard(got[0].way)) is not None:
             stand, one, other = got
-            stand = replace(stand, way=known.plain(stand.way))
+            if stand.way not in known.ways:
+                if not stand.so:
+                    continue  # («не спит на полке»: it may well be there)
+                fact = replace(fact, evidence=(
+                    *fact.evidence, "guess", f"answer_on:{proposition_key(fact)!r}"))
+            stand = replace(stand, way=there)
             if FOLLOWS in fact.evidence and stand.so and stand not in told:
                 # it was put there: where it was, and what was beside it, is so no more
                 left = [s for s in told if s.one == stand.one or (

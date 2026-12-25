@@ -50,6 +50,8 @@ NOTHING = "-"
 _HOW_MANY = "сколько"
 _SHOWN = 3  # so many requests show what they have in common
 _SAID_OF = "the deed told of"  # «Маша |отдала| 20%. Сколько |отдала| Маша?»
+_NOT_OF = "the ones it did not befall"  # («Сгорело 12%. Сколько |не сгорело|?»)
+_KIND = "what the part is"
 _OF_ELSE = "a part of a thing not named before"  # («8 яблок. Съел половину |торта|.»)
 _WHOLE = "the whole"  # asked how many there are of what a part was told of
 
@@ -814,9 +816,14 @@ def _told_apart(words, values, line) -> list[tuple[str, str, bool]]:
             a = max((n for n in range(v.start) if line[n].text in _STOPS), default=-1)
             b = next((n for n in range(v.end, len(line)) if line[n].text in _STOPS), len(line))
             done |= {t.key for t in line[a + 1:b]}
-    if any(w == _HOW_MANY for w, _ in asked) and any(
-            w in done and sort == "verb" for w, sort in asked):
-        marks.append((_SAID_OF, "mark", True))
+    if any(w == _HOW_MANY for w, _ in asked):
+        for (before, _), (w, sort) in itertools.pairwise(asked):
+            if w in done and sort == "verb":
+                marks.append((_NOT_OF if before == "не" else _SAID_OF, "mark", True))
+                break
+    if thing in done and not any(v.end < len(line) and line[v.end].key == thing for v in values):
+        # («20% деревьев |яблони|. Сколько |яблонь|?»)
+        marks.append((_KIND, "mark", True))
     if any(w in like for w, _ in asked):
         thing = None  # («10% марок старые. Сколько |старых| марок?», «Половину конфет |съели|.»)
     for v in values:  # («20% |деревьев| яблони. Сколько |деревьев|?»)
@@ -835,6 +842,8 @@ class Way_:
     many: int
     signs: frozenset[str] = frozenset()  # what every request of it has and no other one («поровну»)
     tells: frozenset[str] = frozenset()  # what some of them have and no other one («осталось»)
+    one_of: frozenset[str] = frozenset()  # («осталось», «не сгорело»): every request has one of them
+    said: tuple[frozenset[str], ...] = ()  # the words of each request it was learnt from
 
 
 @dataclass
@@ -845,7 +854,7 @@ class Lesson:
 
     def _mark_signs(self, sorts: Mapping[str, str]) -> None:
         def shape(way: Way_) -> str:
-            return re.sub(r"[а-яё']+", "", _shape(way.tree))
+            return _shape(way.tree, plain=True)
 
         every = [(way, shape(way)) for ways in self.ways.values() for way in ways]
         for names, ways in self.ways.items():
@@ -856,7 +865,9 @@ class Lesson:
                     own = {w: met for w, met in way.met.items() if met >= _SHOWN
                            and w not in others and sorts[w] not in {"noun", "letter"}}
                     ways[n] = replace(way, tells=frozenset(own), signs=frozenset(
-                        w for w, met in own.items() if met == way.many and sorts[w] != "mark"))
+                        w for w, met in own.items() if met == way.many and sorts[w] != "mark"),
+                        one_of=frozenset(own) if all(own.keys() & of for of in way.said)
+                        else frozenset())
 
     def _always(self, percent: bool) -> set[str]:
         """The words that no request answered so was ever told without («процент»)."""
@@ -866,7 +877,8 @@ class Lesson:
 
     def way_of(self, request: Request) -> Way_ | None:
         words = {w for w, *_ in request.words}
-        ways = [w for w in self.ways.get(request.names, ()) if w.signs <= words]
+        ways = [w for w in self.ways.get(request.names, ()) if w.signs <= words and (
+            not w.one_of or w.one_of & words)]
         if not ways or _tells_more(request, ways):
             return None
         idle, times = self.idle.get(request.names, (Counter(), 0))
@@ -898,9 +910,14 @@ class Lesson:
                           for w, sort, _ in request.words) else None
 
 
-def _shape(tree: Tree) -> str:
-    return tree.name if tree.way is None else (
-        f"({_shape(tree.left)} {id(tree.way)} {_shape(tree.right)})")
+def _shape(tree: Tree, plain: bool = False) -> str:
+    """``plain``: whichever number is which, and whichever stands first where that is the same."""
+    if tree.way is None:
+        return re.sub(r"[а-яё']+", "", tree.name) if plain else tree.name
+    sides = [_shape(tree.left, plain), _shape(tree.right, plain)]
+    if plain and tree.way(2, 3) == tree.way(3, 2):
+        sides.sort()
+    return f"({sides[0]} {id(tree.way)} {sides[1]})"
 
 
 _TELLING = frozenset({"adjective", "participle"})
@@ -956,7 +973,7 @@ def learn(signs: Signs, cases: Iterable[tuple[str, str]]) -> Lesson:
                 break  # one request would do with many a way
             self.ways.setdefault(names, []).append(Way_(
                 best, fit[0][2], Counter(w for r, *_ in fit for w in {w for w, *_ in r.words}),
-                len(fit)))
+                len(fit), said=tuple(frozenset(w for w, *_ in r.words) for r, *_ in fit)))
             left = [case for case in left if case not in fit]
     self._mark_signs({w: sort for shown in groups.values() for r, *_ in shown
                       for w, sort, _ in r.words})
@@ -1089,7 +1106,9 @@ def _may_be_no_sum(said: str) -> bool:
 def _bids(request: Request) -> bool:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
-    first = next((t for t in tokens(request.line) if t.kind == "word"), None)
+    # («Число 21 составляет 30% числа. |Найдите| это число.»: the last sentence bids)
+    last = re.split(r"(?<=[.!?])\s+(?=[^\W\d_])", request.line.strip())[-1]
+    first = next((t for t in tokens(last) if t.kind == "word"), None)
     return first is not None and any(
         r.part_of_speech == "verb" and (r.mood == "imperative" or "INFN" in r.grammemes)
         for r in DEFAULT_MORPHOLOGY.parse_word(first.text.casefold()))

@@ -503,6 +503,9 @@ def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
     case = place.case or "nominative"
 
     preposition = thing.preposition if place.preposition == "=" else place.preposition
+    if of.get("elided") and preposition:  # («Книгу забрали.»: now it is said, «у кого-то»)
+        number = "singular"
+        thing = replace(thing, head=replace(thing.head, features=(("number", number),)))
 
     def form(word):
         if case == "nominative" and serves_as_heard(word, case, number):

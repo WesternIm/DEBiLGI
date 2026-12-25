@@ -2745,9 +2745,10 @@ def _on_the_grid(asked: str, before: list[str]) -> str | None:
     if not thought_scene_enabled():
         return None
     from debilgi.language import ends
-    from debilgi.reckoning import grid
+    from debilgi.reckoning import boxes, grid
 
-    return grid.answered(asked, before) or ends.answered(asked, before)
+    return boxes.answered(asked, before) or grid.answered(asked, before) or ends.answered(
+        asked, before)
 
 
 def _unsure_word(context: ReplyContext) -> str:
