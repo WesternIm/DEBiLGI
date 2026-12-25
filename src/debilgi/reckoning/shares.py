@@ -49,6 +49,7 @@ NOTHING = "-"
 _HOW_MANY = "сколько"
 _SHOWN = 3  # so many requests show what they have in common
 _SAID_OF = "the deed told of"  # «Маша |отдала| 20%. Сколько |отдала| Маша?»
+_OF_ELSE = "a part of a thing not named before"  # («8 яблок. Съел половину |торта|.»)
 _WHOLE = "the whole"  # asked how many there are of what a part was told of
 
 
@@ -801,6 +802,10 @@ def _told_apart(words, values, line) -> list[tuple[str, str, bool]]:
     like = {w for w, sort, asked in words if sort in {*_TELLING, "verb"} and not asked}
     done = set()  # the deeds a part was told of
     for v in values:
+        if v.name == "%" and len(values) > 1 and v.end < len(line):
+            of = line[v.end]
+            if _sort(of) == "noun" and sum(t.key == of.key for t in line) == 1:
+                marks.append((_OF_ELSE, "mark", True))
         if v.name == "%":
             a = max((n for n in range(v.start) if line[n].text in _STOPS), default=-1)
             b = next((n for n in range(v.end, len(line)) if line[n].text in _STOPS), len(line))
