@@ -1,0 +1,13 @@
+# Surface forms only. Slots are filled from the competing observations.
+alternatives|{} или {}
+check|{} {} {}?
+guess|Наверное, {}.
+True|да
+False|нет
+conflict|В примерах есть противоречие. Какое утверждение верно?
+distinction|Чем отличаются {} и {}?
+criterion|На что здесь ориентироваться — {}?
+uncovered|Для такого сочетания у меня нет примера.
+grounds|Я сравнил твои примеры. {} Это основание для предположения, а не доказательство.
+confirm|Ты хочешь выбрать между вариантами «{}»?
+goals|Что сравнить — {}?

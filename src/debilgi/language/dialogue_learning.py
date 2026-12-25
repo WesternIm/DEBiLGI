@@ -4844,6 +4844,10 @@ class DialogueStructureLearning:
             shown = (who_saw.why(told) if thought_others_enabled() else None) or (
                 ledgers.why(told) if thought_numbers_enabled() else None) or (
                     frames.why(told) if thought_frames_enabled() else None)
+            if shown is None and told and thought_frames_enabled():
+                from debilgi.language.adaptive_context import grounds
+
+                shown = grounds(told, prior["response_text"])
             if shown is not None:
                 claim = as_answer(shown)
                 return DerivedPlan(
