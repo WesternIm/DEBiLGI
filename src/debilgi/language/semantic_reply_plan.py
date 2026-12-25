@@ -13,39 +13,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
-EXPRESS_LACK_OF_UNDERSTANDING = "express_lack_of_understanding"
-REQUEST_CLARIFICATION = "request_clarification"
-
-_CLARIFICATION_ALLOWED_LEMMAS = frozenset(
-    {
-        "быть",
-        "в",
-        "вы",
-        "его",
-        "иметь",
-        "мочь",
-        "мысль",
-        "не",
-        "непонятно",
-        "он",
-        "понимать",
-        "понять",
-        "пояснить",
-        "про",
-        "разобраться",
-        "сообщение",
-        "смысл",
-        "ты",
-        "уточнить",
-        "что",
-        "это",
-        "этот",
-        "я",
-    }
-)
-_UNDERSTANDING_LEMMAS = frozenset({"понимать", "понять", "разобраться"})
-_CLARIFICATION_LEMMAS = frozenset({"пояснить", "уточнить", "объяснить"})
-
 
 @dataclass(frozen=True, slots=True)
 class Proposition:

@@ -26,6 +26,8 @@ _EXPLICIT_ENDINGS = {
     "спасибо, все",
     "закрываем тему",
 }
+
+
 @dataclass(frozen=True, slots=True)
 class ConversationState:
     conversation_id: str
@@ -119,34 +121,6 @@ class ConversationRepository:
         )
         return await self._state_from_row(row) if row else None
 
-    async def contextual_summaries(
-        self, guild_id: int, channel_id: int, topics: tuple[str, ...], limit: int = 3
-    ) -> tuple[str, ...]:
-        active = await self.active(guild_id, channel_id)
-        summaries: list[str] = []
-        if active and active.current_summary:
-            summaries.append(active.current_summary)
-        rows = await self._database.fetchall(
-            """SELECT summary, main_topic, development_path_json
-               FROM language_conversation_episodes
-               WHERE guild_id = ? ORDER BY ended_at DESC LIMIT 100""",
-            (guild_id,),
-        )
-        topic_set = set(topics)
-        ranked: list[tuple[int, int, str]] = []
-        for index, row in enumerate(rows):
-            text = str(row["summary"])
-            terms = set(topic_keys(f"{row['main_topic'] or ''} {text}"))
-            ranked.append((len(topic_set & terms), -index, text))
-        for overlap, _, text in sorted(ranked, reverse=True):
-            if topic_set and overlap == 0:
-                continue
-            if text not in summaries:
-                summaries.append(text)
-            if len(summaries) >= max(1, limit):
-                break
-        return tuple(summaries)
-
     async def close_stale(self, now: datetime | None = None) -> int:
         moment = now or datetime.now(UTC)
         rows = await self._database.fetchall(
@@ -170,20 +144,6 @@ class ConversationRepository:
         if state is None:
             return None
         return await self._consolidate(state.conversation_id, now or datetime.now(UTC))
-
-    async def prune_episodes(self, guild_id: int, max_episodes: int = 5_000) -> int:
-        """Bound episodic growth while keeping the most recent and important memories."""
-
-        cursor = await self._database.execute(
-            """DELETE FROM language_conversation_episodes
-               WHERE guild_id = ? AND episode_id NOT IN (
-                   SELECT episode_id FROM language_conversation_episodes
-                   WHERE guild_id = ?
-                   ORDER BY importance_score DESC, ended_at DESC LIMIT ?
-               )""",
-            (guild_id, guild_id, max(1, max_episodes)),
-        )
-        return cursor.rowcount
 
     async def _upsert_turn(self, event: Event, content: str) -> None:
         assert event.channel_id is not None

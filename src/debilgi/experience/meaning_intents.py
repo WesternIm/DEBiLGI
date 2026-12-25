@@ -176,9 +176,6 @@ REPORT_SCOPE = "report"
 _COUNTER_ACTS = frozenset({"slot_question", "reciprocal_question", "check_condition"})
 _COUNTER_OPERATIONS = frozenset({"curiosity", "repair", "ask_unbound_variable"})
 _PLAY_ACTS = frozenset({"mirror_amusement", "retort"})
-# reactions of the person to a move: «pressed» left the demand open (weighed already as `unclosed`),
-# «laughed», «hostile» (hostility cues), «rejected» (explicit rejection / correction), «continued»
-RECEPTIONS = ("pressed", "laughed", "hostile", "rejected", "continued", "answered", "evaded")
 # a move taken at face value («serious»: an answer, or the honest limit) is not meant to be laughed
 # at; no move is meant to be met with hostility or rejection
 _UNWELCOME = frozenset({"hostile", "rejected", "evaded"})

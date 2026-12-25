@@ -159,17 +159,6 @@ Discord gateway
 на явный вопрос наиболее подходящий сохранённый факт получает приоритет над случайным
 продолжением Маркова.
 
-Локальный фундаментальный урок можно безопасно и повторяемо прогнать командой:
-
-```powershell
-.\.venv\Scripts\python.exe .\scripts\train_foundation.py
-```
-
-Перед изменением активной базы скрипт создаёт SQLite-backup. Он обучает базовым связям
-между исполнителями, действиями, объектами, признаками, местом, отрицанием, порядком и
-простыми последствиями. Повторный запуск добавляет только отсутствующую часть урока.
-Проверка без записи и без новой резервной копии запускается с `--evaluate-only`.
-
 ### Discourse Memory
 
 Разговорная память хранит не только текст, но и положение реплики в диалоге: автора,
@@ -351,39 +340,6 @@ DEBILGI_SEMANTIC_CONSULTANT_TIMEOUT_SECONDS=45
 
 Команда `/debilgi reactions` показывает количество реакций, динамических смесей, моделей
 отношений и последние `blend_id` с уверенностью.
-
-### Dialogue curriculum
-
-The local conversational foundation contains linked multi-turn scenes rather than isolated
-response templates. It covers clarification, uncertainty, agreement and disagreement with
-reasons, refusal with alternatives, approval, curiosity, mixed reactions, correction,
-topic changes, humour and multi-user addressee tracking. Install it into the active local
-database with:
-
-```powershell
-.\.venv\Scripts\python.exe scripts\train_dialogue_curriculum.py
-```
-
-Этот архивный корпус остаётся источником языковых наблюдений. Для выбора социального хода
-используется `train_social_reasoning.py`: он обучает структурным политикам и не добавляет
-авторские ответы в память.
-
-### Symbolic language-layer curriculum
-
-После фундаментального и диалогового курсов отдельный локальный курс обучает использованию
-буквенного Маркова, эталонного и личного словаря, многозначности, явного незнания,
-ограниченного любопытства, предречевого плана, причинного summary, консолидации разговоров и
-карантина неологизмов. На этом ноутбуке он запускается через второе окружение:
-
-```powershell
-.\.venv-admin\Scripts\python.exe scripts\train_language_layer.py
-```
-
-Курс идемпотентен, использует отдельный диапазон Discord ID и перед изменением активной БД
-создаёт SQLite-backup. `--evaluate-only` проверяет словарь, морфологию, буквенную модель и
-контрольные ответы без записи. Для точного ранее изученного вопроса используется полный
-проверенный ответ из локальной archive-пары; для перефразированного вопроса остаются
-retrieval, семантическая память, предречевой план и генерация.
 
 ### Internal reflection
 
