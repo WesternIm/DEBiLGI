@@ -131,7 +131,9 @@ async def test_raw_dialogue_can_license_intransitive_action_but_rejection_vetoes
     ("что я покупаю?", "что ты покупаешь"),
     ("что Петя делал вчера?", "петя"),
 ])
-def test_unknown_is_a_scoped_assertion_even_when_intent_experience_is_below_point65(text, focus):
+def test_unknown_is_a_scoped_assertion_even_when_intent_experience_is_below_point65(
+        text, focus, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_TAUGHT", "0")  # (it was told what it does: it learns)
     q = event(1, text)
     c = ReplyContext(prompt=q.meaning.text, input_meaning=q.meaning,
                      claim_result=Unknown(query_from_event(q)))
