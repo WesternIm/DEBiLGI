@@ -70,10 +70,13 @@ def aside(learn: Callable) -> Callable:
 
     @wraps(learn)
     def learning(*args, **named):
+        from debilgi.language import reading_budget
+
         turn, since = _TURN.get(), time.monotonic()
         token = _TURN.set(None)
         try:
-            return learn(*args, **named)
+            with reading_budget.shared_lesson():
+                return learn(*args, **named)
         finally:
             _TURN.reset(token)
             if turn is not None:

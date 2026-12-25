@@ -92,12 +92,13 @@ class Unread(Exception):
 class Budget:
     until: float
     rejected: bool = False
+    allow_shared_lessons: bool = False
 
     @classmethod
     def start(cls, text):
         now = monotonic()
         duration = min(allowance(text), thinking.seconds())
-        return cls(now + duration, duration <= 0)
+        return cls(now + duration, duration <= 0, duration == WINDOW)
 
     def exhausted(self):
         if monotonic() >= self.until:
@@ -122,3 +123,20 @@ def check():
     budget = _ACTIVE.get()
     if budget is not None and budget.exhausted():
         raise Unread
+
+
+@contextmanager
+def shared_lesson():
+    """A fixed lesson reads no user text. Never extend a shortened deadline."""
+    budget = _ACTIVE.get()
+    if budget is None or not budget.allow_shared_lessons:
+        yield
+        return
+    check()
+    start = monotonic()
+    token = _ACTIVE.set(None)
+    try:
+        yield
+    finally:
+        _ACTIVE.reset(token)
+        budget.until += monotonic() - start

@@ -33,3 +33,23 @@ def test_shared_book_can_change_between_readings(monkeypatch):
         first = heard_forms.ready()
         assert heard_forms.ready() is first
     assert heard_forms.ready() is not first
+
+
+def test_shared_lessons_do_not_extend_a_short_budget(monkeypatch):
+    now = 0
+    monkeypatch.setattr(reading_budget, "monotonic", lambda: now)
+    monkeypatch.delenv(thinking.ENV_SECONDS, raising=False)
+
+    @thinking.aside
+    def lesson():
+        nonlocal now
+        now += 6
+
+    with reading_budget.reading(reading_budget.Budget.start("Маша вышла.")):
+        lesson()
+        reading_budget.check()
+    monkeypatch.setenv(thinking.ENV_SECONDS, "0.2")
+    with reading_budget.reading(reading_budget.Budget.start("Маша вышла.")):
+        lesson()
+        with pytest.raises(reading_budget.Unread):
+            reading_budget.check()
