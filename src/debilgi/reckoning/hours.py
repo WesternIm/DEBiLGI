@@ -19,6 +19,7 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.reckoning import measures, rounds
 from debilgi.reckoning.measures import lemma, names, number
 
@@ -251,6 +252,7 @@ def lesson() -> tuple[Lesson, Times] | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(measured: Path, following: Path, asked: Path, *_changed: int):
     times = Times((*measures._lines(measured), *measures._lines(following)))
     return learn((tuple(line.rsplit("|", 1)) for line in measures._lines(asked)), times), times

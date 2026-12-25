@@ -22,6 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from debilgi.language import thinking
 from debilgi.reckoning.measures import _TOKEN, _lines, lemma, names, number
 
 ENV_LESSON = "DEBILGI_ROUNDS_LESSON"
@@ -250,6 +251,7 @@ def lesson() -> tuple[Lesson, tuple[str, ...]] | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(told: Path, asked: Path, *_changed: int) -> tuple[Lesson, tuple[str, ...]]:
     lines = tuple(_lines(told))
     return learn(_lines(asked), lines)[0], lines

@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -206,6 +207,7 @@ def lesson() -> Lesson | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> Lesson:
     from debilgi.language.semantic_graph import read_thoughts
     from debilgi.language.unread_parts import sentences_of

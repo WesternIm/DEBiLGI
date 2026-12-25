@@ -27,6 +27,7 @@ from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.language.grammar import role
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.unread_parts import sentences_of
@@ -160,6 +161,7 @@ def lesson_path() -> Path:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(path: Path, _changed: int) -> Lesson:
     joins, asks, never = set(), set(), set()
     anything = frozenset({"nominative", "accusative", "instrumental"})

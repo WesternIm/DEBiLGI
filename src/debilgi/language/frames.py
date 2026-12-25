@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from debilgi.language import thinking
 from debilgi.reckoning.measures import _lines, lemma, names
 
 ENV_LESSON = "DEBILGI_FRAMES_LESSON"
@@ -200,6 +201,7 @@ def lesson() -> tuple[Lesson, tuple[str, ...]] | None:
 
 
 @lru_cache(maxsize=2)
+@thinking.aside
 def _learnt(asked: Path, told: Path, *_changed: int) -> tuple[Lesson, tuple[str, ...]]:
     return learn(tuple(line.split("|")) for line in _lines(asked)), tuple(_lines(told))
 
