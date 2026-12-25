@@ -223,6 +223,20 @@ def _as_a_name(thought: ClauseThought) -> ClauseThought:
             SemanticDependency("predicate_complement", bare(name))))
 
 
+def _of_someone_new(context) -> ClauseThought | None:
+    """«Пришёл Дарбу?»: a new word in it is someone's name, and it is not asked of the agent."""
+    from debilgi.language.own_talk import new_names, new_words
+    from debilgi.language.semantic_graph import read_thoughts
+
+    text = getattr(context, "written_prompt", "") or getattr(context, "prompt", "")
+    if not (new := new_words(text) | new_names(text)):
+        return None
+    asked = [t for t in read_thoughts(text, perspective="user") if t.clause_kind == "question"]
+    return asked[0] if len(asked) == 1 and any(
+        d.role == "subject" and d.argument.head.surface.casefold() in new
+        for d in asked[0].dependencies) else None
+
+
 def read_whole_question(context) -> ClauseThought | None:
     """(``DEBILGI_THOUGHT_ANSWER``) The one question the thought reader reads whole in the turn
     about a person other than the agent: the asker («Откуда я?»), someone they speak of («А
@@ -482,6 +496,9 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
 
     if whole is not None and whose.asked(whole):
         goal = replace(goal, question_word=whose.WHOSE)
+    of_another = None if goal.question_word or question is not None and any(
+        d.role == "subject" and d.argument.head.lemma != "я"
+        for d in question.dependencies) else _of_someone_new(context)
     whole = whole if goal.question_word else None
     asked_word = next((d.argument.head.lemma for d in whole.dependencies
                        if d.role == whole.focus_role), None) if whole is not None else None
@@ -498,6 +515,8 @@ def knowledge_limit_plan(context: ReplyContext) -> DerivedPlan | None:
         # cannot take it whole, or loses the asked word; the thought reader holds both. What is
         # not known is that question, retold as it reads it
         question = whole
+    if of_another is not None:
+        question, read_whole = of_another, True
     from debilgi.language.being import asked_whole
     from debilgi.language.no_doer import nobodys
     from debilgi.language.scales import asked_whole as asked_of_order
@@ -2010,6 +2029,16 @@ def plan_from_evidence(
         planned = replace(planned, proposals=tuple(
             p for p in planned.proposals if p.operation != "retrieve_proposition"
             or _tells_a_number(p.plan.claim)))
+    if asks and thought_asking_enabled() and _of_them_all(context):
+        planned = replace(planned, proposals=tuple(
+            p for p in planned.proposals if p.operation != "retrieve_proposition"))
+    if asks and (new := _of_someone_new(context)) is not None:
+        # («Зелибо спит?» is not answered by «Рома спит»)
+        who = next(d.argument.head.lemma for d in new.dependencies if d.role == "subject")
+        planned = replace(planned, proposals=tuple(
+            p for p in planned.proposals if p.operation != "retrieve_proposition" or any(
+                who in {d.argument.head.lemma, d.argument.head.surface.casefold()}
+                for d in p.plan.claim.dependencies)))
     if not any(p.plan.status == "inform" for p in planned.proposals) and (
             shown := _plan_shown(context, goal)):
         objective = planned.objective if planned.objective.kind in {"slot", "polar"} else replace(
@@ -2024,6 +2053,14 @@ def _wants_a_number(context: ReplyContext) -> bool:
 
     asked = read_thoughts(context.written_prompt or context.prompt, perspective="user")
     return len(asked) == 1 and asked[0].clause_kind == "question" and asks_how_many(asked[0])
+
+
+def _of_them_all(context: ReplyContext) -> bool:
+    """«Сколько всего яблок?»: what one of them has does not say it."""
+    from debilgi.reckoning import listed
+
+    return listed.asks_of_all(context.written_prompt or context.prompt, [
+        text for _, text in context.own_lines])
 
 
 def _tells_a_number(claim: ClauseThought) -> bool:
@@ -2698,13 +2735,13 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное") -> str | None:
     """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
     from debilgi.language import taught
-    from debilgi.reckoning import abilities, ledgers
+    from debilgi.reckoning import abilities, ledgers, listed
     from debilgi.reckoning.written import answered, recalled
 
     return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
         asked) or abilities.answered(asked, dialogue) or (
-            _in_shares(asked, own)) or _on_the_grid(asked, own) or _in_time(
-                asked, own) or _in_frames(asked, own) or ledgers.answered(asked, own, hedge)
+            _in_shares(asked, own) or listed.answered(asked, own)) or (
+                _on_the_grid(asked, own)) or _in_time(asked, own) or _in_frames(asked, own) or ledgers.answered(asked, own, hedge)
 
 
 def _in_shares(asked: str, before: list[str]) -> str | None:
@@ -3216,7 +3253,8 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return replace(as_answer(text), confidence=0.7, evidence=("shown", at))
 
     shown = f"«{line.strip().rstrip('.!…')}»"
-    claim = told(f"Ты написал {shown}." if clear else (
+    # (shown is not answered: that comes first)
+    claim = told(f"Точно не знаю. Ты написал {shown}." if clear else (
         f"Точно не знаю. Может быть, ответ тут: {shown}."))
     plan = MessagePlan(goal, claim)
     if (piece := pointed.piece(asked, line)) is not None:

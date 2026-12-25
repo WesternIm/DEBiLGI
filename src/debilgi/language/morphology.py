@@ -143,6 +143,7 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
 
 
 # words everybody knows, one for each common way a thing changes: a new word goes as one of them
+_UNCHANGING_LIKE = "кенгуру"
 _DECLINED_LIKE = ("волк", "знак", "слон", "стол", "врач", "нож",
                   "собака", "книга", "корова", "монета", "груша")
 _VOWELS = "аеёиоуыэюяьъй"
@@ -394,14 +395,16 @@ class RussianMorphology:
         return self._analyzer is not None and self._analyzer.word_is_known(normalize_word(word))
 
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
+        from debilgi.language.own_talk import UNCHANGING, is_told, lemma_told, taken_for
+
+        said = normalize_word(word)
+        if (taken := taken_for(said)) and taken[0] == UNCHANGING:
+            return self._unchanging(said, name=taken[1:2].isupper())
         # what the book of talk says is not cached with the dictionary: it may be read anew
         readings = self._parse_word(word)
         if readings and readings[0].corrected_form and not self._is_used(readings[0]):
             readings = self._parse_word(word, corrected=False)
         if readings and not readings[0].is_known and not readings[0].corrected_form:
-            from debilgi.language.own_talk import is_told, lemma_told, taken_for
-
-            taken = taken_for(said := normalize_word(word))
             if taken or is_told(said):
                 lemma = taken.casefold() if taken else lemma_told(said)
                 readings = tuple(r for r in self._guessed(said) if lemma in {None, r.lemma})
@@ -409,9 +412,22 @@ class RussianMorphology:
                     readings = tuple(
                         replace(r, grammemes=r.grammemes | {"Name"}) for r in readings
                         if r.animacy == "animate" and r.number == "singular") or readings
+                if not readings:  # («зелибо»: the end of no form of anything)
+                    return self._unchanging(said) if said[-1] in _VOWELS else self._parse_word(
+                        word)
                 sure = sum(r.score for r in readings) or 1.0
                 return tuple(replace(r, is_known=True, score=r.score / sure) for r in readings)
         return _likelier_doing(readings)
+
+    def guessed(self, word: str) -> tuple[MorphologicalReading, ...]:
+        """All that the end of a word no dictionary has may say."""
+        return self._parse_word(normalize_word(word), corrected=False)
+
+    def _unchanging(self, word: str, name: bool = False) -> tuple[MorphologicalReading, ...]:
+        """A new word that has one form, as «кенгуру» has."""
+        return tuple(replace(r, surface_form=word, lemma=word, grammemes=(
+            r.grammemes | {"Name"} if name else r.grammemes))
+            for r in self._parse_word(_UNCHANGING_LIKE) if r.number == "singular" or not name)
 
     def guessed_lemmas(self, word: str, form: tuple[str, str] | None = None) -> tuple[str, ...]:
         """What a word no dictionary has may be a form of; of this case and number, if given."""

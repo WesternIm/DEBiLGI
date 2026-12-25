@@ -511,6 +511,8 @@ def _fits(asked: Sequence[str], told: Iterable[str], known: Lesson) -> Told | No
     """What a description fits: the told line has all of it on one side, and what it is on the
     other."""
     asked = _content(asked, known)
+    if not any(DEFAULT_MORPHOLOGY.knows(w.casefold()) for w in asked):
+        return None  # («Переведи u-na-ka-na-si»: not a word of it is known, nor what is asked)
     for line in reversed(list(told)):
         words = _words(line)
         if len(words) <= len(asked) or _speaks_of_us(words):
@@ -562,6 +564,8 @@ def _goes_further(asked: Sequence[str], told: Iterable[str], known: Lesson,
                   loose: frozenset[str] = frozenset()) -> Told | None:
     """The told line that says the same, word for word, and one thing more."""
     asked = [w for w in asked if w not in _DASH]
+    if not any(DEFAULT_MORPHOLOGY.knows(w.casefold()) for w in asked):
+        return None  # («Переведи u-na-ka-na-si»: not a word of it is known, nor what is asked)
     for line in reversed(list(told)):
         words = [w for w in _words(line)]
         if len(words) <= len(asked) or _speaks_of_us(words):
