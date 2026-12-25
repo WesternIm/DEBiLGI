@@ -21,6 +21,38 @@ _PARTS = re.compile(r"[^\W\d_]+|\d+|[^\s]")
 _MENTION = re.compile(r"<@!?\d{1,20}>")
 
 
+_RUN_LIMIT = 48
+_RUN = re.compile(r"\S+")
+
+
+def with_gaps(text: str) -> tuple[str, int]:
+    """Keep sentence boundaries and a single gap for each opaque run.
+
+    Discord can attach the first word directly to the addressing mention.
+    If there is no surrounding language, leave the input to the noise guard.
+    """
+    if len(text) < _RUN_LIMIT:
+        return text, 0
+    gaps = 0
+
+    def replace_run(match):
+        nonlocal gaps
+        run = match.group()
+        mention = _MENTION.match(run)
+        prefix = mention.group() if mention else ""
+        body = run[len(prefix) :]
+        if len(body) < _RUN_LIMIT:
+            return run
+        gaps += 1
+        ending = body[-1] if body[-1] in ".!?,;:" else ""
+        return prefix + "…" + ending
+
+    projected = _RUN.sub(replace_run, text)
+    if not gaps or not any(c.isalpha() for c in projected):
+        return text, 0
+    return projected, gaps
+
+
 def readable(payload) -> bool:
     """Apply the same admission check on history and replay as on first sight."""
     return allowance(str(payload.get("content") or "")) > 0
@@ -37,7 +69,7 @@ def allowance(text: str) -> float:
         return WINDOW
     parts = _PARTS.findall(text)
     longest = max(map(len, text.split()), default=0)
-    if longest >= 48:
+    if longest >= _RUN_LIMIT:
         return 0.0
     if len(parts) < 12 and longest <= 24:
         return WINDOW

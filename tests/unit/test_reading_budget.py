@@ -53,3 +53,10 @@ def test_shared_lessons_do_not_extend_a_short_budget(monkeypatch):
         lesson()
         with pytest.raises(reading_budget.Unread):
             reading_budget.check()
+
+
+def test_only_the_unread_runs_become_gaps():
+    unknown = "а" * 50
+    text = f"<@23>Глянь {unknown}. Что это? И {unknown}!"
+    assert reading_budget.with_gaps(text) == ("<@23>Глянь …. Что это? И …!", 2)
+    assert reading_budget.with_gaps(unknown) == (unknown, 0)

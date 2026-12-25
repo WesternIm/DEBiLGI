@@ -389,21 +389,26 @@ class SafeMentionReplyService:
                     event, upstream_failure=upstream_failure
                 )
                 reading_budget.check()
+                if result is None and event.payload.get("unread_fragments"):
+                    return self._reading_notice(event, "Не удалось разобрать часть сообщения.")
                 return result
             finally:
                 HEARD_ISLANDS.reset(token)
         except reading_budget.Unread:
-            if (not self.enabled or event.payload.get("bot_mentioned") is not True
-                    or event.payload.get("author_is_bot") is True):
-                return None
-            intent = self._direct_reply_intent(event)
             text = ("Не успел додумать до конца." if thinking.seconds() <= 0
                     else "Не получилось прочитать сообщение.")
-            return PreparedReply(
-                text=text, intent_id=intent.intent_id, tokens=tokenize(text),
-                genome_signature=self._expression_engine.express(intent).genome_signature,
-                candidate_count=0, fallback=True, response_source="unread",
-            )
+            return self._reading_notice(event, text)
+
+    def _reading_notice(self, event: Event, text: str) -> PreparedReply | None:
+        if (not self.enabled or event.payload.get("bot_mentioned") is not True
+                or event.payload.get("author_is_bot") is True):
+            return None
+        intent = self._direct_reply_intent(event)
+        return PreparedReply(
+            text=text, intent_id=intent.intent_id, tokens=tokenize(text),
+            genome_signature=self._expression_engine.express(intent).genome_signature,
+            candidate_count=0, fallback=True, response_source="unread",
+        )
 
     async def _prepare_guaranteed_reply(
         self, event: Event, *, upstream_failure: str | None = None

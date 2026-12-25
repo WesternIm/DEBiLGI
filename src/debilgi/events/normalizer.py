@@ -34,6 +34,14 @@ def normalize_message_created(
     attachments: Iterable[Mapping[str, Any]] = (),
 ) -> Event:
     event_type = EventType.MESSAGE_REPLIED if reply_to_message_id else EventType.MESSAGE_CREATED
+    extra = {}
+    if not author_is_bot:
+        from debilgi.language.reading_budget import with_gaps
+
+        projected, gaps = with_gaps(content)
+        if gaps:
+            extra = {"original_content": content, "unread_fragments": gaps}
+            content = projected
     short_act = None if author_is_bot else detect_short_speech_act(content)
     return Event(
         event_id=f"discord:message:{message_id}",
@@ -44,6 +52,7 @@ def normalize_message_created(
         event_type=event_type,
         timestamp=created_at,
         payload={
+            **extra,
             "message_id": message_id,
             "content": content,
             "author_is_bot": author_is_bot,
