@@ -124,6 +124,31 @@ def _asks(words: list[str]):
     return None
 
 
+def _called(words: list[str], thing: _Thing) -> str | None:
+    """How the thing is called when named alone («проприетарную систему OpenTV» → «проприетарная
+    система OpenTV»); ``None`` where some word of it has no such form."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    noun = next((r for r in _reads(words[thing.head]) if r.part_of_speech == "noun" and (
+        r.case, r.number) in thing.cases), None)
+    if noun is None or noun.number is None:
+        return None
+    named = []
+    for word in words[thing.a:thing.head + 1]:
+        own = noun if word is words[thing.head] else next((
+            r for r in _reads(word) if r.part_of_speech in {"adjective", "participle"}
+            and (r.case, r.number) in thing.cases), None)
+        if own is None:
+            return None
+        form = DEFAULT_MORPHOLOGY.inflect(own.lemma, case="nominative", number=noun.number, **(
+            {"gender": noun.gender} if own is not noun and noun.gender
+            and noun.number == "singular" else {}))
+        if form is None:
+            return None
+        named.append(form[:1].upper() + form[1:] if word[0].isupper() else form)
+    return " ".join(named)
+
+
 def undergone(question: str, line: str) -> bool:
     """The deed asked of is told in the line of the one it was done to («была похищена»)."""
     asked = {r.lemma for w in _TOKEN.findall(question) for r in _reads(w.casefold())[:1]
@@ -152,6 +177,9 @@ def told(question: str, line: str) -> str | None:
     def text(a: int, b: int) -> str:
         return line[spans[a][0]:spans[b - 1][1]]
 
+    def more(thing: _Thing) -> str:
+        return " " + text(thing.head + 1, thing.b) if thing.b > thing.head + 1 else ""
+
     if of is not None:
         kind = _lemma(of.casefold())[0]
         own = {text(t.a, t.b).casefold(): t for t in things
@@ -163,13 +191,17 @@ def told(question: str, line: str) -> str | None:
             if before and thing.before != before and "nominative" not in {
                     c for c, _ in thing.cases}:
                 return None  # («между какими …» is not asked of «соединений свинца»)
+            if before is None and "nominative" not in {c for c, _ in thing.cases} and (
+                    name := _called(words, thing)) is not None:
+                return name + more(thing)
             return (f"{thing.before} " if before and thing.before == before else "") + text(
                 thing.a, thing.b)
         return None
+    by = False
     if undergone(question, line):
         # («Кто похитил Аню?», «Аня была похищена разбойниками»: who did it stands as the tool)
         if cases <= {"nominative"}:
-            cases = {"instrumental"}
+            cases, by = {"instrumental"}, True
         elif before is None and "accusative" in cases:
             cases = {"nominative"}
     fit = [t for t in things if not any(said[k] for k in range(t.a, t.b))
@@ -183,6 +215,9 @@ def told(question: str, line: str) -> str | None:
     for t in fit:
         if t.a == upto + 1 and words[upto].casefold() in _JOIN and t.before is None:
             upto = t.b
+    if by and upto == one[0].b and (
+            name := _called(words, one[0])) is not None:
+        return name + more(one[0])  # («разбойниками» did it: «разбойники»)
     return (f"{before} " if before else "") + text(one[0].a, upto)
 
 
