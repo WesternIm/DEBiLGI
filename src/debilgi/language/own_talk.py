@@ -109,12 +109,32 @@ def taken_for(word: str) -> str | None:
 UNCHANGING = "="  # (before what a word is taken for: it has this one form, as «кофе» has)
 
 
+_OF_MANY = re.compile(r"(?<!\w)(?:все|некоторые|многие)\s+([а-яё]{4,}ы|[а-яё]{4,}и)\s+"
+                      r"(?:это\s+|[—–-]\s+)?(?:не\s+)?([а-яё]+)")
+
+
+def _named_by_their_place(line: str) -> set[str]:
+    """«Все зорки дрюмы», «Все зорки любят мёд»: they are told of, so the word is no «зоркий»."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    found = set()
+    for m in _OF_MANY.finditer(line):
+        reads, after = (DEFAULT_MORPHOLOGY._parse_word(w) for w in m.groups())
+        if reads and all("ADJS" in r.grammemes for r in reads) and (
+                not DEFAULT_MORPHOLOGY.knows(m[2]) or after[0].part_of_speech == "verb"
+                and after[0].number == "plural" or after[0].part_of_speech == "noun"
+                and (after[0].case, after[0].number) == ("nominative", "plural")
+                or all("ADJS" in r.grammemes for r in after)):
+            found.add(m[1])
+    return found
+
+
 @lru_cache(maxsize=4096)
 def new_words(line: str) -> frozenset[str]:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     new = {w for w in re.findall(r"[а-яё]{4,}", line.casefold())
-           if not DEFAULT_MORPHOLOGY.knows(w)}
+           if not DEFAULT_MORPHOLOGY.knows(w)} | _named_by_their_place(line.casefold())
     # (a dash says as much as a word does: «Зелибо — дупуре»)
     if 3 * len(new) > 2 * len(re.findall(r"\w+|(?<=\s)[—–-](?=\s)", line)):
         return frozenset()  # («фепы мируют дрюки»: nothing is known by it of any of them)

@@ -404,7 +404,7 @@ class RussianMorphology:
         readings = self._parse_word(word)
         if readings and readings[0].corrected_form and not self._is_used(readings[0]):
             readings = self._parse_word(word, corrected=False)
-        if readings and not readings[0].is_known and not readings[0].corrected_form:
+        if readings and (taken or not readings[0].is_known) and not readings[0].corrected_form:
             if taken or is_told(said):
                 lemma = taken.casefold() if taken else lemma_told(said)
                 readings = tuple(r for r in self._guessed(said) if lemma in {None, r.lemma})

@@ -2011,6 +2011,33 @@ def plan_from_evidence(
     *,
     explore_meanings: bool = False,
 ) -> PlanningResult:
+    """What there is to answer, thought through for as long as something new comes of it; where the
+    server's guard stopped that and nothing was found, it is said that it was not thought through,
+    which is no «I do not know»."""
+    from debilgi.language import thinking
+
+    with thinking.of_a_turn() as turn:
+        planned = _thought_through(context, analyses, explore_meanings=explore_meanings)
+        if not turn.stopped or any(p.plan.status == "inform" for p in planned.proposals) or (
+                context.structure is None or not any(
+                    c.clause_kind == "question" for c in context.structure.clauses)):
+            return planned
+        from debilgi.reckoning.written import as_answer
+
+        asked = context.written_prompt or context.prompt
+        claim = replace(as_answer("Не успел додумать до конца."), confidence=0.7)
+        plan = DerivedPlan(MessagePlan(reader_goal(context.structure), claim), "infer_on_records", (
+            SemanticEvidence(context.source_event_id or "current_turn", "current_turn", asked,
+                             claim),))
+        return PlanningResult(replace(planned.objective, kind="slot"), (plan,), plan.premises, ())
+
+
+def _thought_through(
+    context: ReplyContext,
+    analyses: tuple[WordAnalysis, ...] = (),
+    *,
+    explore_meanings: bool = False,
+) -> PlanningResult:
     planned = _plan_from_evidence(context, analyses, explore_meanings=explore_meanings)
     if context.asked is not None:
         planned = _as_asked(context, planned)

@@ -33,7 +33,6 @@ ENV_DIR = "DEBILGI_KNOWN_DIR"
 ORIGIN = "developers"
 _ROOT = Path(__file__).resolve().parents[3]
 _SHIPPED = _ROOT / "books" / "known"  # (what comes with the code: what the agent itself is)
-_ROUNDS = 3  # what is asked of, what is told of that, and what is told of what is told
 _NEAR = 400  # so many records at most bear on one question
 
 
@@ -132,7 +131,7 @@ def bearing_on(asked: ClauseThought, told: Iterable[ClauseThought] = (),
         return ()
     index, words, near = _by_word(known) if index is None else index, _words(asked), set()
     told = [_words(t) for t in told]
-    for _ in range(_ROUNDS):
+    while True:  # what is asked of, what is told of that, and what is told of what is told
         words |= {w for one in told if one & words for w in one}
         new = {at for word in words for at in index.get(word, ())} - near
         if not new or len(near) + len(new) > _NEAR:

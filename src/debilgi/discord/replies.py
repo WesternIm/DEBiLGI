@@ -452,11 +452,13 @@ class SafeMentionReplyService:
         return await self._prepare_data_exploration(event)
 
     async def prepare_reply(self, event: Event) -> PreparedReply | None:
+        from debilgi.language import thinking
         from debilgi.language.semantic_graph import HEARD_ISLANDS
 
         token = await self._hearing(event)
         try:
-            return await self._prepare_reply(event)
+            with thinking.of_a_turn():
+                return await self._prepare_reply(event)
         finally:
             HEARD_ISLANDS.reset(token)
 

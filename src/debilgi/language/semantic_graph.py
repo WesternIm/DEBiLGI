@@ -3448,10 +3448,6 @@ def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
     return tuple(made)
 
 
-# records an answer may rest on: up to three that say who is who, and one that answers
-_INFERENCE_DEPTH = 4
-
-
 def _state_key(thought: ClauseThought) -> tuple:
     """A told state apart from its sign and from words that only qualify it («теперь», «уже»):
     the doing, its time and what stands in its roles."""
@@ -3718,6 +3714,12 @@ def _moves_on_records(
     from debilgi.language.held_thoughts import asserted
 
     # (beliefs) what someone holds is theirs: it answers nothing as a fact
+    from debilgi.config import thought_loose_enabled
+
+    if thought_loose_enabled():
+        from debilgi.language.new_words import as_one_word
+
+        facts = as_one_word(facts)
     with_held, facts = facts, asserted(facts)
     held = _held_moves(question, with_held)
     if held:
@@ -3765,13 +3767,15 @@ def _moves_on_records(
         facts = (*(f for f in facts if not any(f is g for g in seen.gone)), *seen.facts)
         outlived = (*outlived, *(f for f in seen.gone if _answered_by(question, f) is not None))
 
+    from debilgi.language import thinking
+
     def search(facts):
         answers: dict = {}
         corrections: list = []
         asks: list = []
         frontier = [(question, ())]
         seen = {proposition_key(question)}
-        for depth in range(_INFERENCE_DEPTH):
+        while frontier and thinking.goes_on():  # (who is who, and who that is in its turn)
             reached = []
             for reduced, used in frontier:
                 for fact in facts:
@@ -3785,8 +3789,6 @@ def _moves_on_records(
                         if corrected is not None:
                             corrections.append((made(corrected, (*used, fact), "correction"),
                                                 (*used, fact)))
-                if depth == _INFERENCE_DEPTH - 1:
-                    continue
                 for identity in facts:
                     if identity in used:
                         continue
