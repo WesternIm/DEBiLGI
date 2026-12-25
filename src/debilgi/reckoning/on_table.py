@@ -11,7 +11,7 @@ from debilgi import config
 from debilgi.language import thinking
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.semantic_graph import read_thoughts
-from debilgi.reckoning import hours, measures, providers, shares
+from debilgi.reckoning import boxes, grid, hours, measures, providers, shares
 from debilgi.reckoning.quantities import Quantity, Rule, Table
 from debilgi.reckoning.relations import Lesson, load, word
 
@@ -315,7 +315,44 @@ def _put(table, reading, key, known):
         table.tell(key, reading.value, reading.source)
 
 
-def _solve(readings, query, known):
+def _explanation(readings, result, known, asked, before):
+    """Preserve an existing single skill's worked solution on its original units.
+
+    Only a direct link, fully accounted for by explicit observations, can use this
+    path. Do not let a partial answer displace the result of a composition.
+    """
+    fact = result.answer
+    skills = {module.__name__.split(".")[-1]: module for module in (grid, boxes)}
+    skill = skills.get(fact.source)
+    if not skill or not fact.grounds:
+        return None
+    observed = {r.kind for r in readings}
+    if observed != {q.kind for q in fact.grounds} or len(observed) != len(readings):
+        return None
+    if not any(
+        link.source == fact.source and link.kinds[-1] == fact.what.kind for link in known.relations
+    ):
+        return None
+    units = {r.unit for r in readings if r.unit}
+    if len(units) != 1:
+        return None
+    original = skill.answered(asked, before)
+    if not original:
+        return None
+    # The text must end in the same result in the input unit. Only use an
+    # explanation when the common unit also determines the output scale.
+    suffix = fact.what.unit[len(fact.what.unit.rstrip("²³")) :]
+    try:
+        scale = _factor(units.pop() + suffix, fact.what.unit, known)
+    except Unclear:
+        return None
+    tokens = shares.tokens(original.rsplit("=", 1)[-1].rstrip("."))
+    if len(tokens) == 1 and tokens[0].value == fact.value / scale:
+        return original
+    return None
+
+
+def _solve(readings, query, known, asked, before):
     kind, label, names, wanted, unclear = query
     if unclear:
         raise Unclear
@@ -410,6 +447,8 @@ def _solve(readings, query, known):
         return _unknown(missing)
     if spec.role == "compare":
         return "Да." if result.answer.value else "Нет."
+    if not wanted and (original := _explanation(readings, result, known, asked, before)):
+        return original
     value = result.answer.value
     unit = goal.unit
     if wanted:
@@ -472,6 +511,6 @@ def answered(asked, before=()):
             return None
     try:
         readings = [r for line in lines if (r := _read(line, known))]
-        return _solve(readings, query, known)
+        return _solve(readings, query, known, asked, before)
     except Unclear:
         return _unknown()

@@ -230,3 +230,11 @@ def test_every_lesson_relation_can_recover_each_column():
             result = table.solve(goal)
             assert result.answer is not None, (link.kinds, i)
             assert result.answer.value == values[i]
+
+
+def test_single_skill_keeps_working_in_the_given_unit():
+    answer = on_table.answered("Какая площадь двора?", ["Двор квадратный. Сторона двора 7 метров."])
+    assert answer == "Площадь = 7 * 7 = 49."
+    assert "490000 см²" in on_table.answered(
+        "Какая площадь двора в см²?", ["Двор квадратный. Сторона двора 7 метров."]
+    )
