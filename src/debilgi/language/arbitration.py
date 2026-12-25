@@ -972,7 +972,8 @@ class ResponseArbitrator:
                 # (asking) a told line given back word for word: how it is said is not the agent's
                 or _is_their_line(candidate.metadata)
                 # («Какой день после вторника?» — «Среда.»: what was asked for, and it alone)
-                or (issue == "nominal_fragment" and _in_signs(
+                # nor is a line shown just as it stands judged by which doing takes what
+                or (issue in _AS_IT_STANDS and _in_signs(
                     (candidate.metadata.get("message_plan") or {}).get("claim") or {}))
                 # (answer on records) «брат подруги Иры»: whose someone is, which the older
                 # reader takes for an object; the thought reader read the answer back as planned
@@ -1152,7 +1153,7 @@ def extract_features(
         and not (set(surface.hard_issues) - COMPOSED_SURFACE_SOFT_ISSUES)
     )
     broken_surface_penalty = 0.15 if soft_surface else float(bool(
-        set(surface.hard_issues) - ({"nominal_fragment"} if in_signs else set())))
+        set(surface.hard_issues) - (_AS_IT_STANDS if in_signs else set())))
     broken_surface_penalty = max(broken_surface_penalty, .25 * marked_order)
     context = candidate.metadata.get("choice_context", {})
     traits, affect = context.get("personality", {}), context.get("affect", {})
@@ -1356,6 +1357,9 @@ def _question_response_rejection(
     if required in {"answer", "repair"}:
         return "question_does_not_fulfill_answer_or_repair"
     return None
+
+
+_AS_IT_STANDS = frozenset({"nominal_fragment", "unexpected_valency_role"})
 
 
 def _in_signs(claim) -> bool:

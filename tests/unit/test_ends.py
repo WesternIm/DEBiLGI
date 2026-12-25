@@ -49,3 +49,10 @@ def test_a_row_told_in_any_order():
 def test_no_lesson_no_answer(monkeypatch, tmp_path):
     monkeypatch.setenv(ends.ENV_LESSON, str(tmp_path / "none.txt"))
     assert ends.answered("Что внизу?", ["Лампа выше стола."]) is None
+
+
+def test_where_a_thing_is_by_another():
+    assert ends.answered("Где аптека?", ["Аптека находится севернее парка."]) == (
+        "Аптека находится севернее парка.")
+    assert ends.answered("Где стул?", ["Стул стоит левее шкафа.", "Стул в комнате."]) is None
+    assert ends.answered("Где Петя?", ["Петя выше Васи."]) is None

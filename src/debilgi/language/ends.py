@@ -176,6 +176,29 @@ def _middle(found, things: Sequence[str]) -> str | None:
     return None
 
 
+def _by_another(line: str, told: Sequence[str], known) -> str | None:
+    """«Где аптека?», and all that was told is «Аптека севернее парка.»: then that is where.
+    Nothing where the place itself was told."""
+    lemmas = _lemmas(line)
+    if "где" not in lemmas or len(set(lemmas) - {"где"} - {w.doing for w in known.ways}) != 1:
+        return None
+    from debilgi.language.aftermath import lived_through
+    from debilgi.language.unread_parts import sentences_of
+
+    last, facts = None, ()
+    for said in (s for one in told[-_BACK:] for s in sentences_of(one) if not s.endswith("?")):
+        facts += (read := read_told(said))
+        for got in map(stands.stand_of, read):
+            if got is None or not got[0].so or not _named(lemmas, [got[0].one]):
+                continue
+            # (only what stands or lies so: «Петя выше Васи» tells how tall he is, not where)
+            last = said if got[0].way.doing != "быть" else last
+    if last is None or any(got[0].way.role != "comparison" and _named(lemmas, [got[0].one])
+                           for t in lived_through(facts) if (got := stands.stand_of(t))):
+        return None
+    return f"{last.rstrip('.! ')}."
+
+
 def answered(asked: str, before: Sequence[str]) -> str | None:
     """Who stands there, said as the question has it; nothing where the row does not show it."""
     known, learnt = stands.lesson() if stands.enabled() else None, None
@@ -185,7 +208,7 @@ def answered(asked: str, before: Sequence[str]) -> str | None:
 
     *told, line = sentences_of(asked)
     if not {"что", "кто"} & set(_lemmas(line)):
-        return None
+        return _by_another(line, [*before, *told], known)
     words, _, way = _asked(line, (), known)
     loose = {w for one in learnt for w in one}
     if not words & loose:  # (cheap: nothing of a row is asked)

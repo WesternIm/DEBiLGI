@@ -3,7 +3,7 @@
 Made by `scripts/offline/module_map.py`, not by hand.
 
 
-## language: 148 modules, 81615 lines
+## language: 148 modules, 81646 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
@@ -13,12 +13,12 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.proposition_memory | 3467 | Learn durable, attributed propositions from human events without a teacher. | bot, continuous, dialogue_learning, interlocutor_intent and 2 more | answer, being, beliefs, content |
 | language.structured_utterance | 2474 | Shadow structural analysis between word understanding and response planning. | affect, arbitration, assertion_memory, background and 45 more | fragments, inference, numbers, parts |
 | language.lexicon | 2203 | Local reference lexicon, personal meanings, server slang and explicit uncertainty. | background, bot, capabilities, causal_reasoning and 11 more | content |
-| language.morphology | 1835 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, addressing, affect, aftermath and 95 more | content, heard, loose, parts |
+| language.morphology | 1839 | Russian morphology, case government and agreement checks backed by pymorphy3. | abilities, addressing, affect, aftermath and 95 more | content, heard, loose, parts |
 | language.soundness | 1799 | (``DEBILGI_THOUGHT_PARTS``) A thought is held against the whole clause it was read from. | being, by_means, pointed, proposition_memory and 2 more | beliefs, loose |
 | language.communication | 1779 | An intended reader update precedes wording and survives surface realization. | arbitration, continuous, dialogue_learning, dialogue_search and 6 more | ear, roles, speech, topics |
 | language.semantic_consultant | 1490 | Optional last-resort semantic consultation without surrendering response control. | background, bot, semantic_assimilation |  |
 | language.productive_nlg | 1477 | Productive Russian NLG over semantic roles, not authored reply templates. | aftermath, all_and_some, answer_selection, applied and 71 more | content, inference, language, parts |
-| language.arbitration | 1424 | Cross-source response candidates, common scoring and deterministic arbitration. | arbitration_repository, continuous, replies | asking, either, habits, order |
+| language.arbitration | 1428 | Cross-source response candidates, common scoring and deterministic arbitration. | arbitration_repository, continuous, replies | asking, either, habits, order |
 | language.capabilities | 1192 | Grounded capability reasoning for explicit modal questions. | generative_planner, lexical_matching |  |
 | language.marks | 1175 | Any language as an interface to the agent's thought: which mark shows which role. | concept_web, tongues, word_weight | apart |
 | language.semantic_assimilation | 1158 | Consolidate external semantic analysis into durable, provenance-aware lessons. | bot, replies |  |
@@ -86,12 +86,12 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | language.entities | 286 | Entity and identity context extracted before lexical uncertainty handling. | continuous, models, proposition_memory, replies and 2 more |  |
 | language.asked_form | 285 | What of a found line is asked for: it stands there in the form the question asks for it in (``DEBILGI_THOUGHT_LOOSE``). | pointed |  |
 | language.views | 264 | The same thing told from the other side (``DEBILGI_THOUGHT_ASKING``). | generative_planner, read_once, scales, why_so |  |
+| language.ends | 258 | The ends of a row and its middle (``DEBILGI_THOUGHT_SCENE``): «Что внизу?», «Кто последний?», «Что между стулом и окном?», «Что южнее всего?». | generative_planner, own_trials |  |
 | language.english_reading | 245 | English as a second interface to the agent's thought (offline: not in the live reply path yet; ``scripts/offline/bilingual_bench.py`` is where it is used). | **nobody** |  |
 | language.habits | 245 | Habits of a person (``DEBILGI_THOUGHT_HABITS``): an expectation built from what they told of themselves, and the surprise when a day goes otherwise. | dialogue_learning |  |
 | language.taught | 244 | What the developers told the agent (``DEBILGI_THOUGHT_TAUGHT``), kept apart from what people say. | continuous, generative_planner, replies, shelf | taught |
 | language.frames | 240 | What is better depends on what one goes by (``DEBILGI_THOUGHT_FRAMES``). | dialogue_learning, generative_planner |  |
 | language.lexical_matching | 239 | Exact-lemma matching policy and explicit guards for lexical false friends. | affect, background, capabilities, context_gate and 14 more |  |
-| language.ends | 235 | The ends of a row and its middle (``DEBILGI_THOUGHT_SCENE``): «Что внизу?», «Кто последний?», «Что между стулом и окном?», «Что южнее всего?». | generative_planner, own_trials |  |
 | language.abbreviations | 233 | Recognition, expansion, and alias generation for abbreviations. | content, lexicon, recovery, repository and 3 more |  |
 | language.held_thoughts | 232 | Thoughts as objects (``DEBILGI_THOUGHT_BELIEFS``): what someone holds, says or doubts. | applied, generative_planner, proposition_memory, semantic_graph | conditions, parts, revision |
 | language.supposing | 229 | What may be so, and nobody told (``DEBILGI_THOUGHT_SURPRISE`` with ``DEBILGI_THOUGHT_PARTS``). | dialogue_learning, generative_planner |  |
@@ -175,19 +175,19 @@ Made by `scripts/offline/module_map.py`, not by hand.
 | cognition.expectations | 136 | Expectation models and similarity-weighted categorical prediction. | bot, core_repository, difference, learning and 2 more |  |
 | cognition.difference | 75 | Prediction error for categorical expectations. | core, core_repository, world_model |  |
 
-## reckoning: 15 modules, 6214 lines
+## reckoning: 15 modules, 6283 lines
 
 | part | lines | what it is for | called by | flags |
 |---|---|---|---|---|
 | reckoning.shares | 1123 | Numbers that are parts, and what people ask of them (``DEBILGI_THOUGHT_SHARES``): «20% от 50», «2,5 * 4», «3x + 7 = 1», «Билет стоил 500, цена выросла на 20%. | asked, asking, boxes, generative_planner and 1 more |  |
 | reckoning.stories | 856 | Heaps told of in words: «У Пети было 5 яблок. | asked, hearing, own_talk |  |
+| reckoning.grid | 490 | A plane of cells to think on (``DEBILGI_THOUGHT_SCENE``): how big a thing is, and where one comes by going. | aftermath, boxes, generative_planner, measures |  |
 | reckoning.written | 486 | A turn with a line of signs in it («Сколько будет 2 + 3?», «x + 2 = 5, чему равен x?», «S = v * t. | abilities, dialogue_learning, generative_planner, replies |  |
 | reckoning.boxes | 436 | Things that have a height (``DEBILGI_THOUGHT_SCENE``): how much a box holds, whether a thing goes into it, how high the top of what stands on what is. | generative_planner |  |
-| reckoning.grid | 421 | A plane of cells to think on (``DEBILGI_THOUGHT_SCENE``): how big a thing is, and where one comes by going. | aftermath, boxes, generative_planner, measures |  |
 | reckoning.asked | 384 | «Сколько яблок осталось у Пети?» answered from what was told, by heaps (``DEBILGI_THOUGHT_NUMBERS``). | generative_planner, own_talk, semantic_graph, shares and 1 more | shares |
 | reckoning.hearing | 328 | From what the mind read in a line to the amounts told in it (``stories.Told``). | asked, shares, written |  |
 | reckoning.rounds | 314 | What comes after what (``DEBILGI_THOUGHT_TIME``): days, months, seasons, whose turn it is. | generative_planner, hours |  |
-| reckoning.measures | 309 | Small and large measures (``DEBILGI_THOUGHT_TIME``): «Сколько секунд в 3 минутах?», «Что дольше, 3 минуты или 200 секунд?». | boxes, frames, generative_planner, hours and 2 more |  |
+| reckoning.measures | 309 | Small and large measures (``DEBILGI_THOUGHT_TIME``): «Сколько секунд в 3 минутах?», «Что дольше, 3 минуты или 200 секунд?». | boxes, frames, generative_planner, grid and 3 more |  |
 | reckoning.rows | 301 | A long doing done the short way: «1 + 2 + 3 + … + 100». | abilities, boxes, grid, written |  |
 | reckoning.heaps | 280 | What can be done with a heap of things, and what follows from it. | boxes, grid, rows, shares and 3 more |  |
 | reckoning.hours | 278 | When and how long (``DEBILGI_THOUGHT_TIME``): points on a line and the lengths between them. | generative_planner |  |

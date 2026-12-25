@@ -1051,6 +1051,10 @@ class RussianMorphology:
             if thought_whole_line_enabled():
                 # «Петрова» is given as she is named, not as the genitive of «Петров»
                 readings = tuple(r for r in readings if "nomn" in r.tag) or readings
+        if len({"Fixd" in r.tag for r in readings if "NOUN" in r.tag}) > 1 and not any(
+                {"Name", "Surn", "Patr"} & r.tag.grammemes for r in readings):
+            # («бак» is a tank that changes before it is a short word that does not)
+            readings = tuple(sorted(readings, key=lambda r: "Fixd" in r.tag))
         if normalized_word.endswith("ка"):
             productive_feminine = tuple(
                 reading
