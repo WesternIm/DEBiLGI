@@ -11,8 +11,8 @@ Nothing is claimed to be understood here: the place is found, or none is clear.
 
 from __future__ import annotations
 
-import math
 import itertools
+import math
 import re
 from collections import Counter
 from collections.abc import Sequence
