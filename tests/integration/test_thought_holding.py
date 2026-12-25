@@ -126,3 +126,27 @@ async def test_what_was_told_of_one_person_long_ago_is_a_guess(tmp_path, monkeyp
         assert [t.negated for t in later if t.predicate.lemma == "быть"] == [True]
     finally:
         await database.close()
+
+
+async def test_a_guess_of_long_ago_has_its_word_to_be_said_by(tmp_path, monkeypatch):
+    """«Лена любит рыбу», told yesterday, was remembered as a guess and could not be said."""
+    from debilgi.config import THOUGHT_FLAGS
+    from debilgi.language.generative_planner import as_it_stands
+    from debilgi.language.planning import ReplyContext
+    from debilgi.language.productive_nlg import realize_thought
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    database, memory, events = await _memory(tmp_path)
+    try:
+        await _say(database, memory, events, 1, 10, "Лена любит рыбу.", START)
+        asked = normalize_message_created(
+            message_id=2, guild_id=1, channel_id=2, author_id=10, bot_user_id=99,
+            created_at=START + timedelta(days=1), content="Кто любит рыбу?", author_is_bot=False)
+        found = await memory.retrieve_claims(asked, "Кто любит рыбу?")
+        context = as_it_stands(ReplyContext(
+            prompt="Кто любит рыбу?", claim_result=found, hedges=(("наверное", 1),)))
+        said = answer_thought(context.claim_result.claims[0], found.query)
+        assert realize_thought(said)[0].text == "Наверное, Лена любит рыбу."
+    finally:
+        await database.close()

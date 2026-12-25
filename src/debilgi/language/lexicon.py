@@ -22,18 +22,13 @@ from debilgi.language.abbreviations import (
 from debilgi.language.content import content_lemmas
 from debilgi.language.definition_relations import definition_relations
 from debilgi.language.lexical_matching import fuzzy_match_allowed
-from debilgi.language.morphology import DEFAULT_MORPHOLOGY, POS_NAMES
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY, POS_NAMES, dictionary
 from debilgi.language.ruwordnet import LexicalLink, RuWordNet
 from debilgi.language.tokenizer import (
     normalize_word,
     words_from_text,
 )
 from debilgi.storage.database import Database
-
-try:  # Optional at runtime; the service retains a deterministic local fallback.
-    import pymorphy3  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - depends on deployment extras
-    pymorphy3 = None
 
 _MESSAGE_TYPES = {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
 _EXPLICIT_DEFINITION_RE = re.compile(
@@ -200,19 +195,6 @@ class WordAnalysis:
             and not self.has_usable_meaning
         )
 
-    def uncertainty_message(self) -> str | None:
-        messages = {
-            UnknownKind.UNKNOWN_FORM: "Я не знаю этого слова.",
-            UnknownKind.UNKNOWN_MEANING: "Я знаю это слово, но не понимаю, что оно значит здесь.",
-            UnknownKind.AMBIGUOUS_CONTEXT: (
-                "У него несколько значений, я не уверен, какое используется."
-            ),
-            UnknownKind.APPROXIMATE_MEANING: "Кажется, я понимаю, но пока не уверен.",
-            UnknownKind.LOW_MEMORY_CONFIDENCE: "Я это встречал, но помню значение ненадёжно.",
-            UnknownKind.EXPRESSION_GAP: "Я понимаю идею, но пока не могу нормально её выразить.",
-        }
-        return messages.get(self.unknown_kind)
-
 
 @dataclass(frozen=True, slots=True)
 class UnknownConcept:
@@ -316,7 +298,7 @@ class LexiconService:
         self.curiosity_threshold = curiosity_threshold
         self.curiosity_question_cooldown = curiosity_question_cooldown
         self.curiosity_max_consecutive_questions = curiosity_max_consecutive_questions
-        self._morph = pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+        self._morph = dictionary()
         self._study_notifier: Callable[[], None] | None = None
         if getattr(database, "_meaning_lexicon", None) is None:
             database._meaning_lexicon = self
@@ -705,9 +687,6 @@ class LexiconService:
             is_neologism=neologism is not None,
         )
 
-    async def lookup_lemma(self, word: str) -> str | None:
-        return (await self.analyze_word(word)).lemma
-
     async def import_dictionary_entry(
         self,
         *,
@@ -768,23 +747,6 @@ class LexiconService:
                     for surface, features in all_forms.items()
                 ),
             )
-
-    async def lookup_forms(self, lemma: str) -> tuple[str, ...]:
-        normalized = normalize_word(lemma)
-        rows = await self._database.fetchall(
-            "SELECT surface_form FROM language_dictionary_forms WHERE lemma = ?",
-            (normalized,),
-        )
-        if rows:
-            return tuple(str(row["surface_form"]) for row in rows)
-        if self._morph is None:
-            return (normalized,) if normalized in _BUILTIN else ()
-        parsed = self._morph.parse(normalized)
-        selected = next(
-            (item for item in parsed if str(item.normal_form) == normalized),
-            parsed[0] if parsed else None,
-        )
-        return tuple(sorted({form.word for form in selected.lexeme})) if selected else ()
 
     async def import_sense(
         self,
@@ -1319,12 +1281,6 @@ class LexiconService:
             confidence=analysis.response_confidence,
         )
 
-    async def lookup_meanings(self, word: str) -> tuple[str, ...]:
-        return (await self.analyze_word(word)).dictionary_meanings
-
-    async def lookup_style_labels(self, word: str) -> tuple[str, ...]:
-        return (await self.analyze_word(word)).style_labels
-
     async def is_dictionary_word(self, word: str) -> bool:
         return (await self.analyze_word(word)).is_dictionary_word
 
@@ -1356,22 +1312,6 @@ class LexiconService:
                 if candidate is not None and fuzzy_match_allowed(normalized, candidate)
             )
         )[: max(1, limit)]
-
-    async def personal_words(self, guild_id: int, limit: int = 10_000) -> tuple[str, ...]:
-        rows = await self._database.fetchall(
-            """SELECT normalized_form FROM language_personal_interpretations
-               WHERE guild_id = ? ORDER BY occurrence_count DESC LIMIT ?""",
-            (guild_id, max(1, min(limit, 50_000))),
-        )
-        return tuple(str(row["normalized_form"]) for row in rows)
-
-    async def is_rejected_word(self, guild_id: int, word: str) -> bool:
-        row = await self._database.fetchone(
-            """SELECT 1 FROM language_rejected_word_forms
-               WHERE guild_id = ? AND normalized_form = ?""",
-            (guild_id, normalize_word(word)),
-        )
-        return row is not None
 
     async def register_server_slang(
         self,
@@ -2261,14 +2201,3 @@ def _fallback_features(word: str, lemma: str, part: str) -> dict[str, str]:
     if word == "нашла":
         return {"gender": "feminine", "number": "singular", "tense": "past"}
     return {"part_of_speech": part, "lemma": lemma}
-
-
-def _tag_features(tag: Any) -> dict[str, str]:
-    names = {
-        "gender": getattr(tag, "gender", None),
-        "number": getattr(tag, "number", None),
-        "case": getattr(tag, "case", None),
-        "person": getattr(tag, "person", None),
-        "tense": getattr(tag, "tense", None),
-    }
-    return {name: str(value) for name, value in names.items() if value}

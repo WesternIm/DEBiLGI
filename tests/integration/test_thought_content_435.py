@@ -92,12 +92,18 @@ async def test_an_unknown_noun_after_an_attack_is_hostile_and_adds_the_irritatio
         "hostile_escalation" in i["kinds"] for i in reading.impulses)
 
 
-async def test_the_same_words_from_a_calm_person_are_not_hostile(db, flag_on):  # noqa: F811
+async def test_the_same_words_from_a_calm_person_are_not_hostile(
+        db, flag_on, monkeypatch, tmp_path):  # noqa: F811
+    # (nothing learned of words yet: the ready book of signs knows «дурак»)
+    monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
     reading = await irritation_reading(db, ev("b", "ты дурак"), "ты дурак")
     assert reading.hostile == () and reading.value == 0.0
 
 
-async def test_the_escalation_fades_with_the_clock(db, flag_on):  # noqa: F811
+async def test_the_escalation_fades_with_the_clock(
+        db, flag_on, monkeypatch, tmp_path):  # noqa: F811
+    # (nothing learned of words yet: the ready book of signs knows «дурак»)
+    monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
     await said(db, 1, "пошел нахуй", ago=timedelta(seconds=20))
     later = ev("b", "ты дурак", at=NOW + timedelta(hours=1))
     assert (await irritation_reading(db, later, "ты дурак")).hostile == ()
@@ -110,7 +116,10 @@ async def test_impersonal_profanity_does_not_raise_irritation(db, flag_on):  # n
     assert reading.value == 0.0 and reading.hostile == ()
 
 
-async def test_an_attack_by_someone_else_does_not_aggravate(db, flag_on):  # noqa: F811
+async def test_an_attack_by_someone_else_does_not_aggravate(
+        db, flag_on, monkeypatch, tmp_path):  # noqa: F811
+    # (nothing learned of words yet: the ready book of signs knows «дурак»)
+    monkeypatch.setenv("DEBILGI_DISTRIBUTIONAL_DIR", str(tmp_path))
     await said(db, 1, "пошел нахуй", actor=OTHER, ago=timedelta(seconds=20))
     reading = await irritation_reading(db, ev("b", "ты дурак"), "ты дурак")
     assert reading.hostile == () and CHANNEL and USER

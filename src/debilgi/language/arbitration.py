@@ -550,6 +550,9 @@ class ResponseArbitrator:
             if (not score.eligible or candidate.source != "semantic_reasoning"
                     or not plan or not metadata.get("premises")):
                 continue
+            if _in_signs(plan["claim"]):  # (reckoned: it is said as it came out)
+                usable.append(score)
+                continue
             thought = thought_from_data(plan["claim"])
             supported = supported_alternative(kwargs["prompt"], options, thought)
             from debilgi.config import thought_either_enabled
@@ -624,9 +627,16 @@ class ResponseArbitrator:
             # a failure («repair») competes with nothing but the silence the failure would have
             # caused; otherwise only the honest limit is let through (learned wording feedback
             # still ranks the eligible ones).
+            from debilgi.config import thought_asking_enabled
+
             admitted = eligible if waive_floor == "repair" else tuple(
                 item for item in eligible
-                if item.candidate.metadata.get("communicative_status") == "express_limit")
+                if item.candidate.metadata.get("communicative_status") == "express_limit"
+                # (asking) nor does it silence what was found out for the one who asked
+                or thought_asking_enabled()
+                and item.candidate.metadata.get("derivation") in {
+                    "infer_on_records", "show_place"}
+                and item.candidate.text not in recent_replies)
         sleep_trial = any(s.candidate.metadata.get("reader_checked")
                           and (s.candidate.metadata.get("sleep_hypothesis_id")
                                and (s.candidate.metadata.get("sleep_opinion") or
@@ -943,7 +953,9 @@ class ResponseArbitrator:
             reasons.append("internal_diagnostic_leak")
         from debilgi.language.dialogue_learning import observed_reaction_binding
 
-        surface = evaluate_surface(text, dialogue_act=bool(observed_reaction_binding(
+        # (whole lines in quotes are cited: how they are put together is not the agent's)
+        own = re.sub(r"«[^«»]*\s[^«»]*[.?!][^«»]*»", "«…»", text)
+        surface = evaluate_surface(own, dialogue_act=bool(observed_reaction_binding(
             str(candidate.metadata.get("focused_request", "")), text, candidate.metadata,
         )), own_phrases=_own_phrases(candidate.metadata.get("premises", ())))
         researched_fact_surface = bool(
@@ -957,6 +969,12 @@ class ResponseArbitrator:
             for issue in surface.hard_issues
             if not (
                 (researched_fact_surface and issue == "unexpected_valency_role")
+                # (asking) a told line given back word for word: how it is said is not the agent's
+                or _is_their_line(candidate.metadata)
+                # («Какой день после вторника?» — «Среда.»: what was asked for, and it alone)
+                # nor is a line shown just as it stands judged by which doing takes what
+                or (issue in _AS_IT_STANDS and _in_signs(
+                    (candidate.metadata.get("message_plan") or {}).get("claim") or {}))
                 # (answer on records) «брат подруги Иры»: whose someone is, which the older
                 # reader takes for an object; the thought reader read the answer back as planned
                 or (candidate.metadata.get("thought_read_back") is True
@@ -1124,14 +1142,18 @@ def extract_features(
         else 0.0
     )
     repetition_penalty = response_repetition(text, recent_replies)
-    intra_phrase_repetition = 1.0 - len(set(words)) / max(1, len(words))
+    in_signs = _in_signs(claim)
+    # (a line of signs says the same letter over and over and is as long as what it shows: that
+    # is no poor wording)
+    intra_phrase_repetition = 0.0 if in_signs else 1.0 - len(set(words)) / max(1, len(words))
     soft_surface = bool(
         candidate.metadata.get("allow_rough_surface") is True
         and candidate.metadata.get("locally_composed") is True
         and surface.hard_issues
         and not (set(surface.hard_issues) - COMPOSED_SURFACE_SOFT_ISSUES)
     )
-    broken_surface_penalty = 0.15 if soft_surface else float(bool(surface.hard_issues))
+    broken_surface_penalty = 0.15 if soft_surface else float(bool(
+        set(surface.hard_issues) - (_AS_IT_STANDS if in_signs else set())))
     broken_surface_penalty = max(broken_surface_penalty, .25 * marked_order)
     context = candidate.metadata.get("choice_context", {})
     traits, affect = context.get("personality", {}), context.get("affect", {})
@@ -1160,7 +1182,7 @@ def extract_features(
         topic_continuity=_clamp(topic_continuity),
         grammar_fit=_clamp(grammar_fit),
         specificity=_clamp(specificity),
-        length_fit=_clamp(length_fit),
+        length_fit=1.0 if in_signs else _clamp(length_fit),
         non_repetition=_clamp(non_repetition),
         uncertainty_calibration=_clamp(uncertainty_calibration),
         truth_grounding=_clamp(truth_grounding) if truth_grounding is not None else None,
@@ -1305,6 +1327,7 @@ def _question_response_rejection(
     if not candidate.text.rstrip().endswith("?"):
         return None
     response_move = candidate.metadata.get("response_move")
+    from debilgi.language import because
     from debilgi.language.dialogue_learning import observed_reaction_binding
 
     if observed_reaction_binding(
@@ -1323,10 +1346,31 @@ def _question_response_rejection(
     )
     if genuine_clarification:
         return None
+    claim = (candidate.metadata.get("message_plan") or {}).get("claim") or {}
+    if any(str(e).startswith("written:") for e in claim.get("evidence") or ()):
+        return None  # («a = ?»: what is still to be told to work it out)
+    if any(str(e).startswith("sense_open:") for e in claim.get("evidence") or ()):
+        return None  # («Наверное, Рекс зверь. Рекс из вашей группы?»: what the answer hangs on)
+    if because.asked_in(candidate.metadata):
+        return None  # («Я не знаю, почему он молчит. Может, потому что он устал?»)
     required = candidate.metadata.get("required_response_act")
     if required in {"answer", "repair"}:
         return "question_does_not_fulfill_answer_or_repair"
     return None
+
+
+_AS_IT_STANDS = frozenset({"nominal_fragment", "unexpected_valency_role"})
+
+
+def _in_signs(claim) -> bool:
+    """The thought is what is to be shown, just as it stands."""
+    return any(((d.get("argument") or {}).get("head") or {}).get("part_of_speech") == "as_said"
+               for d in claim.get("dependencies", ()))
+
+
+def _is_their_line(metadata) -> bool:
+    return any((p.get("kind") if isinstance(p, dict) else getattr(p, "kind", None)) == "told_line"
+               for p in metadata.get("premises") or ())
 
 
 def _metadata_score(

@@ -19,7 +19,7 @@ from debilgi.cognition.affect import AffectRepository
 from debilgi.cognition.core_repository import CognitiveRepository
 from debilgi.cognition.dialogue_tasks import DialogueTaskRepository, task_candidate_metadata
 from debilgi.cognition.models import ActionIntent, ActionType
-from debilgi.config import thought_roles_enabled
+from debilgi.config import own_word_enabled, thought_roles_enabled
 from debilgi.dataset.self_dataset import SelfDatasetRepository
 from debilgi.events.models import Event
 from debilgi.experience.consolidation import ExperienceConsolidator
@@ -73,6 +73,7 @@ from debilgi.language.request_focus import supported_alternative
 from debilgi.language.research_wait import LexicalResearchPending
 from debilgi.language.response_requirements import response_requirement
 from debilgi.language.response_trace import ResponseTraceRepository
+from debilgi.language.same_marks import same_marks
 from debilgi.language.semantic_assimilation import (
     SemanticAssimilationService,
     SemanticLessonGuidance,
@@ -82,13 +83,13 @@ from debilgi.language.tokenizer import tokenize
 from debilgi.memory.short_term import ShortTermMemory
 from debilgi.personality.expression import PersonalityExpressionEngine
 from debilgi.personality.perspective import build_personality_perspective
+from debilgi.reckoning.written import WRITTEN
 from debilgi.social.models import RelationState, SocialReaction
 from debilgi.social.repository import SocialReactionRepository
 
 _WHITESPACE_RE = re.compile("\\s+")
 _failure_logger = logging.getLogger("debilgi.reply_failures")
 _identity_logger = logging.getLogger("debilgi.identity_replies")
-_dialogue_state_logger = logging.getLogger("debilgi.dialogue_state")
 
 
 def _decision_trace_details(decision: ArbitrationDecision) -> dict[str, object]:
@@ -138,7 +139,6 @@ def _decision_trace_details(decision: ArbitrationDecision) -> dict[str, object]:
     }
 
 
-
 def elided_subject(proposal):
     """The same plan with the subject carried by the verb form («не знаю», not «я не знаю»)."""
     from debilgi.language.productive_nlg import ConceptArgument, SemanticDependency
@@ -171,6 +171,18 @@ def _asks_of_the_person(plan, event) -> bool:
         for d in question.dependencies)
 
 
+def _whole_reason_asked(plan) -> bool:
+    """(``DEBILGI_THOUGHT_PARTS``) the question was read whole and it is its cause that is not
+    known: that is said as «Кто ушёл?» gets it, instead of nothing («Почему нельзя курить?»)."""
+    from debilgi.config import thought_parts_enabled
+    from debilgi.language.own_word import holds_a_thought
+
+    question = getattr(plan.knowledge_limit, "question", None)
+    return (thought_parts_enabled() and question is not None and question.focus_role == "cause"
+            # («Почему ты так думаешь?» with nothing said before: there is no such thought)
+            and not holds_a_thought(question))
+
+
 def _habit_surprise(proposals) -> tuple:
     """(``DEBILGI_THOUGHT_HABITS``) the surprise of a turn that went against a habit, as a
     state feature: how sure the expectation was."""
@@ -187,6 +199,12 @@ def _tells_whose(plan) -> bool:
 
     return (thought_speech_enabled() and plan.recalled is not None
             and "told_as_theirs" in plan.claim.evidence)
+
+
+def _stands_by_itself(plan) -> bool:
+    """The reply is no pick of one of the options by its words: it tells whose thought it is, or
+    it was reckoned and is said as it came out («Что дольше, час или минута?» — «Час.»)."""
+    return _tells_whose(plan) or _in_signs(plan)
 
 
 def _told_here(plan, context) -> bool:
@@ -434,11 +452,13 @@ class SafeMentionReplyService:
         return await self._prepare_data_exploration(event)
 
     async def prepare_reply(self, event: Event) -> PreparedReply | None:
+        from debilgi.language import thinking
         from debilgi.language.semantic_graph import HEARD_ISLANDS
 
         token = await self._hearing(event)
         try:
-            return await self._prepare_reply(event)
+            with thinking.of_a_turn():
+                return await self._prepare_reply(event)
         finally:
             HEARD_ISLANDS.reset(token)
 
@@ -477,6 +497,8 @@ class SafeMentionReplyService:
             },
         )
         context = await self._reply_context(event, intent)
+        if (played := await self._at_the_table(event, intent, context)) is not None:
+            return played
         await self._trace_step(
             event.event_id,
             stage="context",
@@ -593,6 +615,28 @@ class SafeMentionReplyService:
             },
         )
         return prepared
+
+    async def _at_the_table(self, event: Event, intent, context) -> PreparedReply | None:
+        """(``DEBILGI_THOUGHT_TABLE``) A turn of a game played with this person here, or one that
+        calls to it: what is answered is a move and the board, and no meaning to weigh."""
+        from debilgi.config import thought_table_enabled
+
+        if not thought_table_enabled() or context.personality is None:
+            return None
+        from debilgi.discord.table import Tables
+
+        self._tables = getattr(self, "_tables", None) or Tables()
+        who = (event.guild_id, event.channel_id, event.actor_id)
+        text = await asyncio.to_thread(self._tables.said, who, context.prompt)
+        if text is None:
+            return None
+        await self._trace_step(
+            event.event_id, stage="prepared", component="table", status="ready",
+            summary="a turn of a game", details={"text": text})
+        return PreparedReply(
+            text=text, intent_id=intent.intent_id, tokens=tokenize(text),
+            genome_signature=context.personality.genome_signature,
+            candidate_count=1, response_source="game")
 
     async def prepare_initiative(self, event: Event) -> PreparedReply | None:
         if event.payload.get("author_is_bot"):
@@ -936,11 +980,20 @@ class SafeMentionReplyService:
     async def _generate_evidence_reply(
         self, event: Event, utterance, *, remember: bool = True
     ) -> str:
+        from debilgi.language.own_talk import knowing
         from debilgi.language.semantic_graph import canonical_meanings
 
         canon = await self._lexicon.canonical_lemmas(event.guild_id) if self._lexicon else {}
-        with canonical_meanings(canon):
+        with canonical_meanings(canon), knowing(await self._told_before(event)):
             return await self._generate_canonical_reply(event, utterance, remember=remember)
+
+    async def _told_before(self, event: Event) -> tuple[str, ...]:
+        """The lines this person said here before, for the new words in them."""
+        from debilgi.config import thought_loose_enabled
+
+        if self._proposition_memory is None or not thought_loose_enabled():
+            return ()
+        return tuple(line for _, line in await self._proposition_memory.own_lines(event))
 
     async def _generate_canonical_reply(
         self, event: Event, utterance, *, remember: bool = True
@@ -1133,18 +1186,28 @@ class SafeMentionReplyService:
         verb bears it out: carefully where people put it right more often than not, plainly
         where its guesses held more often than not (``fillers.with_record``)."""
         from debilgi.config import thought_record_enabled
+        from debilgi.language.own_word import as_sure, way_of
 
-        if not thought_record_enabled() or self._semantic_assimilation is None:
+        if self._semantic_assimilation is None:
             return planning
-        record = await self._semantic_assimilation.dialogue_learning.own_record(event)
-        if not record:
+        record = await self._semantic_assimilation.dialogue_learning.own_record(event) if (
+            thought_record_enabled()) else {}
+        ways = getattr(context, "reasoning_record", ()) if own_word_enabled() else ()
+        if not record and not ways:
             return planning
         from debilgi.language.fillers import with_record
 
         hedge = next((word for word, _ in getattr(context, "hedges", ()) or ()), None)
         proposals = []
         for proposal in planning.proposals:
-            claim = with_record(proposal.plan.claim, record, hedge)
+            if own_word_enabled() and proposal.operation == "explain_delivered_basis":
+                proposals.append(proposal)  # («Я уверен.»: how sure it is was just weighed)
+                continue
+            way = way_of(proposal.plan.claim.evidence, (p.kind for p in proposal.premises)) if (
+                own_word_enabled()) else None
+            # (own word) an answer goes by how often the way it was found was right
+            claim = with_record(proposal.plan.claim, record, hedge) if way is None else as_sure(
+                proposal.plan.claim, way, ways, hedge)
             proposals.append(proposal if claim is proposal.plan.claim else replace(
                 proposal, plan=replace(proposal.plan, claim=claim)))
         return replace(planning, proposals=tuple(proposals))
@@ -1217,6 +1280,23 @@ class SafeMentionReplyService:
         curiosity = DEBILGI_GENOME.traits()["curiosity"]
         return lambda text: curiosity * sum(drawn(t) for t in set(content_lemmas(text)))
 
+    async def _heard_as_asked(self, event: Event, context):
+        """(``DEBILGI_THOUGHT_ASKING``) «Укажи столицу Кубы.» is heard as «какая столица Кубы?»."""
+        from debilgi.language import asking, taught
+
+        lines = [text for _, text in await self._proposition_memory.own_lines(event)]
+        asked = asking.heard(re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", render_message_content(
+            str(event.payload.get("content") or ""), event.payload)).strip(),
+            (*(taught.lines() if taught.enabled() else ()), *lines))
+        if asked is None:
+            return context
+        context = replace(context, asked=asked)
+        if asked.question is None or asked.question == context.prompt:
+            return context
+        text = " ".join(part for part in (asked.before, asked.question) if part)
+        return replace(context, prompt=text, turn_prompt=text, input_meaning=None,
+                       dialogue_state=None, focus_reason="embedded_question")
+
     async def _canonical_pass(
         self, event: Event, utterance, *, remember: bool = True, repair: str | None = None,
         may_repair: bool = False, may_think: bool = False, generalize: bool = False,
@@ -1285,9 +1365,11 @@ class SafeMentionReplyService:
             partner_hypotheses = await partner.infer(event, context.prompt)
             partner_repair_allowed = await partner.clarification_allowed(event)
             partner_rejected_relations = await partner.rejected_relations(event)
-        from debilgi.config import thought_intent_enabled
+        from debilgi.config import thought_asking_enabled, thought_intent_enabled
 
-        if thought_intent_enabled():
+        if thought_asking_enabled() and self._proposition_memory is not None:
+            context = await self._heard_as_asked(event, context)
+        if thought_intent_enabled() and context.asked is None:
             from debilgi.language.semantic_graph import embedded_question
 
             inner = embedded_question(context.prompt)
@@ -1331,13 +1413,34 @@ class SafeMentionReplyService:
                     context,
                     learned_rules=await self._proposition_memory.server_rules(event),
                     hedges=await self._proposition_memory.server_hedges(event),
-                    written_prompt=_WHITESPACE_RE.sub(" ", render_message_content(
-                        str(event.payload.get("content") or ""), event.payload)).strip(),
+                    written_prompt=(
+                        context.asked and context.asked.question and context.prompt
+                        ) or _WHITESPACE_RE.sub(" ", render_message_content(
+                            str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
-                from debilgi.config import thought_dispute_enabled, thought_revision_enabled
+                from debilgi.config import (
+                    thought_dispute_enabled,
+                    thought_numbers_enabled,
+                    thought_parts_enabled,
+                    thought_revision_enabled,
+                )
+                from debilgi.language.left_out import WHO_BEFORE
 
+                if thought_numbers_enabled() and "?" in context.written_prompt:
+                    context = replace(
+                        context, own_lines=await self._proposition_memory.own_lines(event))
+                    if own_word_enabled():
+                        from debilgi.language.semantic_graph import NAMES_HERE, names_told
+
+                        NAMES_HERE.set(names_told(meanings, context.own_lines))
+                        from debilgi.language import nuances
+
+                        nuances.NEAR.set(context.word_vectors)
+                if thought_parts_enabled() and WHO_BEFORE.search(context.written_prompt):
+                    context = replace(context, lines_before=(
+                        await self._proposition_memory.lines_before(event)))
                 if thought_dispute_enabled() or thought_revision_enabled():
                     # (dispute) where people here keep one thing: another thing there, even
                     # without «нет», says otherwise
@@ -1349,6 +1452,9 @@ class SafeMentionReplyService:
                 # (surprise) how the agent's own guesses with this person came out
                 context = replace(context, reasoning_record=(
                     await self._semantic_assimilation.dialogue_learning.reasoning_record(event)))
+            from debilgi.language.generative_planner import as_it_stands
+
+            context = as_it_stands(context)
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)
         planning = plan_from_evidence(
@@ -1369,7 +1475,9 @@ class SafeMentionReplyService:
                     event, context
                 )
             )
-            if context.focus_reason == "thinking_reconsider":
+            if any(_in_signs(p.plan) for p in planning.proposals):
+                pass  # («Какая сила?» asked again: it was worked out anew, with what is told since)
+            elif context.focus_reason == "thinking_reconsider":
                 # Thinking: the open question about its own view, read again with what the
                 # person has said of the thing. Only a view of its own is said here; with no
                 # ground the move finds nothing (the limit was already said).
@@ -1387,6 +1495,9 @@ class SafeMentionReplyService:
                 )
             ):
                 planning = replace(planning, proposals=held_position)
+            elif own_word_enabled() and any(
+                    p.operation == "infer_on_records" for p in planning.proposals):
+                pass  # what was told answers it, and may have been told otherwise since
             elif (opined := await self._opinion_plans(event, context, planning)):
                 # A view of its own (4.45) next to the honest limit, which stays if it loses —
                 # but not once the stance is held: it has said what it thinks, "I do not know"
@@ -1847,7 +1958,7 @@ class SafeMentionReplyService:
                 if not plan_issues(proposal.plan)
                 and (
                     proposal.plan.status == "express_limit"
-                    or _tells_whose(proposal.plan)
+                    or _stands_by_itself(proposal.plan)
                     or not context.response_options
                     or supported_alternative(
                         context.prompt, context.response_options, proposal.plan.claim
@@ -1969,6 +2080,7 @@ class SafeMentionReplyService:
                 "response_options": context.response_options,
             },
         )
+        from debilgi.language.own_word import way_of
         from debilgi.language.word_relations import observe_word_relations
 
         candidates = []
@@ -2017,7 +2129,7 @@ class SafeMentionReplyService:
                 context.response_options
                 and answer_option is None
                 and (proposal.plan.status != "express_limit")
-                and not _tells_whose(proposal.plan)
+                and not _stands_by_itself(proposal.plan)
             ):
                 continue
             message = replace(proposal.plan, answer_shape="sentence", focus_role=None)
@@ -2088,6 +2200,11 @@ class SafeMentionReplyService:
                                 else None,
                                 "hard_rejection": "corrected_lexical_exception"
                                 if not message.knowledge_limit
+                                # (own word) an answer on what was told goes by what was told
+                                and not (own_word_enabled() and (
+                                    way_of(message.claim.evidence, (
+                                        p.kind for p in proposal.premises))
+                                    or proposal.operation == "explain_delivered_basis"))
                                 and any(
                                     (edge.governor, edge.dependent, edge.relation)
                                     in partner_rejected_relations
@@ -2124,7 +2241,8 @@ class SafeMentionReplyService:
                                     and proposal.plan.status == "express_limit"
                                     and response_requirement(context.prompt) == "explain_reason"
                                     and (_asks_of_the_person(proposal.plan, event)
-                                         or _told_here(proposal.plan, context)))
+                                         or _told_here(proposal.plan, context)
+                                         or _whole_reason_asked(proposal.plan)))
                                 else "review_prior_claim"
                                 if proposal.operation == "verify_reported_position"
                                 and not proposal.premises
@@ -2209,6 +2327,9 @@ class SafeMentionReplyService:
             active_task is not None
             and active_task.goal == "perform_utterance"
             and active_task.objective.required_content
+            # («назови самое маленькое: 9, 2, 5»: what is asked for was found, they are no words
+            # to say after)
+            and not any(_in_signs(p.plan) for p in proposals)
         ):
             requested = active_task.objective.required_content.strip()
             text = requested[:1].upper() + requested[1:]
@@ -2467,7 +2588,7 @@ class SafeMentionReplyService:
         reading = ledger.reading(
             behavior_key=alternative.get("behavior_key"), operation=proposal.operation,
             terms=claim_terms(proposal.plan.claim), text=text,
-            scope=limit_scope(limit.query) if limit is not None else None,
+            scope=limit_scope(limit.query, getattr(limit, "question", None)) if limit is not None else None,
             material=goal_material(goal) if (goal := getattr(proposal.plan, "goal", None))
             else frozenset())
         report = proposal.operation == "verify_reported_position" and any(
@@ -2488,7 +2609,7 @@ class SafeMentionReplyService:
         from debilgi.language.dialogue_learning import delivered_report_plan
 
         limit = proposal.plan.knowledge_limit
-        scope = limit_scope(limit.query)
+        scope = limit_scope(limit.query, getattr(limit, "question", None))
         said = [r for r in ledger.rows if r.scope == scope and r.operation == proposal.operation]
         if len(said) < 1 or ledger.reading(
                 operation=proposal.operation, scope=scope).repeats < TIRED_REPEATS:
@@ -2861,9 +2982,20 @@ class SafeMentionReplyService:
         content = event.payload.get("content")
         if not isinstance(content, str):
             return ""
-        rendered = render_message_content(content, event.payload)
+        rendered = _in_plain_writing(same_marks(render_message_content(content, event.payload)))
         cleaned = _WHITESPACE_RE.sub(" ", rendered).strip()
         return DEFAULT_ADDRESSING.analyze(cleaned).content_text[: self._context_character_limit]
+
+
+def _in_plain_writing(line: str) -> str:
+    """(loose) «п.р.и.в.е.т.», «пpивeт»: the words that were written, however they were written."""
+    from debilgi.config import thought_loose_enabled
+
+    if not thought_loose_enabled():
+        return line
+    from debilgi.language import writing
+
+    return writing.plain(line)
 
 
 def _fragments_enabled() -> bool:
@@ -2873,6 +3005,10 @@ def _fragments_enabled() -> bool:
     from debilgi.config import thought_fragments_enabled
 
     return thought_fragments_enabled()
+
+
+def _in_signs(plan) -> bool:
+    return any(e.startswith(WRITTEN) for e in plan.claim.evidence)
 
 
 def _reads_back(text: str, claim) -> bool:

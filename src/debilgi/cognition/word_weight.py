@@ -39,6 +39,8 @@ import numpy as np
 WINDOW = 2          # nearer than the topic window of ``distributional``: use, not subject
 MIN_COUNT = 12      # uses before a word can have a learned sign
 MIN_PEOPLE = 3      # ... by this many different people
+MIN_DAYS = 3        # ... and on this many different days, where days are known (one evening's
+#                     joke is no usage)
 MAX_VOCAB = 9_000
 RANK = 150
 NEAREST = 5         # known judgements of each side a word is compared with
@@ -199,26 +201,29 @@ class Witnesses:
     judging: float
     company: float
     people: int
+    days: int = 0  # on how many different ones; 0: a book, that has no days
 
     @property
     def sign(self) -> float | None:
         same_way = self.company * math.copysign(1.0, self.lean)
-        if (self.people < MIN_PEOPLE or self.judging < 0 or self.close < 0
+        if (self.people < MIN_PEOPLE or 0 < self.days < MIN_DAYS or self.judging < 0 or self.close < 0
                 or abs(self.lean) < MARGIN or same_way < COMPANY):
             return None
         return round(math.tanh(self.lean), 3)
 
 
-def witnesses(said: Iterable[tuple[int | str | None, str]]) -> tuple[int, dict, dict]:
-    """(lines read, anchors, word → ``Witnesses``) of (author, line) pairs of one server."""
+def witnesses(said: Iterable[tuple]) -> tuple[int, dict, dict]:
+    """(lines read, anchors, word → ``Witnesses``) of (author, line) pairs of one server, or of
+    (author, line, day)."""
     from debilgi.language.distributional import vectors_of
 
-    lines, authors = [], []
-    for author, text in said:
+    lines, authors, days = [], [], []
+    for author, text, *day in said:
         words = _words(text)
         if words:
             lines.append(words)
             authors.append(author)
+            days.append(day[0] if day else None)
     vocabulary, vectors = vectors_of(lines, window=WINDOW, min_count=MIN_COUNT,
                                      max_vocab=MAX_VOCAB, rank=RANK)
     index = {w: i for i, w in enumerate(vocabulary)}
@@ -227,10 +232,13 @@ def witnesses(said: Iterable[tuple[int | str | None, str]]) -> tuple[int, dict, 
            sum(s < 0 for s in anchors.values())) < MIN_ANCHORS:
         return len(lines), anchors, {}
     speakers: dict[str, set] = defaultdict(set)
-    for line, author in zip(lines, authors, strict=True):
+    said_on: dict[str, set] = defaultdict(set)
+    for line, author, day in zip(lines, authors, days, strict=True):
         for word in line:
             if word in index and len(speakers[word]) < MIN_PEOPLE:
                 speakers[word].add(author)
+            if day is not None and word in index and len(said_on[word]) < MIN_DAYS:
+                said_on[word].add(day)
     names = list(anchors)
     likeness = vectors @ vectors[[index[w] for w in names]].T
     for column, word in enumerate(names):
@@ -249,7 +257,8 @@ def witnesses(said: Iterable[tuple[int | str | None, str]]) -> tuple[int, dict, 
     company = _company(lines, authors, index, anchors)
     return len(lines), anchors, {
         word: Witnesses(float(lean[i]), float(close[i]), frames.get(word, -1.0),
-                        company.get(word, 0.0), len(speakers[word]))
+                        company.get(word, 0.0), len(speakers[word]),
+                        len(said_on[word]))
         for word, i in index.items() if word[:1].isalpha() and len(word) > 2}
 
 
@@ -276,9 +285,9 @@ def weights_path(guild_id: int) -> Path:
 def book_path() -> Path:
     """Signs learned from a book (``main``): how people talk at large, for a server whose own
     lines are still too few. A book is read, not lived: it holds no one of any server."""
-    from debilgi.language.distributional import artifact_dir
+    from debilgi.language.distributional import ready_book
 
-    return artifact_dir() / "book.signs.json"
+    return ready_book("book.signs.json")
 
 
 def for_guild(guild_id: int | None) -> WordWeights | None:
@@ -322,11 +331,19 @@ async def rebuild(database, guild_id: int) -> WordWeights:
     import asyncio
 
     rows = await database.fetchall(
-        """SELECT actor_id, json_extract(payload_json, '$.content') AS content FROM events
+        """SELECT actor_id, json_extract(payload_json, '$.content') AS content,
+                  substr(occurred_at, 1, 10) AS day FROM events
            WHERE guild_id = ? AND event_type IN ('MESSAGE_CREATED', 'MESSAGE_REPLIED')
              AND COALESCE(json_extract(payload_json, '$.author_is_bot'), 0) = 0
            ORDER BY occurred_at DESC LIMIT 200000""", (guild_id,))
+    from debilgi.language import own_talk
+
     said = [(row["actor_id"], str(row["content"])) for row in rows if row["content"]]
+    if own_talk.enabled():
+        # the same doors as for the other books: said again the same day is said once, and what
+        # was said on fewer than three days waits
+        said = list(dict.fromkeys((row["actor_id"], str(row["content"]).strip(), row["day"])
+                                  for row in rows if row["content"]))
     weights = await asyncio.to_thread(build, said)
     await asyncio.to_thread(weights.save, weights_path(guild_id))
     return weights
@@ -561,8 +578,11 @@ def main() -> None:
                                  else (position % 2, turn))
                 said.append((f"{number}:{speaker}", text))
     weights = build(said)
-    weights.save(book_path())
-    print(f"{len(weights.signs)} signs from {weights.lines} lines -> {book_path()}")
+    from debilgi.language.distributional import artifact_dir
+
+    out = artifact_dir() / book_path().name  # (the one that comes with the code stays as it is)
+    weights.save(out)
+    print(f"{len(weights.signs)} signs from {weights.lines} lines -> {out}")
     for word in args.words:
         print(word, weights.signs.get(word), weights.judged.get(word))
 

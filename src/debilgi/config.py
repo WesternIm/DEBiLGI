@@ -168,6 +168,36 @@ def thought_self_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def own_word_enabled() -> bool:
+    """The agent looks at its own last word: by which way it came to it, on what it rests and how
+    sure it may be (``DEBILGI_THOUGHT_SURPRISE`` with ``DEBILGI_THOUGHT_PARTS``)."""
+    return thought_surprise_enabled() and thought_parts_enabled()
+
+
+def thought_others_enabled() -> bool:
+    """``DEBILGI_THOUGHT_OTHERS=1``: what another one has in mind is what they saw and were told,
+    and not all that the agent knows (``language.who_saw``). Off: such a question is not
+    understood."""
+    return os.environ.get("DEBILGI_THOUGHT_OTHERS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_asking_enabled() -> bool:
+    """``DEBILGI_THOUGHT_ASKING=1``: a request, a line with no end and a line with things to choose
+    from under it are heard as what they ask («Укажи столицу Кубы.», «Летучие мыши относятся к»;
+    ``language/asking.py``). Off: only questions ask."""
+    return thought_answer_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_ASKING", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_loose_enabled() -> bool:
+    """``DEBILGI_THOUGHT_LOOSE=1``: a line written wrong that anyone would understand («кот рыба
+    съел») is read by weighing its signs, and kept as a guess (``language/loose_reading.py``).
+    Off: a line whose signs do not agree is not read."""
+    return thought_rules_enabled() and thought_parts_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_LOOSE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thought_surprise_enabled() -> bool:
     """``DEBILGI_THOUGHT_SURPRISE=1``: each guess the agent said is an expectation; what the
     person says after it confirms or refutes it, and the agent keeps the record of each way of
@@ -383,6 +413,52 @@ def thought_being_enabled() -> bool:
     return os.environ.get("DEBILGI_THOUGHT_BEING", "").strip().lower() in _ON
 
 
+def thought_numbers_enabled() -> bool:
+    """``DEBILGI_THOUGHT_NUMBERS``: what is asked with «сколько» is reckoned from what was told
+    («У Пети было 5 яблок. Он отдал 2.» → «осталось 3»). What a word does to a heap is learnt
+    from a lesson of told cases (``DEBILGI_RECKONING_LESSON``). Off: as before."""
+    return os.environ.get("DEBILGI_THOUGHT_NUMBERS", "").strip().lower() in _ON
+
+
+def thought_frames_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FRAMES=1``: «кто лучше?» is weighed by what was told of each and by what
+    matters to the one who asks (``language/frames.py``). Off: it is a quality like any other."""
+    return thought_scales_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_FRAMES", "").strip().lower() in _ON
+
+
+def thought_time_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TIME=1``: units of measure, what follows what in a round (days, months) and
+    points of time with the lengths between them (``reckoning/measures.py``, ``rounds.py``,
+    ``hours.py``). Off: such questions go the usual way."""
+    return thought_numbers_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TIME", "").strip().lower() in _ON
+
+
+def thought_shares_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SHARES=1``: numbers that are parts of others, equations, and what people
+    ask of them («20% от 50», «3x + 7 = 1», «цена выросла на 20%»; ``reckoning/shares.py``). Off:
+    only whole numbers are reckoned with."""
+    return thought_numbers_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_SHARES", "").strip().lower() in _ON
+
+
+def thought_scene_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SCENE=1``: what is told of where things are is one scene, and what
+    follows from it answers («Ключ в сумке. Сумка в шкафу.» → «Ключ в шкафу»;
+    ``language/stands.py``). Off: each line answers by itself."""
+    return thought_apply_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_SCENE", "").strip().lower() in _ON
+
+
+def thought_tongues_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TONGUES=1``: a line in another language there is a lesson of
+    (``books/book.tongues.tsv``) is read into the same thought as a Russian one
+    (``language/tongues.py``). Off: only Russian is understood."""
+    return thought_loose_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TONGUES", "").strip().lower() in _ON
+
+
 def thought_scales_enabled() -> bool:
     """``DEBILGI_THOUGHT_SCALES``: things told to be more or less than one another stand in an
     order, and what follows from it answers too («Аня выше Оли», «Оля выше Кати» → «Аня выше
@@ -404,6 +480,32 @@ def thought_heard_enabled() -> bool:
     («тож» is «тоже», «походу» is no thing), and a reading its neighbours speak against is not
     kept. Needs the book ``book.forms.json.gz``; off or without it nothing changes."""
     return os.environ.get("DEBILGI_THOUGHT_HEARD", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_taught_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TAUGHT=1``: what the developers put into ``data/known/*.txt`` is known
+    apart from what people say and believed before it; what people say otherwise is said beside it
+    and goes on a list for the developers (``language/taught.py``). Off, or with no such files: as
+    before."""
+    return thought_answer_enabled() and thought_parts_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_TAUGHT", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thought_grow_enabled() -> bool:
+    """``DEBILGI_THOUGHT_GROW=1``: at night what the people of a server say adds to the books of
+    forms and of questions, on that server alone, once three people said it on three days and an
+    exam of what was understood before is passed (``language/own_talk.py``). Off: the books stay
+    as they were made."""
+    return os.environ.get("DEBILGI_THOUGHT_GROW", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_apart_enabled() -> bool:
+    """``DEBILGI_THOUGHT_APART=1``: words written with nothing between them («приветкакдела») are
+    set apart where the line says something then. Needs a book of forms that counted its words
+    (``scripts/offline/forms_book.py``); off or without it nothing changes."""
+    return os.environ.get("DEBILGI_THOUGHT_APART", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 
@@ -441,6 +543,13 @@ def thought_beliefs_enabled() -> bool:
     content by a node, the content stays the holder's, never a fact of the agent's, and may in
     turn hold a thought. Off: each clause is a flat thought of its own, as before."""
     return os.environ.get("DEBILGI_THOUGHT_BELIEFS", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def thought_table_enabled() -> bool:
+    """``DEBILGI_THOUGHT_TABLE=1``: the games it can play are played in talk: called to by name,
+    moved by words, and asked «почему?» of. Off: they are played only by the scripts."""
+    return os.environ.get("DEBILGI_THOUGHT_TABLE", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 
@@ -560,34 +669,47 @@ def alternatives_enabled() -> bool:
 
 # every flag of thought; a new one is added here, or ``DEBILGI_THOUGHT=all`` would leave it off
 THOUGHT_FLAGS = (
-    "AMEND", "ANSWER", "APPLY", "BEING", "BELIEFS", "CONCEPTS", "CONDITIONS", "CONTENT", "DISPUTE",
-    "EAR", "EARS", "EITHER", "EVENTS", "FILLERS", "FRAGMENTS", "GROUNDS", "GUESSES", "HABITS",
-    "HEARD", "HOLDING",
-    "IMAGE", "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "NIGHT", "ORDER",
-    "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES", "RULES", "SAME_LINE",
-    "SATIATION", "SCALES", "SELF", "SENSES", "SPEECH", "SURPRISE", "TOPICS", "UNSAID", "WEIGHT",
-    "WHOLE_LINE", "WIDE", "WONDER",
+    "AMEND", "ANSWER", "APART", "APPLY", "ASKING", "BEING", "BELIEFS", "CONCEPTS",
+    "CONDITIONS", "CONTENT", "DISPUTE", "EAR", "EARS", "EITHER", "EVENTS", "FILLERS",
+    "FRAGMENTS", "FRAMES", "GROUNDS", "GROW", "GUESSES", "HABITS", "HEARD", "HOLDING", "IMAGE",
+    "INFERENCE", "INTENT", "ISLANDS", "KNOWLEDGE", "LANGUAGE", "LOOSE", "NIGHT", "NUMBERS",
+    "ORDER", "OTHERS", "PARTS", "PREFERENCES", "READING", "RECORD", "REVISION", "ROLES",
+    "RULES", "SAME_LINE", "SATIATION", "SCALES", "SCENE", "SELF", "SENSES", "SHARES", "SPEECH",
+    "SURPRISE", "TABLE", "TAUGHT", "TIME", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE",
+    "WIDE", "WONDER",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),
+    "APART": ("LANGUAGE", "PARTS", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
+    "ASKING": ("LANGUAGE", "INFERENCE", "ANSWER"),
     "BEING": ("LANGUAGE", "PARTS"),
     "CONDITIONS": ("LANGUAGE", "BELIEFS"),
     "DISPUTE": ("LANGUAGE", "FRAGMENTS"),
     "EAR": ("LANGUAGE",),
     "EARS": ("LANGUAGE",),
     "FRAGMENTS": ("LANGUAGE",),
+    "FRAMES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "SCALES", "NUMBERS"),
+    "LOOSE": ("LANGUAGE", "PARTS", "RULES", "INFERENCE"),
     "GROUNDS": ("RECORD",),
+    "GROW": ("LANGUAGE", "PARTS", "HEARD"),
     "GUESSES": ("LANGUAGE",),
     "HEARD": ("LANGUAGE", "PARTS"),
     "IMAGE": ("LANGUAGE",),
     "INFERENCE": ("LANGUAGE",),
     "NIGHT": ("LANGUAGE",),
+    "NUMBERS": ("LANGUAGE", "PARTS", "BEING", "INFERENCE"),
     "ORDER": ("LANGUAGE",),
+    "OTHERS": ("LANGUAGE", "PARTS", "APPLY", "INFERENCE"),
     "PARTS": ("LANGUAGE",),
     "RULES": ("LANGUAGE", "INFERENCE"),
     "SCALES": ("LANGUAGE", "PARTS", "INFERENCE"),
+    "SCENE": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "APPLY", "NUMBERS"),
+    "SHARES": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
+    "TAUGHT": ("LANGUAGE", "INFERENCE", "PARTS", "ANSWER"),
+    "TIME": ("LANGUAGE", "PARTS", "BEING", "INFERENCE", "NUMBERS"),
+    "TONGUES": ("LANGUAGE", "PARTS", "RULES", "INFERENCE", "LOOSE"),
     "WHOLE_LINE": ("LANGUAGE",),
     "WIDE": ("LANGUAGE",),
     "WONDER": ("LANGUAGE",),

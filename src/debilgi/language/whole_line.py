@@ -167,6 +167,22 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
         if i == at or chosen[i] is None:
             continue
         nominal = [r for r in alternatives[i] if r.part_of_speech in _NOMINAL and r.case]
+        if i > start and chosen[i].part_of_speech == "adjective" and (
+                tokens[i - 1].isdigit() or chosen[i - 1] is not None
+                and chosen[i - 1].part_of_speech == "number") and (
+                counted := [r for r in nominal if r.part_of_speech == "noun" and (
+                    r.case == "genitive" and r.is_known)]):
+            # «7 пирожков»: so many of a thing, and no thing is said to be of any kind
+            chosen[i], nominal = counted[0], counted
+        if i > start and (many := tokens[i - 1]).isdigit() and not governed(i - 1) and (
+                not many.endswith("1") or many.endswith("11")) and any(
+                    r.case == "genitive" for r in nominal):
+            nominal = [r for r in nominal if r.case == "genitive"]  # («1207 человек»)
+        if any(r.case != "prepositional" for r in nominal) and not governed(i) and not any(
+                chosen[k] is not None and chosen[k].part_of_speech == "preposition"
+                for k in range(start, i)):
+            # that form is never said with no preposition: «отдал школе» is to the school
+            nominal = [r for r in nominal if r.case != "prepositional"]
         asking = asks and tokens[i].casefold() == "что" and nominal
         if not nominal or chosen[i].part_of_speech not in _NOMINAL and not asking:
             continue
@@ -176,7 +192,9 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
     if not words:
         return
     free = [i for i in words if not held[i]]
-    before = {i: _before(i, start, chosen) for i in words}
+    before = {i: None if i > start and tokens[i - 1].isdigit() and any(
+        # «отдала внуку 7 пирожков»: so many of a thing are nobody's by the word before them
+        r.case == "genitive" for r in options[i]) else _before(i, start, chosen) for i in words}
     second = {i for i in free if _second_doing(i, start, chosen, at)}
     for i in words:
         # «высокую популярность имеет …»: what describes a thing shows its form

@@ -176,9 +176,6 @@ REPORT_SCOPE = "report"
 _COUNTER_ACTS = frozenset({"slot_question", "reciprocal_question", "check_condition"})
 _COUNTER_OPERATIONS = frozenset({"curiosity", "repair", "ask_unbound_variable"})
 _PLAY_ACTS = frozenset({"mirror_amusement", "retort"})
-# reactions of the person to a move: «pressed» left the demand open (weighed already as `unclosed`),
-# «laughed», «hostile» (hostility cues), «rejected» (explicit rejection / correction), «continued»
-RECEPTIONS = ("pressed", "laughed", "hostile", "rejected", "continued", "answered", "evaded")
 # a move taken at face value («serious»: an answer, or the honest limit) is not meant to be laughed
 # at; no move is meant to be met with hostility or rejection
 _UNWELCOME = frozenset({"hostile", "rejected", "evaded"})
@@ -421,11 +418,17 @@ class BoredomLedger:
         return next((r for r in self.rows if r.behavior_key == behavior_key), None)
 
 
-def limit_scope(query) -> str:
-    """What a knowledge limit is about: the asked predicate and arguments, no clocks or ids."""
+def limit_scope(query, question=None) -> str:
+    """What a knowledge limit is about: the asked predicate and arguments, no clocks or ids.
+    ``question``: the thought asked, for the time in it («какой день |после вторника|»), which the
+    query does not hold."""
     data = query if isinstance(query, dict) else asdict(query)
     skip = {"snapshot_at", "exclude_event_id", "intent_evidence_ids", "channel_id", "guild_id"}
-    return _json({k: v for k, v in data.items() if k not in skip})
+    kept = {k: v for k, v in data.items() if k not in skip}
+    asked = question if question is None or isinstance(question, dict) else asdict(question)
+    when = [d["argument"]["head"]["surface"].casefold()
+            for d in (asked or {}).get("dependencies") or () if d["role"] == "time"]
+    return _json({**kept, "when": when} if when else kept)
 
 
 def claim_terms(claim) -> frozenset:
@@ -458,7 +461,8 @@ def goal_material(goal) -> frozenset:
 
 def _plan_scope(plan_json: str) -> str | None:
     limit = json.loads(plan_json).get("knowledge_limit")
-    return limit_scope(limit["query"]) if limit and limit.get("query") else None
+    return limit_scope(limit["query"], limit.get("question")) if (
+        limit and limit.get("query")) else None
 
 
 def behavior_key(proposal: DerivedPlan) -> str:
@@ -697,6 +701,8 @@ class MeaningIntentRepository:
             # (speech) whose thought the asked one is, told on the asker's own records: it
             # answers what was asked without claiming either answer
             or p.operation == "tell_held_thought" and p.premises
+            # (loose) the place where this was told, shown and not claimed to be understood
+            or p.operation == "show_place" and p.premises
             or p.plan.speech_act == "smalltalk" and reactive_act(
                 request_text or event.meaning.text) == "smalltalk"
             or conditional_answer(p)
@@ -812,7 +818,8 @@ class MeaningIntentRepository:
                 tired = ledger.reading(
                     behavior_key=key, operation=proposal.operation,
                     terms=claim_terms(proposal.plan.claim),
-                    scope=limit_scope(limit.query) if limit is not None else None)
+                    scope=limit_scope(limit.query, getattr(limit, "question", None)) if (
+                        limit is not None) else None)
             effects = [row for row in consequences if row["behavior_key"] == key] or [
                 row for row in consequences if row["operation"] == proposal.operation
             ]

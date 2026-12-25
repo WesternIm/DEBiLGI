@@ -10,7 +10,6 @@ from debilgi.language.tokenizer import normalize_chat_token, tokenize
 CONTACT_WORDS = frozenset(
     {"йо", "ку", "алло", "але", "алё", "эй", "ау", "привет", "здравствуй"}
 )
-GREETING_WORDS = frozenset({"йо", "ку", "привет", "здравствуй"})
 _MEANING_QUESTION = re.compile(
     r"\bподразумеваешь\s+под\s+[«\"']?(.+?)[»\"']?\s*\?+$",
     re.IGNORECASE,
@@ -23,9 +22,11 @@ _DEFINITION_REQUEST = re.compile(
 
 
 def requests_word_definition(text: str) -> bool:
-    return bool(_DEFINITION_REQUEST.search(text)) and (
-        text.rstrip().endswith("?") or "объясни" in text.casefold()
-    )
+    # («Я не знаю, что такое соль. Ты знаешь?» answers one who asked: no sentence of it asks what
+    # a word means)
+    return any(_DEFINITION_REQUEST.search(said) and (
+        said.rstrip().endswith("?") or "объясни" in said.casefold()
+    ) for said in re.split(r"(?<=[.!?…])\s+", text))
 
 
 def is_contact_request(prompt: str) -> bool:
@@ -42,20 +43,6 @@ def is_contact_request(prompt: str) -> bool:
         and any(w in contacts for w in words)
         and all(w in contacts or w in {"ну", "ты", "там", "да"} for w in words)
     )
-
-
-def is_attention_call(prompt: str) -> bool:
-    """Return whether a contact turn summons the agent instead of greeting it."""
-
-    if not is_contact_request(prompt):
-        return False
-
-    def contact_form(word: str) -> str:
-        return re.sub(r"(.)\1+", r"\1", normalize_chat_token(word).canonical)
-
-    greetings = {contact_form(word) for word in GREETING_WORDS}
-    words = [contact_form(token) for token in tokenize(prompt) if token[:1].isalnum()]
-    return not any(word in greetings for word in words)
 
 
 def lexical_question_target(text: str) -> str | None:

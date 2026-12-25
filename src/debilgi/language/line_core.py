@@ -121,6 +121,19 @@ def _clause_end(tokens, comma: int, relative: bool) -> int:
     return last
 
 
+def _of_one_of(which, before) -> bool:
+    """«Который» is of a thing said before it in its number and gender («деньгу, которые»: none)."""
+    def kinds(token, *parts):
+        return {(r.number, r.gender if r.number == "singular" else None) for r in _readings(token)
+                if r.part_of_speech in parts and r.number}
+
+    said = kinds(which, "adjective", "pronoun")
+    things = [t for t in before if t.part_of_speech == "noun"]
+    return not said or any(
+        {(n, g) for n, g in said if (n, g) in own or (n, None) in own} for t in things
+        if (own := kinds(t, "noun"))) or "plural" in {n for n, _ in said} and len(things) > 1
+
+
 def _spans(tokens, sure_only: bool):
     """What may be folded: (first token, last + 1), in order, none inside another."""
     i, found = 1, []
@@ -134,6 +147,8 @@ def _spans(tokens, sure_only: bool):
             describes = any(r.part_of_speech == "participle" and r.features().get("case")
                             for r in _readings(after[0])[:1])
             thing = next((t for t in reversed(tokens[:i]) if t.part_of_speech == "noun"), None)
+            refers = refers and _of_one_of(next(t for t in after if t.lemma == "который"),
+                                           tokens[:i])
             if thing is not None and (refers or describes and {
                     c for c, _ in _forms(after[0], "participle")} & {
                     c for t in tokens[:i] for c, _ in _forms(t, "noun")}):
@@ -195,11 +210,22 @@ def _described(tokens) -> list[tuple[int, int, int]]:
                 tokens[i], "participle") or i > first and tokens[i].lemma == "и" and (
                     i + 1 < len(tokens) and tokens[i + 1].part_of_speech == "participle")):
             i += 1
+        rests = i + 3 < len(tokens) and tokens[i].part_of_speech == "adjective" and tokens[
+            i + 1].part_of_speech == "preposition" and tokens[i + 2].part_of_speech == "pronoun"
+        i += rests  # («образованные из них»: the dictionary has it for a mere quality)
         if i == first:
             if not own and not counted:
                 i += 1
                 continue
             i += 1
+        if not own and not counted and i + 2 < len(tokens) and (
+                tokens[i].part_of_speech == "preposition" and tokens[
+                    i + 1].part_of_speech == "pronoun"):
+            i += 2  # «образованные из них вещества»: what the describing word rests on goes along
+        elif not own and not counted and i + 1 < len(tokens) and (
+                tokens[i].part_of_speech == "pronoun" and any(
+                    x.case == "instrumental" for x in _readings(tokens[i]))):
+            i += 1  # «вызванные ими болезни»
         end = i
         while i < len(tokens) and tokens[i].part_of_speech == "adjective":
             i += 1
@@ -207,7 +233,8 @@ def _described(tokens) -> list[tuple[int, int, int]]:
             continue
         cases = {c for c, _ in _forms(tokens[i], "noun")}
         agree = all(_forms(t, "participle", "adjective") & _forms(tokens[i], "noun")
-                    for t in tokens[first:end] if t.part_of_speech == "participle")
+                    for t in tokens[first:end] if t.part_of_speech == "participle" or (
+                        rests and t is tokens[first]))
         if agree if not own else cases - {"instrumental", "dative"}:
             found.append((first, end, i))
     return found
@@ -335,7 +362,7 @@ def read_core(text: str, read, analyze, say_back, perspective: str) -> tuple:
 
 
 # Names no dictionary holds, that keep one form («Лавуазье»), are read as names it does hold.
-_KNOWN_NAMES = ("Дюма", "Гюго", "Верди")
+_KNOWN_NAMES = ("Гюго", "Гёте", "Верди")
 _ONE_FORM = re.compile(r"[А-ЯЁ][а-яё]+(?:ье|ьё|[оуюэиы]|а)$")
 
 
@@ -346,17 +373,129 @@ def unknown_names(text: str, structure) -> dict[str, str]:
     for token in structure.tokens:
         at = re.search(rf"(?<!\w){re.escape(token.surface)}(?!\w)", text, re.IGNORECASE)
         word = at.group() if at else ""
-        if not _ONE_FORM.match(word) or word in found:
+        if word in found:
             continue
         reads = _readings(token)
+        if re.fullmatch(r"[А-ЯЁ][а-яё]+", word) and (
+                _left_to_do_it(reads, structure.tokens, token)
+                or _left_to_be_it(reads, structure.tokens, token)):
+            found.append(word)
+            continue
+        if not _ONE_FORM.match(word):
+            continue
         if not reads or any(r.is_known or r.corrected_form for r in reads):
             continue
         # a word that opens a sentence has a capital anyway: only a form no other word has tells
         opens = not re.search(r"\w[^.!?…\n]*$", text[:at.start()])
-        if word.endswith(("ье", "ьё")) or not opens and not word.endswith("а"):
+        if word.endswith(("ье", "ьё")) or (not opens and not word.endswith("а")) or (
+                opens and not re.match(r"\s+[А-ЯЁ]", text[at.end():])  # «Вуди Гатри» is one
+                and _many_for_one(reads, structure.tokens, token)):
             found.append(word)
     return dict(zip(_KNOWN_NAMES, found, strict=False)) if 0 < len(found) <= len(
         _KNOWN_NAMES) and not any(n in text for n in _KNOWN_NAMES) else {}
+
+
+def _left_to_do_it(reads, tokens, word) -> bool:
+    """«Бильге живёт в Омске», «Где живёт Бумын?»: no dictionary holds the name, as it is guessed
+    it could not do what is said, and nothing else in the line could: so it is the doer."""
+    if not reads or _said_by_people(reads):
+        return False
+    one_form = all("Fixd" in r.grammemes for r in reads)  # («Дарси»: any case may be meant)
+    if not one_form and any(r.case == "nominative" and r.number == "singular" for r in reads):
+        return False
+    # («Лок»: like no word there is)
+    unlike_any = one_form or not any(r.part_of_speech for r in reads)
+    others = [t for t in tokens if t.index != word.index and t.surface.isalpha()]
+    said = [t for t in others if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    if len(said) != 1 or any(t.index == word.index - 1 and t.part_of_speech == "preposition"
+                             for t in others):
+        return False
+    if all(r.is_known and r.case == "genitive" for r in reads) and any(
+            t.index == said[0].index - 1 and t.surface.casefold() == "не" for t in others):
+        return False  # («Денег не хватает»: of what there is not enough, and no one's name)
+    how = dict(said[0].grammatical_features)
+    # (of what was, «я» may be left out: «Сабаке купил корм», «Вчера звонил Бильге»)
+    past = how.get("tense") == "past" and unlike_any and not _small_talk(word.surface) and (
+        # («Вчера купил Дарси хлеб»: for whom it was, maybe)
+        not one_form or word.index < said[0].index) and (
+        how.get("gender") in {"masculine", "feminine"})
+    return how.get("number") == "singular" and (past or how.get("tense") != "past" and (
+        how.get("person") == "third")) and not said[0].lemma.endswith("ся") and not any(
+        r.case == "nominative" and not (past and r.number != how["number"])
+        for t in others if t.part_of_speech in {"noun", "pronoun"} and not (
+            # («за локоть», «открыл файл»: it stands behind another word, or is what is opened)
+            past and (_governed(tokens, t.index) or t.index > said[0].index and any(
+                o.case == "accusative" and o.lemma == t.lemma for o in _readings(t))))
+        for r in _readings(t))
+
+
+def _left_to_be_it(reads, tokens, word) -> bool:
+    """«Акела волк», «Кто Акела?», «Акела серый?»: no doing is told, and beside a word no
+    dictionary holds, which as it is guessed could be no one here, stands only what one is or is
+    like: so it is the name of the one it is said of."""
+    said = _said_by_people(reads)
+    if _small_talk(word.surface) or said and any(
+            # («Шарик собака»: a thing is not told to be someone, so it is no thing here)
+            r.part_of_speech != "noun" or "anim" in r.grammemes for r in reads):
+        return False
+    others = [t for t in tokens if t.index != word.index and t.surface.isalpha()
+              and t.surface.casefold() not in {"это", "не", "тоже", "а", "и", "ведь", "очень"}]
+    if len(others) != 1 or any(t.part_of_speech == "number" for t in tokens):
+        return False
+    if others[0].surface.casefold() in {"кто", "какой", "какая"}:
+        return word.index > others[0].index and not _could_be_one(reads)
+    what = [r for r in _readings(others[0]) if r.is_known and not r.corrected_form
+            and r.number == "singular" and (r.case == "nominative" and r.part_of_speech in {
+                "noun", "adjective"} or "ADJS" in r.grammemes)]
+    if not what or word.index > others[0].index:
+        return False
+    if (said or any(r.is_known and r.case == "nominative" and r.part_of_speech == "noun"
+                    for r in reads)) and any(r.case == "genitive" for r in _readings(others[0])):
+        return False  # («Рота солдат»: of whom it is, seldom as people say the word)
+    # («Шерхан тигр»: a thing would not be told to be someone; «Делу время», «Балу медведь»)
+    someone = what[0].part_of_speech == "noun" and "anim" in what[0].grammemes
+    return not said and not _could_be_one(reads) or someone and not any(
+        "anim" in r.grammemes for r in reads)
+
+
+def _said_by_people(reads) -> bool:
+    """Whether a word is one people here were ever heard to say, and not only one a dictionary
+    holds («Акел», the town of «Шерхан»)."""
+    from debilgi.language.heard_forms import heard
+
+    book, known = heard(), [r for r in reads if r.is_known and not r.corrected_form]
+    return bool(known) and (book is None or not book.said or any(
+        book.said.get(r.lemma) for r in known))
+
+
+def _could_be_one(reads) -> bool:
+    return any(r.case == "nominative" and r.number == "singular" for r in reads)
+
+
+def _small_talk(word: str) -> bool:
+    """What people say in passing («кароч»), and no name."""
+    from debilgi.language.heard_forms import form_key, heard
+
+    book = heard()
+    return book is not None and form_key(word) in book.small | book.asides | book.odd
+
+
+def _many_for_one(reads, tokens, word) -> bool:
+    """«Ковальски летает», «Ковальски — это пингвин»: as a thing it would be many, and what is
+    said is said of one, so it is a name with one form."""
+    doers = [r for r in reads if r.case == "nominative" and r.part_of_speech == "noun"]
+    if not doers or any(r.number != "plural" for r in doers):
+        return False
+    after = [t for t in tokens if t.index > word.index]
+    said = next((t for t in after if t.part_of_speech == "verb" and "INFN" not in t.grammemes
+                 or t.part_of_speech == "noun" and any(
+                     r.case == "nominative" for r in _readings(t))), None)
+    if said is not None and said.part_of_speech == "noun" and "anim" not in said.grammemes:
+        return False  # «Сюрикены — это оружие»: many of them are one kind of thing
+    # nothing but «это» and a dash may stand between
+    return said is not None and dict(said.grammatical_features).get("number") == "singular" and all(
+        not t.surface.isalpha() or t.surface.casefold() in {"это", "не"}
+        for t in after if t.index < said.index)
 
 
 def with_names(text: str, names: dict[str, str]) -> str:
@@ -367,7 +506,8 @@ def with_names(text: str, names: dict[str, str]) -> str:
 
 def named_again(thought, names: dict[str, str]):
     """The thought with each name that stood in given back its own."""
-    gender = dict(thought.predicate.features).get("gender") or "masculine"
+    told = _gender_told(thought)  # («Карлуша белая»)
+    gender = told.pop() if len(told) == 1 else "masculine"
 
     def own(word):
         for known, name in names.items():
@@ -386,15 +526,37 @@ def named_again(thought, names: dict[str, str]):
 
 
 WRITTEN_SMALL = ("written", "small")
+WRITTEN_AS_NAME = ("written", "name")
+
+
+def _that_is(thought, line: str):
+    """«Дружба это чувство»: between the two it says that one is the other, and it is no «это
+    чувство» here, though the forms agree."""
+    said = {d.role: d.argument for d in thought.dependencies}
+    one, what = said.get("subject"), said.get("predicate_complement")
+    if thought.predicate.lemma != "быть" or one is None or what is None or (
+            [m.surface.casefold() for m in what.modifiers[:1]] != ["это"]) or not re.search(
+            rf"(?<!\w){re.escape(one.head.surface)}\s+(?:[—–-]\s+)?это\s", line, re.IGNORECASE):
+        return thought
+    return replace(thought, dependencies=tuple(replace(d, argument=replace(
+        what, modifiers=what.modifiers[1:])) if d.role == "predicate_complement" else d
+        for d in thought.dependencies))
 
 
 def things_not_names(thought, line: str):
     """«открыла радий», «написал роман»: a word that is a thing as well as a name, written small
     by one who uses capitals, is the thing. In a line with no capital at all it is what it is more
     often, and who does something may still be someone."""
+    thought = _that_is(thought, line)
     capitals = any(c.isupper() for c in line)
+    # («что такое любовь?»: «кто» is asked of someone)
+    a_thing = any(d.role == "predicate_complement" and d.argument.head.lemma == "что"
+                  for d in thought.dependencies)
 
     def told(word, role: str):
+        return thing(the_usual(word), role)
+
+    def thing(word, role: str):
         if word.part_of_speech != "noun" or word.participant_ref or word.entity_kind or (
                 WRITTEN_SMALL in word.features):
             return word
@@ -409,7 +571,7 @@ def things_not_names(thought, line: str):
         if not written or not things or not (names or other) or any(
                 w[:1].isupper() for w in written):
             return word
-        if not capitals and (role == "subject" or max(r.score for r in things) < max(
+        if not capitals and not a_thing and (role == "subject" or max(r.score for r in things) < max(
                 (r.score for r in names), default=0.0)):
             return word
         case = dict(word.features).get("case")
@@ -425,6 +587,69 @@ def things_not_names(thought, line: str):
     return replace(thought, dependencies=tuple(replace(d, argument=replace(
         d.argument, head=told(d.argument.head, d.role), postmodifiers=tuple(
             told(m, "") for m in d.argument.postmodifiers))) for d in thought.dependencies))
+
+
+def the_usual(word):
+    """«В парке»: a form of several words alike likely is of the one people say (``HeardForms``:
+    «парк», and not «парка»)."""
+    from debilgi.language.heard_forms import heard
+
+    book = heard()
+    if book is None or not book.said or word.part_of_speech != "noun" or word.participant_ref or (
+            word.entity_kind):
+        return word
+    own = dict(word.features)
+    reads = [r for r in _readings(word) if r.part_of_speech == "noun" and r.is_known
+             and not r.corrected_form and not r.grammemes & _NAMES]
+    mine = next((r for r in reads if r.lemma == word.lemma), None)
+    if mine is None:
+        return word
+    alike = [r for r in reads if r.lemma != word.lemma and r.score >= mine.score
+             and r.case == own.get("case", r.case) and r.number == own.get("number", r.number)
+             and book.said.get(r.lemma, 0) >= 3 * max(1, book.said.get(word.lemma, 0))]
+    if not alike:
+        return word
+    best = max(alike, key=lambda r: book.said.get(r.lemma, 0))
+    return replace(word, lemma=best.lemma, features=tuple(sorted({
+        **own, **({"gender": best.gender} if best.gender and "gender" in own else {})}.items())))
+
+
+def _gender_told(thought, thing=None) -> set[str]:
+    """The gender of what agrees in the line with the one it is said of."""
+    is_ = next((d.argument.head for d in thought.dependencies
+                if d.role == "predicate_complement"), None)
+    said = [thought.predicate, *(() if thing is None else (
+        m for m in thing.modifiers if m.part_of_speech != "noun"))]
+    if is_ is not None and (is_.part_of_speech != "noun" or (
+            # («врач» is said of anyone, «кошка» of a she)
+            dict(is_.features).get("gender") == "feminine")):
+        said.append(is_)
+    return {g for w in said if (g := dict(w.features).get("gender"))}
+
+
+def of_its_gender(thought):
+    """«Мурка серая», «Мурка кошка», «Мурка уснула»: of a word nobody knows the form alone may tell
+    a he as well as a she, and what agrees with it in the line tells which."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    at = next((i for i, d in enumerate(thought.dependencies) if d.role == "subject"), None)
+    if at is None:
+        return thought
+    thing = thought.dependencies[at].argument
+    own = dict(thing.head.features)
+    if thing.head.part_of_speech != "noun" or own.get("number") == "plural":
+        return thought
+    reads = _readings(thing.head)
+    if DEFAULT_MORPHOLOGY.knows(thing.head.surface):  # (one a person taught it still may be a she)
+        return thought
+    told = _gender_told(thought, thing)
+    if len(told) != 1 or own.get("gender") in told or not any(
+            r.gender in told and r.case == "nominative" for r in reads):
+        return thought
+    head = replace(thing.head, features=tuple(sorted({**own, "gender": told.pop()}.items())))
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=replace(thing, head=head)) if i == at else d
+        for i, d in enumerate(thought.dependencies)))
 
 
 def _many(text: str, analyze) -> bool:

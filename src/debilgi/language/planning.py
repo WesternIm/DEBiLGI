@@ -73,6 +73,11 @@ class ReplyContext:
     # (answer on records) this server's word vectors (Н6), for a rule to reach a word alike
     word_vectors: object = None
     word_weights: object = None
+    # (numbers) the person's own turns here, (event, text), where a number is asked for: an amount
+    # that was said and not understood keeps the agent from reckoning without it
+    own_lines: tuple[tuple[str, str], ...] = ()
+    asked: object = None  # (asking) ``asking.Asked``: what a line that is no question asks
+    lines_before: tuple[str, ...] = ()  # (parts) where who «она» is was said
     source_event_id: str = ""
     affect_features: tuple[tuple[str, float], ...] = ()
     dialogue_situation: DialogueSituation | None = None

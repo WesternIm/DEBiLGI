@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from functools import lru_cache
+from itertools import pairwise
 
+from debilgi.config import own_word_enabled
 from debilgi.language.abbreviations import (
     abbreviation_mentions,
     is_abbreviation_candidate,
@@ -18,19 +19,18 @@ from debilgi.language.abbreviations import (
 )
 from debilgi.language.addressing import DEFAULT_ADDRESSING
 from debilgi.language.entities import EntityAnalysis, EntityMention
-from debilgi.language.function_words import service_word_reason
+from debilgi.language.function_words import SAYS_WHERE, service_word_reason
 from debilgi.language.grammar import role
 from debilgi.language.lexicon import WordAnalysis
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, MorphologicalReading
+from debilgi.language.own_talk import by_voice
 from debilgi.language.pragmatics import analyze_pragmatics
 from debilgi.language.syntax_backend import enrich_structure
 from debilgi.language.tokenizer import normalize_chat_token, normalize_word
 from debilgi.language.valency import predicate_valency
 
 _CLAUSE_END = frozenset(".!?;…")
-_LOCATION_PREPOSITIONS = frozenset(
-    {"в", "во", "на", "над", "под", "за", "около", "возле", "внутри", "между"}
-)
+_LOCATION_PREPOSITIONS = frozenset(SAYS_WHERE) | {"во"}
 _SOURCE_PREPOSITIONS = frozenset({"из", "от", "с", "со"})
 _DESTINATION_PREPOSITIONS = frozenset({"к", "ко", "в", "во", "на"})
 _TOPIC_PREPOSITIONS = frozenset({"о", "об", "обо", "про"})
@@ -276,7 +276,7 @@ def analyze_structured_utterance(
     return _analyze_structure(text, lexical_analyses, entity_analysis, names=names, whole=whole)
 
 
-@lru_cache(maxsize=2048)
+@by_voice(2048)
 def _cached_structure(text: str, names: bool = False, whole: bool = False) -> StructuredUtterance:
     return _analyze_structure(text, names=names, whole=whole)
 
@@ -337,6 +337,46 @@ def _name_reading(reading, alternatives, *, opening: bool, after_noun: bool = Fa
     return names[0]
 
 
+def _named_by_a_quality(tokens, readings):
+    """«Алая — роза», «Алая растение?»: a word that tells a quality is no attribute of a thing it
+    is parted from, or that it doesn't agree with; it is what someone or something is called."""
+    from debilgi.config import thought_parts_enabled
+
+    said = [i for i, token in enumerate(tokens) if token[:1].isalnum()]
+    if not thought_parts_enabled() or len(said) != 2 or said[0] != 0:
+        return None
+    one, what = readings[0], readings[said[1]]
+    if one is None or what is None or [
+            one.part_of_speech, one.case, one.number, what.part_of_speech, what.case] != [
+                "adjective", "nominative", "singular", "noun", "nominative"] or (
+                    "Apro" in one.grammemes):
+        return None
+    if said[1] == 1 and (one.gender == what.gender or what.number != "singular"):
+        return None
+    if said[1] > 1 and tokens[1] not in {"—", "–", "-"}:
+        return None
+    return replace(one, lemma=one.surface_form, part_of_speech="noun", animacy="animate",
+                   grammemes=(one.grammemes - {"ADJF", "Qual"}) | {"NOUN", "Name", "anim"})
+
+
+def _set_before_a_thing(readings, alternatives, large) -> None:
+    """«позади дивана», «внутри коробки»: a word that says where by itself, or by a thing after
+    it in the genitive, is set by the thing when one stands there."""
+    for i, (said, after) in enumerate(pairwise(readings)):
+        if said is None or after is None or said.part_of_speech != "adverb":
+            continue
+        by_thing = next((a for a in alternatives[i] if a.part_of_speech == "preposition"), None)
+        whose = [a for a in alternatives[i + 1] if a.part_of_speech == "noun"
+                 and a.features().get("case") == "genitive"]
+        if by_thing is None or not whose or any(
+                "COMP" in a.grammemes for a in alternatives[i]) or i + 1 not in large and (
+                # («дома» is also «at home», but not behind «позади»)
+                after.part_of_speech != "adverb" and (
+                    after.part_of_speech != "noun" or max(a.score for a in whose) < 0.5)):
+            continue
+        readings[i], readings[i + 1] = by_thing, whose[0]
+
+
 def _analyze_structure(
     text: str,
     lexical_analyses: tuple[WordAnalysis, ...] = (),
@@ -362,6 +402,11 @@ def _analyze_structure(
         if named is not readings[index]:
             readings[index] = named
             switched.add(index)
+    if opening and (named := _named_by_a_quality(sentence.tokens, readings)) is not None:
+        readings[0] = named
+        switched.add(0)
+    if whole:
+        _set_before_a_thing(readings, sentence.alternatives, written)
     verbs = [i for i, r in enumerate(readings) if r is not None and r.part_of_speech == "verb"]
     if whole:  # «суп начал остывать»: a doing and what it leads to are no two doings
         verbs = [i for i in verbs if "INFN" not in readings[i].grammemes]
@@ -388,12 +433,39 @@ def _analyze_structure(
                      and a.features().get("case") == "nominative"
                      and a.features().get("number") == reading.features().get("number")),
                     reading)
+    as_names = _written_names(text, sentence.tokens) if whole else ()
+    for index, reading in enumerate(readings if whole else ()):
+        # (whole line) «пёс кость грызёт»: written small, it is a thing, not someone's «Костя»
+        if reading is None or "Name" not in reading.grammemes or (
+                reading.case == "nominative") or any(
+                index in seen for seen in as_names):
+            continue
+        things = [a for a in sentence.alternatives[index] if a.part_of_speech == "noun"
+                  and a.is_known and a.lemma != reading.lemma
+                  and not {"Name", "Surn", "Patr"} & a.grammemes]
+        does = any(r is not None and r.case == "nominative" and i != index
+                   for i, r in enumerate(readings))
+        if things and things[0].score >= reading.score / 4:
+            readings[index] = next((a for a in things if a.case == (
+                "accusative" if does else "nominative")), things[0])
     if whole and not any(r is not None and r.part_of_speech == "verb" for r in readings):
         # (whole line) «Окно открыто», «Море спокойно»: with nothing done in the clause, the word
         # that closes it tells what the neuter thing before it is like, not how something is done
         for index in range(1, len(readings)):
             thing, how = readings[index - 1], readings[index]
             after = sentence.tokens[index + 1] if index + 1 < len(readings) else "."
+            if index == 1 and how is not None and after in {".", "!", "?"} and (
+                    how.part_of_speech in {"adverb", "preposition"}) and thing is not None and (
+                    thing.features().get("case") == "nominative"
+                    or thing.lemma in {"что", "кто"}):
+                # («Берёза ниже», «Что выше?»: with nothing after it, it tells what one is like)
+                more = next((a for a in sentence.alternatives[index]
+                             if "COMP" in a.grammemes and any(
+                                 r.part_of_speech == "adjective" for r in
+                                 DEFAULT_MORPHOLOGY.parse_word(a.lemma)[:1])), None)
+                if more is not None:
+                    readings[index] = more
+                    continue
             if thing is None or how is None or thing.part_of_speech != "noun" or after not in {
                     ".", "!", "?", ","} or how.part_of_speech != "adverb" or thing.features().get(
                     "gender") != "neuter" or thing.features().get("case") != "nominative":
@@ -571,6 +643,10 @@ def _analyze_structure(
         )
         clauses.append(frame)
         role_updates = _roles_for_frame(frame)
+        if frame.predicate_index is None and len(role_updates) == 2 and len(
+                frame.subject_indices) == len(frame.predicate_complement_indices) == 1:
+            one, what = frame.subject_indices[0], frame.predicate_complement_indices[0]
+            mutable_cards[what] = _what_one_is(mutable_cards[one], mutable_cards[what])
         for index in range(start, end):
             card = mutable_cards[index]
             role_name = role_updates.get(index, card.semantic_role)
@@ -1241,6 +1317,33 @@ def _detached_pragmatic_indices(
     return frozenset(index for index in pragmatic if index not in retained_finite_predicates)
 
 
+def _another_is_done_to(cards, content_indices, predicate_index: int) -> bool:
+    """«Кран налил пять литров»: what is done to stands after the verb, so a noun before it that
+    looks the same in both cases is the doer."""
+    return any(
+        index > predicate_index and cards[index].part_of_speech == "noun"
+        and cards[index - 1].part_of_speech == "number"
+        and (index - 1 == predicate_index + 1) for index in content_indices)
+
+
+def _what_one_is(one: TokenInterpretation, what: TokenInterpretation) -> TokenInterpretation:
+    """«Глеб человек»: of one living thing the other says what it is, where its form can say that
+    («рота солдат» is of a thing, and stays as it was)."""
+    from debilgi.config import thought_parts_enabled
+
+    if (not thought_parts_enabled() or what.part_of_speech != "noun"
+            or _feature(what, "case") == "nominative" or [
+                _feature(one, f) for f in ("case", "number", "animacy")] != [
+                    "nominative", "singular", "animate"]):
+        return what
+    said = next((r for r in DEFAULT_MORPHOLOGY.parse_word(what.surface)
+                 if r.lemma == what.lemma and r.case == "nominative"
+                 and r.number == "singular"), None)
+    return what if said is None else replace(
+        what, grammatical_features=tuple(sorted(said.features().items())),
+        grammemes=tuple(sorted(said.grammemes)))
+
+
 def _subject_index(
     cards: tuple[TokenInterpretation, ...],
     content_indices: tuple[int, ...],
@@ -1283,11 +1386,22 @@ def _subject_index(
                 if cards[i].morphology_known and _feature(cards[i], "animacy") == "animate"
             )
     if not candidates:
-        if predicate_index is None or "intr" not in cards[predicate_index].grammemes:
+        # «Сколько литров накачал насос?»: what is done to is named first, by how many
+        counted_first = predicate_index is not None and predicate_index >= 2 and (
+            cards[predicate_index - 2].lemma == "сколько"
+            and cards[predicate_index - 1].part_of_speech == "noun"
+            and cards[predicate_index - 1].lemma not in _TIME_UNITS | {"раз"}
+            and _feature(cards[predicate_index - 1], "case") == "genitive")
+        if predicate_index is None or "intr" not in cards[predicate_index].grammemes and not (
+                _wide() and (_another_is_done_to(cards, content_indices, predicate_index)
+                             or counted_first)):
             return None
         # Syncretic neuter nouns are often tagged accusative ("время настало").
         # An intransitive predicate cannot govern that direct object.
-        nominal = tuple(i for i in before if cards[i].part_of_speech == "noun")
+        nominal = tuple(i for i in (tuple(
+            i for i in content_indices if i > predicate_index
+            and cards[i - 1].part_of_speech != "preposition") if _wide() and counted_first
+            else before) if cards[i].part_of_speech == "noun")
         if len(nominal) != 1 or any(cards[i].part_of_speech == "adjective" for i in before):
             return None
         candidate = cards[nominal[0]]
@@ -1339,6 +1453,14 @@ def _subject_index(
     return max(candidates, key=agreement_score)
 
 
+def _counts(cards, index: int, content: set[int]) -> bool:
+    """(``DEBILGI_THOUGHT_NUMBERS``) A number right before the thing it says how many of."""
+    from debilgi.config import thought_numbers_enabled
+
+    return (cards[index].part_of_speech == "number" and index + 1 in content
+            and cards[index + 1].part_of_speech == "noun" and thought_numbers_enabled())
+
+
 def _complements(
     cards: tuple[TokenInterpretation, ...],
     syntactic_indices: tuple[int, ...],
@@ -1367,6 +1489,9 @@ def _complements(
         if target is None:
             continue
         object_indices = [target]
+        if _counts(cards, target, content_set):
+            object_indices.append(target + 1)  # «с 3 друзьями»: so many of a thing
+            target += 1
         for following in range(target + 1, min(len(cards), target + 3)):
             if following not in content_set:
                 break
@@ -1662,6 +1787,7 @@ def _clause_ranges(
                 cards[index].lemma in _COORDINATION_RELATIONS
                 and _has_clause_core(cards, sentence_start, index)
                 and _has_clause_core(cards, index + 1, sentence_end)
+                and not _too_is_its_doer(cards, sentence_start, index, sentence_end)
             ):
                 boundaries.append((index, index + 1))
                 continue
@@ -1738,6 +1864,43 @@ def _clause_ranges(
         if any(item[:1].isalnum() for item in tokens[clause_start:sentence_end]):
             ranges.append((clause_start, sentence_end))
     return tuple(ranges)
+
+
+def _too_is_its_doer(cards: tuple[TokenInterpretation, ...], start: int, at: int,
+                     end: int) -> bool:
+    """«Появилась и секундная стрелка»: no two clauses, the «и» says "too" of the doer.
+
+    So where the doing before it has no doer yet, and what follows does nothing itself and is one
+    thing that agrees with that doing.
+    """
+
+    def form(card, name):
+        return dict(card.grammatical_features).get(name)
+
+    doings = [c for c in cards[start:at]
+              if c.part_of_speech == "verb" and "INFN" not in c.grammemes]
+    after = [c for c in cards[at + 1:end] if c.surface[:1].isalnum()]
+    if not doings or _has_finite_predicate(cards, at + 1, end) or any(
+            form(c, "case") == "nominative" for c in cards[start:at]
+            if c.part_of_speech in {"noun", "pronoun"}):
+        return False
+    doing = doings[-1]
+    if any(r.part_of_speech == "noun" and r.case == "nominative"
+           and r.number == form(doing, "number") and form(doing, "gender") in {None, r.gender}
+           for c in cards[start:at] if c.part_of_speech == "noun"
+           for r in DEFAULT_MORPHOLOGY.parse_word(c.surface)):
+        return False  # «смутила похожесть профиля и стреловидность»: the doer may be named
+    thing = next((n for n, c in enumerate(after) if c.part_of_speech == "noun"), None)
+    if thing is None or any(c.part_of_speech not in {"adjective", "participle"}
+                            for c in after[:thing]) or any(
+            c.part_of_speech in {"adjective", "participle", "predicate"} and form(
+                c, "case") == "nominative" for c in after[thing + 1:]):
+        return False
+    doer = after[thing]
+    genders = form(doer, "gender"), form(doing, "gender")
+    return form(doer, "case") == "nominative" and form(doer, "number") == form(
+        doing, "number") and (None in genders or genders[0] == genders[1]) and form(
+            doing, "person") in {None, "third"}
 
 
 def _range_has_question_terminal(tokens: tuple[str, ...], end: int) -> bool:
@@ -2147,7 +2310,7 @@ def _can_be_accusative(card: TokenInterpretation) -> bool:
     )
 
 
-@lru_cache(maxsize=512)
+@by_voice(512)
 def bind_utterance(
     structure: StructuredUtterance,
     *,
@@ -2251,10 +2414,17 @@ def bind_utterance(
             )
             if parent is not None and parent < len(clauses):
                 subject_ref = clauses[parent].subject_ref
+        if subject_ref is None and clause.subject_indices and own_word_enabled() and (
+                tokens[clause.subject_indices[0]].part_of_speech == "noun"):
+            # («Наша группа называет себя …»: whoever is named does it to themselves)
+            itself = ParticipantRef(f"{source_event_id}:named:"
+                                    f"{tokens[clause.subject_indices[0]].lemma}", resolved=False)
+        else:
+            itself = subject_ref
         for i in range(clause.token_start, clause.token_end):
             if tokens[i].lemma in {"себя", "свой"}:
-                if subject_ref is not None:
-                    tokens[i] = replace(tokens[i], participant=subject_ref)
+                if itself is not None:
+                    tokens[i] = replace(tokens[i], participant=itself)
                 else:
                     unresolved.append(
                         UnresolvedSlot(

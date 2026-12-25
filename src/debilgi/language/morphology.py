@@ -8,11 +8,13 @@ import logging
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import pairwise
 from os.path import commonprefix
 from typing import Any
 
 from debilgi.events.models import Event, EventType
 from debilgi.language.lexical_matching import false_friend_group, fuzzy_match_allowed
+from debilgi.language.own_talk import by_voice
 from debilgi.language.tokenizer import (
     elongation_variants,
     is_word_form,
@@ -140,6 +142,19 @@ PREPOSITION_CASES: dict[str, frozenset[str]] = {
 }
 
 
+# words everybody knows, one for each common way a thing changes: a new word goes as one of them
+_UNCHANGING_LIKE = "кенгуру"
+_DECLINED_LIKE = ("волк", "знак", "слон", "стол", "врач", "нож",
+                  "собака", "книга", "корова", "монета", "груша")
+_VOWELS = "аеёиоуыэюяьъй"
+_OWN_LETTERS = re.compile(r"[а-яё-]+", re.I)
+
+
+def _class(letter: str) -> str:
+    """The letters before an end that take the same ends («волки», «собаки», but «слоны»)."""
+    return next((kind for kind in ("гкх", "жшчщ") if letter in kind), "")
+
+
 _HARDLY_SO, _MOSTLY_SO = 0.35, 0.6
 
 
@@ -230,10 +245,28 @@ def _keep_unknown_word_lemma(
                 stem = stem[:-1]
         return not plain.startswith(stem)
 
-    if not any(item.lemma == surface for item in readings):
-        return readings
-    kept = [item for item in readings if not rewritten(item)]
-    return kept or readings
+    if any(item.lemma == surface for item in readings):
+        readings = [item for item in readings if not rewritten(item)] or readings
+    return _guessed_no_further(surface, readings)
+
+
+def _guessed_no_further(surface: str, readings: list[MorphologicalReading]):
+    """What the predictor guesses of a word nobody told it about, without what it makes up: no «ё»
+    that was not written («шейдер», not «шейдёр»); not the few old plurals on «-а» where the same
+    word fits as one («воркера» is one worker, «доктора» are many); and whether the thing is alive
+    is open, so its plural may be done to as well as do («пишет логи»)."""
+    if "ё" not in surface:
+        readings = [r for r in readings if "ё" not in (r.lemma or "")] or readings
+    one = {r.lemma for r in readings if r.number == "singular" and r.case == "genitive"}
+    readings = [r for r in readings if not (
+        r.number == "plural" and r.gender == "masculine" and surface.endswith(("а", "я"))
+        and r.lemma in one)]
+    told = {(r.lemma, r.case, r.number) for r in readings}
+    return readings + [
+        replace(r, case="accusative", animacy="inanimate", score=r.score / 2,
+                grammemes=r.grammemes - {"nomn", "anim"} | {"accs", "inan"})
+        for r in readings if r.part_of_speech == "noun" and r.number == "plural"
+        and r.case == "nominative" and (r.lemma, "accusative", "plural") not in told]
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,9 +379,15 @@ def _existential_predicate_index(
     )
 
 
+@lru_cache(maxsize=1)
+def dictionary():
+    """The dictionary of forms, one for all who look into it: a copy is 20 MB."""
+    return pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+
+
 class RussianMorphology:
     def __init__(self) -> None:
-        self._analyzer = pymorphy3.MorphAnalyzer() if pymorphy3 is not None else None
+        self._analyzer = dictionary()
         self._spelling_correction = lru_cache(maxsize=32768)(self._spelling_correction)
 
     def knows(self, word: str) -> bool:
@@ -356,11 +395,97 @@ class RussianMorphology:
         return self._analyzer is not None and self._analyzer.word_is_known(normalize_word(word))
 
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
-        # what the book of talk says is not cached with the dictionary: it may be read anew
-        return _likelier_doing(self._parse_word(word))
+        from debilgi.language.own_talk import UNCHANGING, is_told, lemma_told, taken_for
 
-    @lru_cache(maxsize=50_000)  # noqa: B019 - process-lifetime singleton/service cache
-    def _parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
+        said = normalize_word(word)
+        if (taken := taken_for(said)) and taken[0] == UNCHANGING:
+            return self._unchanging(said, name=taken[1:2].isupper())
+        # what the book of talk says is not cached with the dictionary: it may be read anew
+        readings = self._parse_word(word)
+        if readings and readings[0].corrected_form and not self._is_used(readings[0]):
+            readings = self._parse_word(word, corrected=False)
+        if readings and (taken or not readings[0].is_known) and not readings[0].corrected_form:
+            if taken or is_told(said):
+                lemma = taken.casefold() if taken else lemma_told(said)
+                readings = tuple(r for r in self._guessed(said) if lemma in {None, r.lemma})
+                if taken and taken[0].isupper():
+                    readings = tuple(
+                        replace(r, grammemes=r.grammemes | {"Name"}) for r in readings
+                        if r.animacy == "animate" and r.number == "singular") or readings
+                if not readings:  # («зелибо»: the end of no form of anything)
+                    return self._unchanging(said) if said[-1] in _VOWELS else self._parse_word(
+                        word)
+                sure = sum(r.score for r in readings) or 1.0
+                return tuple(replace(r, is_known=True, score=r.score / sure) for r in readings)
+        return _likelier_doing(readings)
+
+    def guessed(self, word: str) -> tuple[MorphologicalReading, ...]:
+        """All that the end of a word no dictionary has may say."""
+        return self._parse_word(normalize_word(word), corrected=False)
+
+    def _unchanging(self, word: str, name: bool = False) -> tuple[MorphologicalReading, ...]:
+        """A new word that has one form, as «кенгуру» has."""
+        return tuple(replace(r, surface_form=word, lemma=word, grammemes=(
+            r.grammemes | {"Name"} if name else r.grammemes))
+            for r in self._parse_word(_UNCHANGING_LIKE) if r.number == "singular" or not name)
+
+    def guessed_lemmas(self, word: str, form: tuple[str, str] | None = None) -> tuple[str, ...]:
+        """What a word no dictionary has may be a form of; of this case and number, if given."""
+        return tuple(r.lemma for r in self._guessed(word) if form in {None, (r.case, r.number)})
+
+    @by_voice(4096)
+    def _guessed(self, word: str) -> tuple[MorphologicalReading, ...]:
+        """A word no dictionary has as a thing: by what the guesser says of its end, and by how
+        words everybody knows change («балпыху» goes as «рыбу» does, or as «столу»)."""
+        # (whose name it may be, the guesser tells by the end alone: «шмарник» is no surname yet)
+        if not _OWN_LETTERS.fullmatch(word):
+            return ()
+        # (one that ends as «собака» does is a «she», until something tells otherwise)
+        found = {(r.lemma, r.case, r.number, r.animacy): replace(
+            r, grammemes=r.grammemes - {"Name", "Surn", "Patr", "Geox", "Orgn"})
+                 for r in sorted(self._parse_word(word, corrected=False), key=lambda r: (
+                     r.gender == "feminine")) if r.part_of_speech == "noun" and (
+                         r.gender != "neuter" or r.lemma[-1:] not in {"а", "я"})}
+        for like in _DECLINED_LIKE:
+            stem = like[:-1] if like[-1] == "а" else like
+            for form in self._analyzer.parse(like)[0].lexeme:
+                end = form.word[len(stem):]
+                own = word[:len(word) - len(end)]
+                if not form.word.startswith(stem) or not word.endswith(end) or len(own) < 3 or (
+                        own[-1] in _VOWELS or _class(own[-1]) != _class(stem[-1])):
+                    continue
+                for r in self._parse_word(form.word):
+                    if r.part_of_speech == "noun" and r.lemma == like:
+                        lemma = own + like[len(stem):]
+                        found.setdefault((lemma, r.case, r.number, r.animacy), replace(
+                            r, surface_form=word, lemma=lemma, is_known=False, score=0.1))
+        return tuple(found.values())
+
+    def slip_of(self, word: str) -> str | None:
+        """The word people use that this one, in no dictionary, is one keystroke away from."""
+        if self._analyzer is None or self.knows(word):
+            return None
+        meant = self._spelling_correction(normalize_word(word))
+        readings = self.parse_word(word) if meant else ()
+        return meant if readings and readings[0].corrected_form == meant else None
+
+    def _is_used(self, reading: MorphologicalReading) -> bool:
+        """A word no dictionary has is a slip for a known one only when people use that one:
+        «кортошка» is «картошка», and «воркер» is a word of its own, since nobody talks of any
+        «волкер»."""
+        from debilgi.config import thought_heard_enabled
+        from debilgi.language.heard_forms import form_key, heard
+
+        if not thought_heard_enabled():
+            return True
+        book = heard()
+        if book is None:  # nothing is known of what people say; a surname is no slip even so
+            return not all("Surn" in item.tag
+                           for item in self._analyzer.parse(reading.corrected_form))
+        return form_key(reading.corrected_form) in book.common
+
+    @by_voice(50_000)
+    def _parse_word(self, word: str, corrected: bool = True) -> tuple[MorphologicalReading, ...]:
         normalized = normalize_word(word)
         if not normalized or self._analyzer is None:
             return ()
@@ -372,6 +497,8 @@ class RussianMorphology:
             return (_numeric_reading(normalized),)
         if not is_word_form(normalized):
             return ()
+        if _foreign_enabled() and _FOREIGN_RE.fullmatch(normalized):
+            return _foreign_readings(normalized)
         chat_form = normalize_chat_token(
             normalized,
             is_known=self._analyzer.word_is_known,
@@ -397,7 +524,7 @@ class RussianMorphology:
                 parsed,
             )
         ):
-            spelling_correction = self._spelling_correction(analysis_form)
+            spelling_correction = self._spelling_correction(analysis_form) if corrected else None
             if spelling_correction is not None:
                 corrected_form = spelling_correction
                 parsed = self._analyzer.parse(spelling_correction)
@@ -427,6 +554,13 @@ class RussianMorphology:
                     if key not in seen:
                         seen.add(key)
                         readings.append(_reading(normalized, item, corrected_form=variant))
+        whole = tuple(r for r in readings if not {"ADJF", "Abbr"} <= r.grammemes)
+        if len(whole) < len(readings) and max((r.score for r in whole), default=0) > max(
+                r.score for r in readings if r not in whole):
+            from debilgi.config import thought_parts_enabled
+
+            if thought_parts_enabled():
+                return whole  # «кит» is the animal; cut short it would be «кит.»
         return tuple(readings)
 
     def best(self, word: str) -> MorphologicalReading | None:
@@ -475,7 +609,7 @@ class RussianMorphology:
                     return reading
         return self.best(normalized)
 
-    @lru_cache(maxsize=512)  # noqa: B019 - immutable readings, bounded shared parse cache
+    @by_voice(512)
     def analyze_sentence(self, text: str, whole: bool | None = None) -> SentenceAnalysis:
         """``whole``: the readings of a clause are weighed together; ``None``: as the flag says."""
         if whole is None:
@@ -526,6 +660,38 @@ class RussianMorphology:
             if options and self._analyzer is not None and all(r.corrected_form for r in options):
                 own = [_reading(word, item) for item in self._analyzer.parse(word)]
                 result[i] = (*_keep_unknown_word_lemma(word, own), *options)
+            asked = self.expected_cases(tokens[i - 1]) if i else frozenset()
+            if asked and options and all(
+                    r.part_of_speech == "noun" and r.case == "nominative" and r.number != "plural"
+                    for r in result[i]) and word[-1:] not in set("аеёийоуыэюя"):
+                # «у Аружан»: a woman's name on a consonant keeps one form in every case
+                result[i] = tuple(replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
+                                  for r in result[i] for case in sorted(asked))
+        for i, options in enumerate(alternatives[:-1]):
+            # «белые медведи», «красные рыбки»: before the thing it agrees with, a word that is
+            # also said for a thing by itself («больной», «некоторые») only says what that thing
+            # is like, or which of them
+            says = [r for r in options if r.part_of_speech == "adjective" and r.case and r.is_known]
+            if not says or not any(r.part_of_speech == "noun" or r.part_of_speech == "pronoun"
+                                   and r.number == "plural" for r in options):
+                continue
+            of = i + 1
+            while of < len(alternatives) - 1 and alternatives[of] and all(
+                    r.part_of_speech == "adjective" for r in alternatives[of]):
+                of += 1
+            if not any(r.part_of_speech == "adverb" for r in alternatives[of]) and (agrees := tuple(
+                    r for r in says if any(
+                        n.part_of_speech == "noun" and n.is_known and not _feature_mismatches(
+                            r, n, ("case", "number", "gender")) for n in alternatives[of]))):
+                result[i] = agrees
+        for i, (options, after) in enumerate(pairwise(alternatives)):
+            if options and not any(r.is_known for r in options) and (likely := tuple(
+                    r for r in options if r.part_of_speech == "adjective" and r.case and any(
+                        n.part_of_speech == "noun" and not _feature_mismatches(
+                            r, n, ("case", "number", "gender")) for n in after))):
+                # «глокая куздра»: what nobody knows, in one form with the thing after it, says
+                # what that thing is like
+                result[i] = likely
         return tuple(result)
 
     def _contextual_readings(
@@ -809,6 +975,9 @@ class RussianMorphology:
 
         if thought_reading_enabled():
             score += _by_form_and_place(index, candidate, alternatives)
+            if candidate.part_of_speech == "preposition" and candidate.score > 0.9 and any(
+                    r.case in self.expected_cases(surface) for r in next_options):
+                score += 1.20  # «все по домам пошли»: what it calls for stands after it
         return score
 
     def near_known_words(self, word: str) -> tuple[str, ...]:
@@ -888,6 +1057,8 @@ class RussianMorphology:
         lemma_readings = tuple(
             reading for reading in readings if reading.normal_form == normalized_word
         )
+        if (like := self._changed_like_known_ones(normalized_word, readings, features)):
+            return like[:1].upper() + like[1:] if word[:1].isupper() else like
         if lemma_readings:
             readings = lemma_readings
         else:
@@ -896,6 +1067,10 @@ class RussianMorphology:
             if thought_whole_line_enabled():
                 # «Петрова» is given as she is named, not as the genitive of «Петров»
                 readings = tuple(r for r in readings if "nomn" in r.tag) or readings
+        if len({"Fixd" in r.tag for r in readings if "NOUN" in r.tag}) > 1 and not any(
+                {"Name", "Surn", "Patr"} & r.tag.grammemes for r in readings):
+            # («бак» is a tank that changes before it is a short word that does not)
+            readings = tuple(sorted(readings, key=lambda r: "Fixd" in r.tag))
         if normalized_word.endswith("ка"):
             productive_feminine = tuple(
                 reading
@@ -928,6 +1103,23 @@ class RussianMorphology:
                     result = result[:1].upper() + result[1:]
                 return result
         return None
+
+    def _changed_like_known_ones(self, word: str, readings, features) -> str | None:
+        """The form of a new thing no guess has as a word of its own («гилнам» as «слон»)."""
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled() or not set(features) <= {"case", "number"} or (
+                len(word) < 4) or not _OWN_LETTERS.fullmatch(word) or (
+                self._analyzer.word_is_known(word)) or any(
+                r.normal_form == word and str(r.tag.POS) == "NOUN" for r in readings):
+            return None
+        stem = word[:-1] if word[-1] == "а" else word
+        like = next((w for w in _DECLINED_LIKE if (w[-1] == "а") == (word[-1] == "а")
+                     and stem[-1] not in _VOWELS
+                     and _class(w.rstrip("а")[-1]) == _class(stem[-1])), None)
+        form = like and self.inflect(like, **features)
+        own = like and like.rstrip("а")
+        return stem + form[len(own):] if form and form.startswith(own) else None
 
     def lemma(self, word: str) -> str:
         reading = self.best(word)
@@ -1399,6 +1591,26 @@ def _reading(
         corrected_form=corrected_form,
         is_known=bool(parsed.is_known),
     )
+
+
+# («DLL», «Windows», «iPhone» in a Russian line)
+_FOREIGN_RE = re.compile(r"[a-z][a-z0-9'’-]+", re.IGNORECASE)  # (the «D» of «:D» is no word)
+
+
+def _foreign_enabled() -> bool:
+    from debilgi.config import thought_heard_enabled
+
+    return thought_heard_enabled()
+
+
+def _foreign_readings(word: str) -> tuple[MorphologicalReading, ...]:
+    """A word in other letters names something and is not declined, as «пальто» is not."""
+    return tuple(MorphologicalReading(
+        word, word, "noun", case, "singular", "masculine", None, None, "inanimate", None, None,
+        None, None, score, frozenset({"LATN", "Fixd", "NOUN", "inan", "masc", "sing"}),
+        is_known=False) for case, score in (
+            ("nominative", .3), ("accusative", .2), ("genitive", .2), ("prepositional", .1),
+            ("instrumental", .1), ("dative", .1)))
 
 
 def _numeric_reading(surface: str) -> MorphologicalReading:

@@ -43,7 +43,8 @@ _NAMES = frozenset({"Name", "Surn", "Patr", "Geox"})
 _SENTENCE = re.compile(
     r"(?:(?<=[!?…])|(?<=[^\W\d_]{2}[.])|(?<=[^\W_]\s\d[.])|(?<=[^\W_]\s\d\d[.])"
     r"|(?<=[^\W_]\s\d{4}[.]))\s+(?!(?<=\d[.]\s)\d)"  # «5. 45» is one number
-    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])")  # «… 2026 г. Оплата …»
+    r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])"  # «… 2026 г. Оплата …»
+    r"|(?:(?<=[)»”\"][.])|(?<=г[.][.]))\s+(?=[«А-ЯЁA-Z])")  # «… (1288). Регион …»
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
                     "participle", "adverb"})
@@ -144,6 +145,12 @@ def _span(tokens, at: int, step: int):
     """The thing beside «and» with what describes and counts it: (first, last + 1, the thing)."""
     from debilgi.language.line_core import _forms
 
+    def of_it(i: int) -> bool:
+        """So many of a thing, and of what it is: «3 тарелки каши»."""
+        return i > 0 and tokens[i - 1].part_of_speech == "number" and i + 1 < len(tokens) and (
+            tokens[i + 1].part_of_speech == "noun") and any(
+                case == "genitive" for case, _ in _forms(tokens[i + 1], "noun"))
+
     i, thing = at, None
     while step < 0 < i and not re.search("[а-яё]", tokens[i].surface.casefold()) and (
             tokens[i].surface not in {",", ".", ";", "—", "–"}):
@@ -157,7 +164,16 @@ def _span(tokens, at: int, step: int):
         if part == "noun" and thing is None:
             thing = i
             if step > 0:
-                return at, i + 1, i
+                return at, i + 1 + of_it(i), i
+        elif part == "noun" and step < 0 and i > 0 and thing == i + 1 and of_it(i):
+            thing = i  # «2 тарелки супа и …»
+        elif step > 0 and part == "preposition" and i > at and i + 2 < len(tokens) and tokens[
+                i + 1].part_of_speech == "pronoun" and tokens[
+                    i - 1].part_of_speech in {"adjective", "participle"}:
+            i += 1  # «образованные из них вещества»
+        elif step > 0 and part == "pronoun" and i > at and i + 1 < len(tokens) and tokens[
+                i - 1].part_of_speech == "participle":
+            pass  # «вызванные ими болезни»
         elif part not in {"adjective", "participle", "number"}:
             break
         i += step
@@ -239,6 +255,8 @@ def of_several(text: str, thoughts, read, analyze) -> tuple:
 def _told_of_each(text: str, read, lines, things, doing) -> tuple:
     """The thoughts of the line with one thing at a time, ``doing`` put in the form it has when
     one does it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
     found = []
     for line, thing in zip(lines, things, strict=True):
         if doing is not None:
@@ -246,6 +264,11 @@ def _told_of_each(text: str, read, lines, things, doing) -> tuple:
         thoughts = read(line) if line else ()
         if len(thoughts) != 1:
             return ()
+        if doing is not None and thoughts[0].predicate.lemma != doing.lemma and any(
+                r.lemma == doing.lemma for r in DEFAULT_MORPHOLOGY.parse_word(
+                    thoughts[0].predicate.surface)):  # («стоит» of «стоять», as «стоят» was)
+            thoughts = (replace(thoughts[0], predicate=replace(
+                thoughts[0].predicate, lemma=doing.lemma)),)
         found.append((thoughts[0], [
             d.role for d in thoughts[0].dependencies
             if d.argument.head.surface.casefold() == thing.surface.casefold()]))
@@ -267,7 +290,14 @@ def _told_of_each(text: str, read, lines, things, doing) -> tuple:
     if doing is not None and doing.lemma.endswith(("ся", "сь")) and not any(
             dict(d.argument.head.features).get("case") == "instrumental"
             and not d.argument.preposition for d in one.dependencies):
-        return ()  # «Петя и Оля поженились» is told of the two together, «являются газами» of each
+        # «Петя и Оля поженились» is told of the two together, «являются газами» of each; things
+        # that no one is hardly do it to one another («собор и ратуша возводились»)
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled() or any(dict(
+                t.grammatical_features).get("animacy") != "inanimate" for t in things):
+            return ()
+        each = tuple(replace(t, evidence=(*t.evidence, "guess")) for t in each)
     if one.clause_kind == "question":
         asked = together(each, here[0]) if all(
             t.clause_kind == "question" and t.focus_role == one.focus_role != here[0]
@@ -507,6 +537,8 @@ def _pieces(text: str, structure):
 
     starts, tokens = _token_starts(structure), structure.tokens
     doings = [t for t in tokens if t.part_of_speech == "verb" and "INFN" not in t.grammemes]
+    if not doings and sum("INFN" in t.grammemes for t in tokens) == 1:
+        doings = [t for t in tokens if t.part_of_speech == "predicate"]  # «хлеб можно купить»
     # «дверь закрыта ключом», «понятие было введено Петровым»: what was done is the doing
     undergone = [t for t in tokens if "PRTS" in t.grammemes] if not any(
         t.lemma != "быть" for t in doings) else []

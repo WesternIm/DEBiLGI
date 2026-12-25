@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -1270,11 +1271,12 @@ class ContinuousCognitionService:
         never what is true; nothing transfers between servers."""
         from debilgi.cognition import word_weight
         from debilgi.config import thought_image_enabled, thought_weight_enabled
-        from debilgi.language import distributional
+        from debilgi.language import distributional, own_talk, shelf, taught
 
         vectors, images = distributional.enabled(), thought_image_enabled()
-        weights = thought_weight_enabled()
-        if not vectors and not images and not weights:
+        weights, grows = thought_weight_enabled(), own_talk.enabled()
+        holds, today = taught.enabled(), self._now().date().isoformat()
+        if not vectors and not images and not weights and not grows and not holds:
             return 0
         running = getattr(self, "_vector_task", None)
         if running is not None and not running.done():
@@ -1285,11 +1287,20 @@ class ContinuousCognitionService:
         stale = [row[0] for row in guilds
                  if (vectors and distributional.stale(row[0]))
                  or (images and distributional.stale_images(row[0]))
-                 or (weights and word_weight.stale(row[0]))]
-        if not stale:
+                 or (weights and word_weight.stale(row[0]))
+                 or (grows and own_talk.stale(row[0]))
+                 or (holds and taught.stale(row[0], today))]
+        books = holds and shelf.stale()
+        if not stale and not books:
             return 0
 
         async def rebuild_all() -> None:
+            if books:
+                # (shelf) reading a book takes long, so it goes on beside the talk
+                reader = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "debilgi.language.shelf",
+                    stdout=asyncio.subprocess.DEVNULL)
+                logger.info("sleep=books_read code=%s", await reader.wait())
             # minutes of CPU off the event loop; the sleep lock is not held, so a tag that
             # wakes the bot is never kept waiting by the recount. With
             # ``DEBILGI_THOUGHT_IMAGE`` the word images (Я7) are recounted in the same night.
@@ -1301,11 +1312,17 @@ class ContinuousCognitionService:
                         await distributional.rebuild_images(self._database, guild_id)
                     if weights and word_weight.stale(guild_id):
                         await word_weight.rebuild(self._database, guild_id)
+                    if grows and own_talk.stale(guild_id):
+                        logger.info("sleep=books_grown guild=%s %s", guild_id,
+                                    await own_talk.rebuild(self._database, guild_id))
+                    if holds and taught.stale(guild_id, today):
+                        logger.info("sleep=held_against_known guild=%s clashes=%d", guild_id,
+                                    await taught.compare(self._database, guild_id, today))
                 except Exception:
                     logger.exception("sleep=word_vectors_failed guild=%s", guild_id)
 
         self._vector_task = asyncio.create_task(rebuild_all())
-        return len(stale)
+        return len(stale) + bool(books)
 
     async def review_person_hypotheses(self) -> int:
         """Night, by person (4.42, flag only): the trust of every hypothesis about a person is

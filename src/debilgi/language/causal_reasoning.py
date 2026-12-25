@@ -23,29 +23,6 @@ from debilgi.storage.database import Database
 _MESSAGE_TYPES = frozenset({EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED})
 logger = logging.getLogger("debilgi.causal_reasoning")
 _TRIM = " \t\r\n,.;:!?—–-"
-_QUERY_WORDS = frozenset(
-    {
-        "что",
-        "какой",
-        "почему",
-        "зачем",
-        "если",
-        "причина",
-        "следствие",
-        "последствие",
-        "случиться",
-        "произойти",
-        "происходить",
-        "быть",
-        "стать",
-        "вызвать",
-        "вызывать",
-        "привести",
-        "приводить",
-        "получиться",
-        "из-за",
-    }
-)
 
 # These are semantic action classes, not reply templates.  They let the
 # reasoner compose a consequence from grammatical roles when no memorised

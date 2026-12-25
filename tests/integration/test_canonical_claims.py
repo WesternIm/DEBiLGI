@@ -358,7 +358,9 @@ async def test_not_all_is_not_kept_as_all(memory, monkeypatch):
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     memory, database = memory
     await observe(memory, database, message("some", "Не все птицы летают."))
-    assert not await database.fetchall("SELECT 1 FROM meaning_claims WHERE predicate = 'летать'")
+    kept = await database.fetchall(
+        "SELECT polarity, thought_json FROM meaning_claims WHERE predicate = 'летать'")
+    assert all(row["polarity"] < 0 and "некоторый" in row["thought_json"] for row in kept)
     await observe(memory, database, message("all", "Все птицы поют.", seconds=20))
     assert await database.fetchall("SELECT 1 FROM meaning_claims WHERE predicate = 'петь'")
 

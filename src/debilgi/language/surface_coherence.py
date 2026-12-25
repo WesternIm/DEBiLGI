@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
@@ -69,7 +70,8 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
     if not lexical:
         issues.append("no_lexical_content")
     if (tokens and role(tokens[-1]) in {"preposition", "conjunction", "question"}
-            and not dialogue_act):
+            and not dialogue_act
+            and not (len(tokens) > 1 and tokens[-2] in {"=", "+", "-", "*", "/"})):  # («б = а - в»)
         issues.append("unfinished_ending")
 
     connector_counts = Counter(
@@ -100,6 +102,9 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
             index
             for index in clause.direct_object_indices
             if not _continues_prepositional_complement(structure, clause, index)
+            # («работал шахтёром»: that is as whom, and nothing is done to him)
+            and {r.case for r in DEFAULT_MORPHOLOGY.parse_word(structure.tokens[index].surface)
+                 if r.part_of_speech == "noun"} != {"instrumental"}
         )
         inferred_subject = False
         if (
@@ -193,8 +198,9 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
             (direct_object_indices, "direct_object", "accusative"),
             (clause.indirect_object_indices, "indirect_object", "dative"),
         ):
-            if not indices or role_name in valency.unexpected_roles:
-                continue
+            if not indices or role_name in valency.unexpected_roles or any(
+                    action < indices[-1] for action in clause.action_complement_indices):
+                continue  # («хочет стать врачом»: the second doing has a say in the form)
             expected_case = governed_object_case(predicate, role_name, default_case)
             head = structure.tokens[indices[-1]]
             head_features = dict(head.grammatical_features)
@@ -290,6 +296,7 @@ def evaluate_surface(text: str, *, dialogue_act: bool = False,
             issues.append("dangling_continuation")
         if (len(words) == 1 and roles[0] in {"content", "adjective", "preposition"}
                 and not dialogue_act
+                and not any(unicodedata.category(sign) == "Sm" for sign in sentence)  # («a = ?»)
                 and "greeting" not in analyze_pragmatics(sentence).functions):
             issues.append("nominal_fragment")
         if has_infinitive and not finite_predicate and first in _CONTINUATION_MARKERS:
@@ -350,7 +357,10 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
             readings = [DEFAULT_MORPHOLOGY.parse_word(token.surface) for token in structure.tokens[
                 complement.preposition_index + 1:max(heads[-1].index + 1,
                                                      complement.preposition_index + 2)]]
-            if (any(r.case for r in DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface))
+            # (a number in figures shows no case: «за 5000 рублей», «на 6 бусин»)
+            if (not any(token.surface.isdigit() for token in structure.tokens[
+                    complement.preposition_index + 1:heads[-1].index])
+                    and any(r.case for r in DEFAULT_MORPHOLOGY.parse_word(heads[-1].surface))
                     and not any(r.case in expected for word in readings for r in word)):
                 issues.append("preposition_case_mismatch")
         if clause.predicate_index is None:
@@ -371,12 +381,19 @@ def _morphological_issues(structure, own_phrases: frozenset = frozenset()) -> tu
         if token.lemma == "звать" and any(v.number == "plural" for v in verbs):
             continue  # «тебя зовут Коля»: those who call are not named, the name is no doer
         subject = structure.tokens[clause.subject_indices[0]]
+        before = [t.surface for t in structure.tokens if t.index < subject.index][-2:]
+        if len(before) == 2 and before[1].casefold() == "и" and any(
+                r.part_of_speech == "noun" and r.case == "nominative"
+                for r in DEFAULT_MORPHOLOGY.parse_word(before[0])) and any(
+                v.number == "plural" for v in verbs):
+            continue  # «…, что Олег и Глеб пьют чай»: it is several who do
         subjects = tuple(
             reading for reading in DEFAULT_MORPHOLOGY.parse_word(subject.surface)
             if reading.case == "nominative" and reading.part_of_speech in {"noun", "pronoun"}
         )
-        if not subjects:
-            continue
+        if not subjects or not any(
+                r.is_known for r in DEFAULT_MORPHOLOGY.parse_word(subject.surface)):
+            continue  # «Ковальски плавает»: how many a name no dictionary has names is a guess
         for feature in ("number", "person", "gender"):
             def compatible(s, v, feature=feature):
                 if feature == "person" and v.tense == "past":

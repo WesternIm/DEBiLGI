@@ -12,11 +12,11 @@ import json
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
-from functools import lru_cache
 
 from debilgi.language.canonical_claims import ClaimQuery
 from debilgi.language.grammar import SoftGrammar
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY, person_cell
+from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -150,11 +150,12 @@ def _lower_start(text: str) -> str:
     is a name («…, что Тимур врёт», «…, что ты не спишь»)."""
     from debilgi.config import thought_speech_enabled
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.semantic_graph import NAMES_HERE
 
     first = text.split(" ", 1)[0].strip(",.!?") if text else ""
-    if thought_speech_enabled() and first and any(
+    if thought_speech_enabled() and first and (first.lower() in NAMES_HERE.get() or any(
             r.is_known and {"Name", "Surn", "Patr", "Geox"} & set(r.grammemes)
-            for r in DEFAULT_MORPHOLOGY.parse_word(first.lower())):
+            for r in DEFAULT_MORPHOLOGY.parse_word(first.lower()))):
         return text[:1].upper() + text[1:]
     return text[:1].lower() + text[1:]
 
@@ -287,7 +288,7 @@ CONSTRUCTION_WEIGHED = frozenset({"express_limit"})
 CONSTRUCTION_WEIGHED_STATUSES = frozenset({"hypothesis"})
 
 
-@lru_cache(maxsize=4096)
+@by_voice(4096)
 def surface_construction(text: str) -> tuple:
     """The clause skeleton of a wording: what kind of sentence it is, not which words.
 
@@ -467,7 +468,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
         if goal.predicate == claim.predicate.lemma and not filled:
             for role, lemma in goal.known_roles:
                 if (role, lemma) not in roles and any(
-                    other != role and value == lemma for other, value in roles
+                    # («Что мама режет ножом?»: with what she does it is no other place for it)
+                    other not in {role, "instrumental"} and value == lemma for other, value in roles
                 ):
                     issues.append("question_argument_changed_role")
         if goal.predicate in {None, "быть"}:
@@ -478,7 +480,8 @@ def plan_issues(plan: MessagePlan) -> tuple[str, ...]:
             targets = {lemma for role, lemma in roles if role in {"subject", "direct_object"}}
             qualities = {lemma for role, lemma in roles if role == "predicate_complement"}
             if (subjects.intersection(qualities) and not subjects.intersection(targets)
-                    and not filled):
+                    # («Кто такой Барсик?» — «Твоего кота зовут Барсик.»: a name is no quality)
+                    and claim.predicate.lemma != "называться" and not filled):
                 issues.append("question_subject_became_property")
     return tuple(dict.fromkeys(issues))
 
@@ -489,10 +492,17 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     Reparse only verifies explicit contradictions; an ambiguous morphological
     reading does not justify changing the intended proposition.
     """
+    if any(d.argument.head.part_of_speech == "as_said" and d.argument.head.surface == text
+           for d in thought.dependencies):
+        return ()  # (it stands as it was written, with every «не» of its own)
+    from debilgi.language import because
     from debilgi.language.being import says_it
+    from debilgi.language.no_doer import says_it as says_of_none
     from debilgi.language.together import says_it as says_change
 
-    if says_it(thought, text) or says_change(thought, text):
+    if (cause := because.bare(thought)) is not None:
+        thought, text = cause, because.unsaid(text)
+    if says_it(thought, text) or says_change(thought, text) or says_of_none(thought, text):
         return ()
     structure = analyze_structured_utterance(text)
     observed = {t.lemma.casefold() for t in structure.tokens}
@@ -589,7 +599,10 @@ def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     reader cannot read at all is not heard wrong: that is a gap of the ear, not of the mouth.
     Off: ``()``."""
     from debilgi.config import thought_ear_enabled
+    from debilgi.language import because
 
+    if (cause := because.bare(thought)) is not None:
+        thought, text = cause, because.unsaid(text)
     if not thought_ear_enabled() or not text:
         return ()
     from debilgi.language.semantic_graph import read_thoughts
@@ -1107,10 +1120,11 @@ class ResponseComposer:
                 text = embedded[0].text.rstrip(".?!")
                 if not plan.knowledge_limit.question_word:
                     from debilgi.language.being import whether
+                    from debilgi.language.no_doer import said as nobodys_said
 
                     words = text.split()
                     ordered = _particle_li_order(question, words, nominal_question)
-                    if of_what_is := whether(question):
+                    if of_what_is := whether(question) or nobodys_said(question, whether=True):
                         words = of_what_is.split()
                     elif ordered:
                         words = ordered

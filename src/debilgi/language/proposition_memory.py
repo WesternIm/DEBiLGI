@@ -29,6 +29,7 @@ from debilgi.language.canonical_claims import (
     self_query,
     semantic_time,
     source_kind,
+    to_the_point,
 )
 from debilgi.language.content import content_lemmas
 from debilgi.language.dialogue_obligations import (
@@ -38,7 +39,7 @@ from debilgi.language.dialogue_obligations import (
 )
 from debilgi.language.generative_planner import proposition_sentences, statement_thought
 from debilgi.language.joined import TOLD_TOGETHER
-from debilgi.language.morphology import person_cell
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY, person_cell
 from debilgi.language.productive_nlg import ConceptLexeme, identity_graph, realize_thought
 from debilgi.language.semantic_graph import (
     _EPISTEMIC,
@@ -141,6 +142,60 @@ def count_meaning_evidence(rows) -> MeaningSupport:
     )
 
 
+def _place_in(text: str, thought) -> int:
+    """Where in a message a thought of it is told: after the last of its words, in the sentence
+    that has most of them."""
+    from debilgi.language.unread_parts import sentences_of
+
+    words = {w.surface.casefold() for w in (thought.predicate, *(
+        d.argument.head for d in thought.dependencies)) if w.surface}
+    best, passed = (0, 0), 0
+    for sentence in sentences_of(text) or [text]:
+        said = [w.casefold() for w in re.findall(r"[^\W_]+", sentence)]
+        met = [i for i, w in enumerate(said) if w in words]
+        if met and len(words & set(said)) >= best[0]:  # (told twice, it is told the later time)
+            best = (len(words & set(said)), passed + met[-1])
+        passed += len(said)
+    return best[1]
+
+
+def _named_by(structure, thought):
+    """The thought with whoever the line names bound to the one it names."""
+    of = {t.lemma: t.participant.ref for t in structure.tokens
+          if t.participant and t.part_of_speech != "pronoun"}
+    return replace(thought, dependencies=tuple(
+        replace(d, argument=replace(d.argument, head=replace(
+            d.argument.head, participant_ref=of[d.argument.head.lemma])))
+        if d.argument.head.lemma in of and not d.argument.head.participant_ref else d
+        for d in thought.dependencies))
+
+
+def _in_place_of(answer, told) -> bool:
+    """Whether what is told puts one other thing in a place of the answer."""
+    def places(thought) -> dict:
+        return {d.role: (d.argument.head.lemma, tuple(m.lemma for m in d.argument.modifiers))
+                for d in thought.dependencies}
+
+    was, now = places(answer), places(told)
+    return (answer.clause_kind == "statement" and answer.negated == told.negated
+            and answer.predicate.lemma == told.predicate.lemma and set(was) == set(now)
+            and sum(was[role] != now[role] for role in was) == 1)
+
+
+def _but_for(text: str, question) -> str:
+    """The words of a line without the things its question had named."""
+    named = {d.argument.head.lemma for d in question.dependencies
+             if d.role != question.focus_role}
+    return " ".join(w for w in text.split() if not any(
+        r.lemma in named for r in DEFAULT_MORPHOLOGY.parse_word(w.strip(".,!"))))
+
+
+def _after_no(text: str) -> str:
+    """«Нет, ключ в кармане.» → «Ключ в кармане.»"""
+    found = re.match(r"\s*нет\s*,\s*(\S.*)", text, re.IGNORECASE | re.DOTALL)
+    return found[1][:1].upper() + found[1][1:] if found else ""
+
+
 def _written(event: Event) -> str:
     """The message as written, its capitals kept (names are known by them)."""
     from debilgi.language.entities import render_message_content
@@ -186,6 +241,10 @@ def _takes_back(event: Event) -> bool:
     return False
 
 
+_LINES_BEFORE = 3  # how far back «он» may have been named
+_WHOSE_WORDS = frozenset({"его", "её", "ее", "их"})
+
+
 def _of_named(thought) -> bool:
     """A thought whose subject is a person named by name («Петя»)."""
     from debilgi.language.semantic_graph import called
@@ -204,7 +263,6 @@ def _of_any_day(thought):
 def _of_unheard_name(thought, structure, written: str) -> bool:
     """A thought whose subject no dictionary holds and the line writes with a capital («Ерлан»)."""
     from debilgi.config import thought_parts_enabled
-    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     who = next((d.argument.head.lemma for d in thought.dependencies if d.role == "subject"), None)
     text = written or structure.text
@@ -352,6 +410,24 @@ def _asks_only(text: str) -> bool:
     return bool(clauses) and all(c.clause_kind == "question" for c in clauses)
 
 
+def _told_of(record) -> tuple:
+    """What a fact read from a line tells, but for what only asks («Как известно, кит живёт в
+    море» asks nothing: what stands after the comma asks nothing by itself)."""
+    if not thought_content_enabled() or not _asks_only(record.text):
+        return record.conclusions
+    after = record.text.rpartition(",")[2] if "?" not in record.text else ""
+    if not after.strip() or _asks_only(after):
+        return ()
+    words = {t.lemma for t in analyze_structured_utterance(after).tokens}
+    return tuple(t for t in record.conclusions if t.predicate.lemma in words)
+
+
+def _concluded(records) -> list:
+    """What facts read the older way tell. A question without «?» («че делаешь») was once stored
+    as a fact; it must not come back as a report about the one asked (stage 4.32)."""
+    return [t for r in records for t in _told_of(r)]
+
+
 def meaning_key(thought, canonical=None) -> str:
     return json.dumps(
         proposition_key(thought, signed=False, canonical=canonical),
@@ -381,6 +457,9 @@ def world_thought(thought) -> bool:
             for word in (dep.argument.head, *dep.argument.modifiers, *dep.argument.postmodifiers)
         )
     )
+
+
+_ASKED_SHORT = 15
 
 
 def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, object] | None:
@@ -413,7 +492,10 @@ def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, obj
         return words.strip()
 
     def asks(event: Event) -> tuple:
-        heard = read_thoughts(said(event), perspective="agent")
+        words = said(event)
+        if "?" not in words and len(words.split()) > _ASKED_SHORT:
+            return ()  # (a long line with no mark tells; it takes long to read once more)
+        heard = read_thoughts(words, perspective="agent")
         return heard if heard and heard[-1].clause_kind == "question" else ()
 
     reply_to = current.payload.get("reply_to_message_id")
@@ -1027,6 +1109,19 @@ class PropositionMemory:
         bot_id = event.payload.get("bot_user_id")
         if isinstance(bot_id, int):
             text = text.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
+        from debilgi.language.run_together import apart
+
+        text = apart(text)
+        from debilgi.config import thought_loose_enabled
+
+        if not thought_loose_enabled():
+            return await self._observe_told(event, text)
+        from debilgi.language.own_talk import knowing
+
+        with knowing([line for _, line in await self.own_lines(event)]):
+            await self._observe_told(event, text)
+
+    async def _observe_told(self, event: Event, text: str) -> None:
         await self._observe_relations(event, text)
         await self._observe_dialogue(event)
         await self._observe_meanings(event, text)
@@ -1213,11 +1308,17 @@ class PropositionMemory:
             "ORDER BY d.observed_at DESC LIMIT 512",
             (event.guild_id, event.utc_timestamp.isoformat(), *patterns),
         )
-        return hedge_words(r["content"] or "" for r in rows)
+        from debilgi.config import thought_parts_enabled
+
+        # where nobody has said one yet (a new server), a guess is still said as a guess and not
+        # kept back as if nothing were known
+        return hedge_words(r["content"] or "" for r in rows) or (
+            (("наверное", 1),) if thought_parts_enabled() else ())
 
     async def _observe_meanings(self, event: Event, text: str) -> None:
         records = extract_meanings(text, event.event_id, structure=event.meaning)
-        records = (*records, *await self._kin_cause_answer(event, text))
+        records = (*records, *await self._kin_cause_answer(event, text),
+                   *await self._reason_answer(event))
         if not records:
             return
         async with self._database.transaction() as connection:
@@ -1348,6 +1449,15 @@ class PropositionMemory:
         structure = event.meaning
         from debilgi.config import thought_being_enabled, thought_parts_enabled
 
+        if structure.corrections and thought_parts_enabled() and (rest := _after_no(
+                _written(event) or structure.text)):
+            # «Нет, ключ в кармане»: what is put right is told as fully as by a line of its own
+            part = replace(event, payload={**event.payload, "content": rest})
+            if not part.meaning.corrections and (told := [
+                    t for t in self._told_in(part) if t.predicate.lemma]):
+                return [_named_by(part.meaning, t) for t in told]
+            if (whole := fact_thought(structure)) is None or not whole.predicate.lemma:
+                return []  # («Нет, кофе»: only the question tells what of it)
         if thought_being_enabled() and not structure.corrections:
             # (being) «Глебу скучно», «Ключи на полке»: kept as the mind read it
             from debilgi.language.being import read_being
@@ -1378,7 +1488,8 @@ class PropositionMemory:
 
                 def told(line) -> list:
                     return [t for t in read_thoughts(line, perspective="user")
-                            if t.clause_kind == "statement" and not conditional(t)]
+                            if t.clause_kind == "statement" and not conditional(t)
+                            and "loose" not in t.evidence]
 
                 line = _written(event) or structure.text
                 # (the reading of the turn can leave out what it took for a call: «…, лисы и
@@ -1391,8 +1502,10 @@ class PropositionMemory:
                     if key not in map(proposition_key, read):
                         # («Не все птицы летают»: the «не» is of «все», and lost with it the
                         # line would be told as its opposite)
+                        # («кипит при температуре выше 100»: so only under that condition)
                         thought = None if read or not thought.negated and any(
-                            s.operator == "negation" for s in thought.scopes) else next(
+                            s.operator == "negation" for s in thought.scopes) or any(map(
+                                conditional, read_thoughts(line, perspective="user"))) else next(
                             iter(sound((thought,), line, turned_thought)), None)
                 # («разводит кур, собак и свиней»: all that is told, not only the first of it)
                 thoughts.extend(t for t in read if thought is None or proposition_key(t) != key)
@@ -1409,6 +1522,7 @@ class PropositionMemory:
                 # list;
                 # a clause about anything else («народу было тьма») waits for a line of its own
                 from debilgi.language.being import of_being
+                from debilgi.language.no_doer import nobodys
 
                 # (a reason told is told as well as what it brought: «…, потому что сосед шумел»)
                 caused = {proposition_key(t) for r in extract_meanings(structure, event.event_id)
@@ -1417,7 +1531,7 @@ class PropositionMemory:
                         if t.clause_kind == "statement" and (_of_speaker(t) or _of_named(t) or (
                             _of_unheard_name(t, structure, _written(event))) or (
                             proposition_key(t) in caused) or (
-                            thought_being_enabled() and of_being(t)) or any(
+                            thought_being_enabled() and of_being(t)) or nobodys(t) or any(
                             e.startswith(TOLD_TOGETHER) for e in t.evidence) or any(
                             d.role == "subject" and unnamed_doer(d.argument)
                             for d in t.dependencies))
@@ -1443,7 +1557,13 @@ class PropositionMemory:
             (event.event_id,),
         ):
             return
-        from debilgi.config import thought_being_enabled, thought_parts_enabled
+        from debilgi.config import (
+            own_word_enabled,
+            thought_being_enabled,
+            thought_beliefs_enabled,
+            thought_parts_enabled,
+        )
+        from debilgi.language.semantic_graph import as_written
 
         structure = event.meaning
         thoughts = self._told_in(event)
@@ -1454,9 +1574,21 @@ class PropositionMemory:
             sentences = sentences_of(_written(event) or structure.text)
             held = {proposition_key(t) for t in thoughts}
             for sentence in sentences if 1 < len(sentences) <= 12 else ():
-                for t in self._told_in(replace(
-                        event, payload={**event.payload, "content": sentence})):
+                part = replace(event, payload={**event.payload, "content": sentence})
+                # («Все врачи умные. Олег врач.»: the rule beside its fact is told as much as alone)
+                for t in self._told_in(part) or _concluded(
+                        r for r in extract_meanings(sentence, event.event_id) if r.kind == "fact"):
                     if proposition_key(t) not in held:
+                        held.add(proposition_key(t))
+                        thoughts.append(t)
+            if len(thoughts) and _WHOSE_WORDS & set(structure.text.casefold().split()):
+                # «Олег продал гараж. Его сестра купила машину.»: whose she is stands in the
+                # sentence before, so it is told by the line read as one
+                from debilgi.language.left_out import SAID_THROUGH
+
+                for t in read_thoughts(_written(event) or structure, perspective="user"):
+                    if (SAID_THROUGH in t.evidence and t.clause_kind == "statement"
+                            and proposition_key(t) not in held):
                         held.add(proposition_key(t))
                         thoughts.append(t)
         dialogue = await self._database.fetchone(
@@ -1464,26 +1596,38 @@ class PropositionMemory:
         )
         if dialogue:
             thoughts.append(thought_from_data(json.loads(dialogue["thought_json"])))
+        if _after_no(_written(event) or structure.text) and thoughts and (
+                last := await self._last_answer(event)) is not None and any(
+                _in_place_of(last[1], t) for t in thoughts):
+            # «Нет, в кармане», «Нет, окно разбил Петя»: so what was answered is not so
+            thoughts.append(replace(
+                last[1], negated=not last[1].negated, response_polarity=None, focus_role=None,
+                confidence=0.86, evidence=(last[0], event.event_id)))
         legacy = await self._database.fetchall(
             "SELECT record_json FROM language_meaning_records WHERE source_event_id = ? "
             "AND kind = 'fact'",
             (event.event_id,),
         )
         if not thoughts:
-            records = [meaning_from_data(json.loads(row["record_json"])) for row in legacy]
-            if thought_content_enabled():
-                # A question without «?» («че делаешь») was once stored as a legacy fact; it
-                # must not come back as a report about the one asked (stage 4.32).
-                records = [r for r in records if not _asks_only(r.text)]
-            thoughts.extend(t for record in records for t in record.conclusions)
+            thoughts.extend(_concluded(
+                meaning_from_data(json.loads(row["record_json"])) for row in legacy))
+        if thought_parts_enabled() and thoughts:
+            thoughts = await self._of_whom_before(event, thoughts)
         from debilgi.language.lexicon import LexiconService
 
         canon = await LexiconService.for_meaning(self._database).canonical_lemmas(event.guild_id)
         unique = {}
-        if thought_parts_enabled():
-            from debilgi.language.line_core import things_not_names
+        if thought_beliefs_enabled():
+            from debilgi.language.held_thoughts import asserted
 
-            thoughts = [things_not_names(t, _written(event) or structure.text) for t in thoughts]
+            thoughts = list(asserted(thoughts))  # («Врач считает, что …»: the claim is his)
+        if thought_parts_enabled():
+            from debilgi.language.line_core import of_its_gender, things_not_names
+
+            thoughts = [of_its_gender(things_not_names(t, _written(event) or structure.text))
+                        for t in thoughts]
+        if own_word_enabled():
+            thoughts = as_written(thoughts, _written(event) or structure.text)
         for thought in thoughts:
             # Legacy thoughts already use the reader's grammatical perspective.
             # Bind only explicit participant pronouns; never map an unknown 'ты'
@@ -1539,9 +1683,11 @@ class PropositionMemory:
                     (d.argument for d in thought.dependencies if d.role == "subject"), None
                 )
                 if subject is None and thought_being_enabled():
-                    # (being) no one does «холодно»: it is told of whom or where
+                    # (being) no one does «холодно»: it is told of whom or where, and
+                    # «окно можно открыть» of what may be opened
                     subject = next((d.argument for role in ("indirect_object", "location",
-                                                            "predicate_complement")
+                                                            "predicate_complement",
+                                                            "direct_object")
                                     for d in thought.dependencies if d.role == role), None)
                 if subject is None:
                     continue
@@ -2356,6 +2502,12 @@ class PropositionMemory:
                 # («Где ваза?»: where it was told to be last)
                 result = replace(result, claims=answering) if answering else Unknown(
                     query, reports=result.reports)
+        if isinstance(result, Known) and not self_query(query):
+            asked = _written(event) if text is None or text == event.meaning.text else text
+            answering = to_the_point(asked, query, result.claims)
+            if answering is not None and len(answering) < len(result.claims):
+                result = replace(result, claims=answering) if answering else Unknown(
+                    query, reports=result.reports)
         if not self_query(query):
             checked = await self._own_action_check(event, text, query, reconcile=reconcile)
             if checked is not None:
@@ -2630,7 +2782,6 @@ class PropositionMemory:
                 continue
             generalization = ()
             if query.predicate_parent:
-                from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
                 predicate = thought.predicate.lemma
                 reading = DEFAULT_MORPHOLOGY.best(predicate)
@@ -2699,7 +2850,8 @@ class PropositionMemory:
                         # «Петя спит», told yesterday of one person, not of a kind: nobody
                         # showed how long it holds, so that it still does is a guess, and is
                         # said as one
-                        thought = replace(thought, evidence=(*thought.evidence, "guess"))
+                        thought = replace(thought, evidence=(
+                            *thought.evidence, "guess", "told_long_ago"))
             evidence = await self._database.fetchall(
                 "SELECT DISTINCT source_event_id FROM meaning_evidence WHERE claim_id = ? "
                 "ORDER BY source_event_id",
@@ -2818,7 +2970,10 @@ class PropositionMemory:
                     )
                 )
                 times[claim.claim_id] = claim.source_time
-        from debilgi.config import thought_knowledge_enabled
+        from debilgi.config import thought_knowledge_enabled, thought_revision_enabled
+
+        if thought_revision_enabled():
+            result = await self._where_told(event, result)
 
         if thought_knowledge_enabled():
             # (knowledge) only what stands now: not what the person has since said otherwise
@@ -2840,6 +2995,26 @@ class PropositionMemory:
                 tuple((r["source_time"], thought_from_data(json.loads(r["thought_json"])),
                        r["source_event_id"]) for r in said), event.actor_id)
         return tuple(result)
+
+    async def _where_told(self, event: Event, records: list) -> list:
+        """The records with the message each was told in last and its place there: «Маша пошла в
+        сад. Маша пошла в школу.» are told one after the other, and what was said again («Маша
+        пошла в сад») is told anew."""
+        claimed = [r.claim_ids[0] for r in records if r.claim_ids]
+        if not claimed:
+            return records
+        marks = ",".join("?" * len(claimed))
+        last = {row["claim_id"]: (row["source_event_id"], json.loads(row["payload_json"]))
+                for row in await self._database.fetchall(
+                    f"""SELECT x.claim_id, x.source_event_id, e.payload_json
+                        FROM meaning_evidence x JOIN events e ON e.event_id = x.source_event_id
+                        WHERE x.claim_id IN ({marks}) AND x.actor_id = ? AND e.occurred_at < ?
+                        ORDER BY e.occurred_at, x.source_event_id""",
+                    (*claimed, event.actor_id, event.utc_timestamp.isoformat()))}
+        return [r if not r.claim_ids or r.claim_ids[0] not in last else replace(r, told_last=(
+            last[r.claim_ids[0]][0], _place_in(
+                str(last[r.claim_ids[0]][1].get("content") or ""), r.conclusions[0])))
+            for r in records]
 
     async def _deleted_messages(self, event: Event) -> frozenset[str]:
         """The messages of this channel their writers (or moderators) deleted, by the event id
@@ -2882,6 +3057,22 @@ class PropositionMemory:
                 reports.append((claim.source_event_id, row["text"]))
         return tuple(dict.fromkeys(reports))
 
+    async def own_lines(self, event: Event) -> tuple[tuple[str, str], ...]:
+        """(``DEBILGI_THOUGHT_NUMBERS``) The last turns of the person in this channel, oldest
+        first: the same ones ``learned_meanings`` holds the records of."""
+        if event.channel_id is None or event.actor_id is None:
+            return ()
+        rows = await self._database.fetchall(
+            """SELECT event_id, payload_json FROM events
+               WHERE guild_id = ? AND channel_id = ? AND actor_id = ? AND event_id != ?
+                 AND occurred_at < ? AND event_type IN (?, ?)
+               ORDER BY occurred_at DESC, recorded_at DESC LIMIT 256""",
+            (event.guild_id, event.channel_id, event.actor_id, event.event_id,
+             event.utc_timestamp.isoformat(), EventType.MESSAGE_CREATED.value,
+             EventType.MESSAGE_REPLIED.value))
+        return tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
+            json.loads(row["payload_json"]).get("content") or ""))) for row in reversed(rows))
+
     async def recent_conversation(self, event: Event) -> tuple[Event, ...]:
         """Read actual chronological turns, independently of lexical retrieval."""
         if event.channel_id is None:
@@ -2905,6 +3096,214 @@ class PropositionMemory:
         )
         return tuple(EventRepository._from_row(row) for row in rows)
 
+    async def _of_whom_before(self, event: Event, thoughts: list) -> list:
+        """«Мария в саду.» and, in a message of its own, «Она держит яблоко.»: who «она» is was
+        said just before by the same person. Where someone else has spoken since, or two could be
+        meant, it stays open."""
+        from debilgi.language.left_out import WHO_BEFORE, who_it_was
+
+        line = _written(event) or event.meaning.text
+        if (who := WHO_BEFORE.search(line)) is None or source_kind(event) == "corpus_form":
+            return thoughts
+        if len(first := line[:who.start()].strip(" ,;—–-")) > 3:
+            # («Хотя кит дышит лёгкими, он живёт в море»: who it is was said in the line itself)
+            said = tuple(t for t in read_thoughts(first, perspective="user")
+                         if t.clause_kind == "statement")
+            told = who_it_was(line, (*said, *thoughts))[len(said):]
+            if said and tuple(told) != tuple(thoughts):
+                return list(told)
+        before = [t for said in await self.lines_before(event)
+                  for t in read_thoughts(said, perspective="user")]
+        if before and before[-1].clause_kind == "question":
+            # «Где Настя?» … «(Нет,) она в Астане»: first of all it is who was just asked of
+            asked = replace(before[-1], dependencies=tuple(
+                d for d in before[-1].dependencies if d.role == "subject"))
+            told = who_it_was(line, (asked, *thoughts))[1:]
+            if tuple(told) != tuple(thoughts):
+                return list(told)
+        return list(who_it_was(line, (*before, *thoughts))[len(before):]) if before else thoughts
+
+    async def lines_before(self, event: Event) -> tuple[str, ...]:
+        """What the same person said just before, with no one but the agent speaking since."""
+        lines: list[str] = []
+        for turn in reversed(await self.recent_conversation(event)):
+            if turn.event_type == EventType.BOT_REPLIED:
+                continue
+            if turn.actor_id != event.actor_id or len(lines) == _LINES_BEFORE:
+                break
+            lines.append(_written(turn) or turn.meaning.text)
+        return tuple(reversed(lines))
+
+    async def _last_answer(self, event: Event) -> tuple[str, object, str | None] | None:
+        """(``own_word``) What the agent just answered this person from what it was told: the
+        message it answered, the thought it said, and by which way it had come to it."""
+        from debilgi.config import own_word_enabled
+        from debilgi.language import own_word
+
+        if not own_word_enabled() or event.payload.get("author_is_bot") or None in {
+                event.actor_id, event.channel_id}:
+            return None
+        now = event.utc_timestamp
+        row = await self._database.fetchone(
+            "SELECT plan_json,selection_json,sent_at,prompt_event_id FROM "
+            "language_meaning_intentions WHERE guild_id=? AND channel_id=? AND user_id=? AND "
+            "response_message_id IS NOT NULL AND sent_at<? AND sent_at>=? "
+            "ORDER BY sent_at DESC LIMIT 1", (
+                event.guild_id, event.channel_id, event.actor_id, now.isoformat(),
+                (now - timedelta(minutes=10)).isoformat()))
+        if row is None or await self._database.fetchone(
+                "SELECT 1 FROM language_discourse_turns WHERE guild_id=? AND channel_id=? AND "
+                "actor_id=? AND observed_at>? AND observed_at<? LIMIT 1", (
+                    event.guild_id, event.channel_id, event.actor_id, row["sent_at"],
+                    now.isoformat())):
+            return None  # it was said of something later
+        plan = json.loads(row["plan_json"])
+        claim, after = plan.get("claim") or {}, plan.get("follow_up") or {}
+        if after.get("clause_kind") == "question" and any(
+                str(e).startswith("sense_open:") for e in claim.get("evidence") or ()):
+            return row["prompt_event_id"], thought_from_data(after), own_word.ASKED
+        if (limit := plan.get("knowledge_limit")) is not None:
+            if limit.get("question"):
+                return row["prompt_event_id"], thought_from_data(
+                    limit["question"]), own_word.UNKNOWN
+            # («Я не знаю ответа на этот вопрос.»: which one, is in their own line)
+            put = read_thoughts(await self._line_of(event, row["prompt_event_id"]),
+                                perspective="user")
+            return (row["prompt_event_id"], put[0], own_word.UNKNOWN) if (
+                len(put) == 1 and put[0].clause_kind == "question") else None
+        basis = (json.loads(row["selection_json"]) or {}).get("basis") or {}
+        way = own_word.way_of(claim.get("evidence") or (), (
+            p["kind"] for p in basis.get("premises", ())))
+        if way is None or basis.get("derivation") == "explain_delivered_basis":
+            return None
+        return row["prompt_event_id"], thought_from_data(claim), way
+
+    async def _line_of(self, event: Event, asked: str) -> str:
+        """The message ``asked`` as it was written."""
+        question = await self._database.fetchone(
+            "SELECT payload_json FROM events WHERE event_id=?", (asked,))
+        return _written(replace(event, payload={
+            **event.payload, **json.loads(question["payload_json"])})) if question else ""
+
+    async def _reason_answer(self, event: Event) -> tuple:
+        """(``own_word``) «Я не знаю, почему Тимур плачет.» — «Потому что он упал.»: the reason
+        they told of it, as if they had said both together."""
+        from debilgi.language import because, own_word
+        from debilgi.language.set_in import set_in_reason
+
+        text = _written(event)
+        if not text or "?" in text or len(text.split()) > 12 or (
+                last := await self._last_answer(event)) is None or last[2] != own_word.UNKNOWN:
+            return ()
+        asked, so = await self._line_of(event, last[0]), own_word.yes_or_no(text)
+
+        def brought(reason: str) -> tuple:
+            line = reason and (set_in_reason(asked, reason) or set_in_reason(
+                re.sub(r"(?i)\bчего\b", "Почему", asked), reason))  # («Чего молчишь?»)
+            return tuple(r for r in extract_meanings(line, event.event_id)
+                         if r.kind == "cause") if line else ()
+
+        def not_it(*reasons: str) -> tuple:
+            return tuple(replace(r, kind=because.NOT, meaning_id=f"{r.meaning_id}:{because.NOT}")
+                         for one in reasons for r in brought(one))
+
+        maybe = await self._put_as_cause(event)
+        if len(maybe) > 1:  # («…промокла или… съела суп?»: which, a bare yes does not say)
+            if which := because.picked(text, maybe):
+                return (not_it if because.denies(text, which) else brought)(which)
+            if so:
+                return ()
+        if so is not None and maybe:
+            # («Может, потому что телефон упал?» — «Да.»)
+            return brought(maybe[0]) if so else (*not_it(*maybe), *brought(_after_no(text)))
+        return brought(text)
+
+    async def _put_as_cause(self, event: Event) -> tuple[str, ...]:
+        """What the agent last asked them of as of the cause, as they would have told it."""
+        from debilgi.language import because
+
+        row = await self._database.fetchone(
+            "SELECT plan_json FROM language_meaning_intentions WHERE guild_id=? AND channel_id=? "
+            "AND user_id=? AND response_message_id IS NOT NULL AND sent_at<? "
+            "ORDER BY sent_at DESC LIMIT 1", (
+                event.guild_id, event.channel_id, event.actor_id,
+                event.utc_timestamp.isoformat()))
+        after = (json.loads(row["plan_json"]).get("follow_up") if row else None) or {}
+        return because.as_they_told(after.get("evidence") or ())
+
+    async def _said_of_answer(self, event: Event) -> tuple[str, object] | None:
+        """(``own_word``) A bare «Нет» right after an answer of the agent's denies just that, a
+        bare «Да» after its guess tells it, and «Нет, в кармане» puts another thing in its place:
+        the thought the person told by it."""
+        from debilgi.language import own_word
+
+        text = _written(event) or event.meaning.text
+        so, rest = own_word.yes_or_no(text) if len(text.split()) <= 2 else None, _after_no(text)
+        short = "?" not in text and len(text.split()) <= 6
+        if not text or so is None and (not rest or len(rest.split()) > 6) and (
+                own_word.yes_or_no(text) is None and not short):
+            return None
+        if (last := await self._last_answer(event)) is None:
+            return None
+        asked, told, way = last
+        if way == own_word.UNKNOWN:
+            from debilgi.language.set_in import answered, small_inside
+
+            # «Я не знаю, где живёт Марс. Ты знаешь?» — «В Омске.»: they answered it themselves
+            asked_word = next((d.argument.head.lemma for d in told.dependencies
+                               if d.role == told.focus_role), "")
+            answer = re.sub(r"(?i)^\s*(?:да\s*,\s*)?это\s+", "", text)
+            found = [t for t in read_thoughts(
+                answer[:1].upper() + answer[1:], perspective="user", heard=(told,))
+                if "ellipsis:answer" in t.evidence and (
+                    # («Кто моет посуду?» — «Кошмар.»: that is no one)
+                    asked_word != "кто" or any(
+                        d.role == told.focus_role and dict(d.argument.head.features).get(
+                            "animacy") == "animate" for d in t.dependencies))
+            ] if short and told.focus_role else []
+            if not found and short:  # («Когда приедет Тимур?» — «Завтра.»)
+                found = [t for t in (answered(await self._line_of(event, asked), told, answer),)
+                         if t is not None]
+            return (asked, replace(small_inside(found[0]), clause_kind="statement", focus_role=None,
+                                   confidence=0.86, evidence=(asked, event.event_id))) if (
+                len(found) == 1) else None
+        if way == own_word.ASKED:
+            so, rest = own_word.yes_or_no(text), ""  # («Нет, он пёс»: not of theirs, for one)
+        elif rest and len(rest.split()) > 6 or so is None and not rest:
+            return None
+        if rest:
+            said = await self._line_of(event, asked)
+            heard = read_thoughts(said, perspective="user") if said else ()
+            if any(t.predicate.lemma for t in self._told_in(event)):
+                return None
+            if not heard or heard[-1].clause_kind != "question":
+                heard, found = (), ()
+            for put in (rest, _but_for(rest, heard[-1])) if heard else ():
+                # («Нет, зонт дома»: the umbrella was in the question)
+                if found := [t for t in read_thoughts(put, perspective="user", heard=heard)
+                             if "ellipsis:answer" in t.evidence]:
+                    break
+            if len(found) == 1:
+                return asked, replace(
+                    found[0], clause_kind="statement", focus_role=None, confidence=0.86,
+                    evidence=(asked, event.event_id))
+        if so is None:
+            return None
+        if way == own_word.ASKED:  # («Рекс из вашей группы?» — «Нет»): so he is not of theirs
+            from debilgi.language.nuances import as_theirs
+
+            return asked, replace(as_theirs(told), clause_kind="statement", negated=not so,
+                                  response_polarity=None, focus_role=None, confidence=0.86,
+                                  evidence=(asked, event.event_id))
+        words = [w for d in told.dependencies for w in (d.argument.head, *d.argument.modifiers)]
+        if way == own_word.RECKONED or told.clause_kind != "statement" or (
+                so and "guess" not in told.evidence) or any(
+                w.part_of_speech == "number" or w.surface.isdigit() for w in words):
+            return None  # («3 яблока осталось» — «Нет»: how many, was not told)
+        return asked, replace(told, negated=told.negated if so else not told.negated,
+                              response_polarity=None, focus_role=None, confidence=0.86,
+                              evidence=(asked, event.event_id))
+
     async def _observe_dialogue(self, event: Event) -> None:
         retained = await self._database.fetchone(
             "SELECT 1 FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
@@ -2925,6 +3324,9 @@ class PropositionMemory:
             # (fragments) «Ты замужем?» — «Нет», «Ты откуда?» — «Из Москвы»: a bare answer to
             # the question just put to the speaker, by the agent or by a person, read as the
             # thought it answers
+            question_event_id, thought = found
+            answer_message = str(event.payload.get("content", ""))
+        elif (found := await self._said_of_answer(event)) is not None:
             question_event_id, thought = found
             answer_message = str(event.payload.get("content", ""))
         else:

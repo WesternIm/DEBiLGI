@@ -120,21 +120,6 @@ class WorldModelRepository:
         )
         return self._from_row(row) if row else None
 
-    async def latest_pending_in_channel(
-        self, guild_id: int, channel_id: int, before: datetime
-    ) -> Expectation | None:
-        row = await self._database.fetchone(
-            """
-            SELECT * FROM cognition_expectations
-            WHERE guild_id = ? AND channel_id = ? AND status = 'pending'
-              AND created_at < ?
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (guild_id, channel_id, before.astimezone(UTC).isoformat()),
-        )
-        return self._from_row(row) if row else None
-
     async def pending_in_channel(
         self, guild_id: int, channel_id: int, before: datetime, limit: int = 100
     ) -> list[Expectation]:

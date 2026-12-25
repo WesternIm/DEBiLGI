@@ -24,6 +24,7 @@ from debilgi.language import syntax_backend
 from debilgi.language.dialogue_acts import analyze_dialogue_act, analyze_turn_form
 from debilgi.language.dialogue_state import unbound_anaphors
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.own_talk import by_voice
 from debilgi.language.pragmatics import analyze_pragmatics
 from debilgi.language.productive_nlg import identity_graph
 from debilgi.language.structured_utterance import (
@@ -470,6 +471,10 @@ def restate_reciprocal(text: str, turns: tuple[str, ...]) -> str | None:
     return None
 
 
+_ELLIPTIC = 12  # so many words at most lean on the turn before
+_TAKEN_UP = 200  # a longer turn is not put back whole by «а ты?»
+
+
 def restate_on_records(text: str, turns: tuple[str, ...]) -> str | None:
     """Thinking, «переформулировать» on records (``DEBILGI_THOUGHT_LANGUAGE``, Я3).
 
@@ -482,13 +487,15 @@ def restate_on_records(text: str, turns: tuple[str, ...]) -> str | None:
     from debilgi.language.productive_nlg import realize_thought
     from debilgi.language.semantic_graph import read_thoughts, turned_thought
 
+    if len(text.split()) > _ELLIPTIC:
+        return None  # (it says what it says by itself)
     heard: tuple = ()
     before: tuple = ()
     for turn in reversed(turns[-3:]):
         speaker, separator, said = turn.partition(": ")
         if separator and speaker == "agent" and not heard:
             heard = read_thoughts(said, perspective="agent")
-        elif separator and speaker == "user" and not before:
+        elif separator and speaker == "user" and not before and len(said) <= _TAKEN_UP:
             before = read_thoughts(said, perspective="user")
     elliptic = [t for t in read_thoughts(text, perspective="user", heard=heard, before=before)
                 if any(e.startswith("ellipsis:return") for e in t.evidence)]
@@ -1254,7 +1261,7 @@ class ObservedDialogueForm:
                 else "hypothesis")
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def turn_features(text: str) -> frozenset[str]:
     """Describe grammar and event tone independently of a candidate answer."""
     payload = _ANALYSIS_PAYLOADS.get(("features", text))
@@ -1384,7 +1391,7 @@ def activate_transformation(rule, current, *, bridge=False, memory=None):
     return spread_activation({f: 1.0 for f in required & current}, edges).get("target", 0.0)
 
 
-@lru_cache(maxsize=32768)
+@by_voice(32768)
 def exchange_analysis(text: str):
     payload = _ANALYSIS_PAYLOADS.get(("exchange", text))
     if payload is not None:
@@ -1422,7 +1429,7 @@ def exchange_analysis(text: str):
     return structure, kind, features
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def reactive_act(text: str) -> str | None:
     """Describe a turn's social function, without choosing response words."""
     payload = _ANALYSIS_PAYLOADS.get(("reaction", text))
@@ -1492,7 +1499,7 @@ def reactive_act(text: str) -> str | None:
     return None
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def reaction_register(text: str) -> tuple[str, ...]:
     pragmatic = analyze_pragmatics(text)
     return tuple(sorted(
@@ -2743,6 +2750,110 @@ class DialogueStructureLearning:
                            mixture=(("known", 1.0),))
         return DerivedPlan(plan, "explain_delivered_basis", (premise,), "почему")
 
+    async def of_last_word(self, event, context):
+        """«Ты уверен?», «Почему ты так думаешь?», «Откуда ты знаешь?» right after an answer: what
+        it rests on, or how sure the agent may be of it (``own_word``). A story of causes has its
+        own way below."""
+        from debilgi.language import own_word
+        from debilgi.language.communication import MessagePlan, reader_goal
+        from debilgi.language.generative_planner import (
+            DerivedPlan,
+            SemanticEvidence,
+            _said_back,
+            having_read,
+            remembering_thought,
+        )
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.semantic_graph import read_thoughts
+
+        prior = context.prior_bot_turn
+        if prior is None:
+            return None
+        looked = (prior["plan"].get("deliberation") or {}).get("own_word")
+        asked = own_word.asked_of_it(context.written_prompt or context.prompt) or (
+            # («Я не уверен.» — «Почему?»)
+            # («Наверное, Ася любит рыбу.» — «Почему?»: it rests on many, and not on the first)
+            own_word.WHY if (looked or own_word.way_of((prior["plan"].get("claim") or {}).get(
+                "evidence") or ()) == own_word.SUPPOSED) and (
+                ellipsis_variable(context.prompt) or {}).get("role") == "cause" else None)
+        if asked is None:
+            return None
+        answer = {"receipt_id": prior["receipt_id"], "basis": prior.get("basis"),
+                  "claim": prior["plan"].get("claim") or {}, "text": prior.get("response_text")}
+        if looked:  # it was just said of an answer, and that answer is asked of again
+            answer = next((item for item in await own_turn_history(
+                self._database, event.guild_id, event.actor_id, event.utc_timestamp)
+                if item["receipt_id"] == looked["of_turn"]), answer)
+        claim = answer["claim"] or {}
+        way = own_word.way_of(claim.get("evidence") or (), (
+            p["kind"] for p in (answer["basis"] or {}).get("premises", ())))
+        if way is None:
+            return None
+        goal = reader_goal(context.structure)
+        if asked == own_word.SURE:
+            # («Точно?» holds no thought of its own: it asks what «Ты уверен?» does)
+            question = next((t for line in (context.written_prompt or context.prompt, "Ты уверен?")
+                             for t in read_thoughts(line, perspective="user")
+                             if own_word.holds_a_thought(t) or line == "Ты уверен?"), None)
+            sure = own_word.is_sure(way, "guess" in claim["evidence"],
+                                    await self.reasoning_record(event))
+            thought = replace(question, clause_kind="statement", negated=not sure,
+                              confidence=0.9, evidence=(answer["receipt_id"],))
+            return DerivedPlan(
+                MessagePlan(goal, thought, mixture=(("known", 1.0),), deliberation={
+                    "own_word": {"of_turn": answer["receipt_id"], "way": way, "sure": sure}}),
+                "explain_delivered_basis", (SemanticEvidence(
+                    answer["receipt_id"], "sent_turn", answer["text"] or "", thought),),
+                "polarity")
+        supposed = way == own_word.SUPPOSED
+        grounds = await self.grounds_of(event, answer, None if supposed else 3)
+        if not grounds:
+            return None
+        from debilgi.language import shelf
+
+        told = [replace(shelf.as_people_say(_said_back(g.thought)), clause_kind="statement")
+                for g in grounds]
+        if supposed:
+            from debilgi.language.supposing import told_together
+
+            told = told_together(told, thought_from_data(claim)) or told
+        held = having_read if all(
+            g.evidence_id.startswith("book:") for g in grounds) else remembering_thought
+        return DerivedPlan(
+            MessagePlan(goal, held(0.9, (grounds[0].evidence_id,)),
+                        recalled=told[0], follow_up=told[-1] if told[1:] else None,
+                        mixture=(("known", 1.0),), deliberation={
+                            "own_word": {"of_turn": answer["receipt_id"], "way": way}}),
+            "explain_delivered_basis", grounds, "почему")
+
+    async def grounds_of(self, event, prior, most: int | None = 3) -> tuple:
+        """The records an answer of the agent's own rested on, that may be told to this person:
+        of the world, or their own words."""
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.generative_planner import SemanticEvidence
+        from debilgi.language.proposition_memory import world_thought
+
+        found = {}
+        for item in (prior.get("basis") or {}).get("premises", ()):
+            thought = thought_from_data(item["thought"])
+            if (item["kind"] not in {"learned_fact", "canonical_claim"}
+                    or thought.clause_kind != "statement" or any(
+                    str(i).startswith("seed:") for i in (item["evidence_id"], *thought.evidence))):
+                continue
+            if not world_thought(thought):
+                row = await self._database.fetchone(
+                    "SELECT 1 FROM meaning_claims WHERE claim_id=? AND guild_id=? AND "
+                    "speaker_id=? AND source_kind != 'corpus_form'",
+                    (item["evidence_id"], event.guild_id, event.actor_id))
+                if row is None:
+                    continue
+            found.setdefault(item["evidence_id"], SemanticEvidence(
+                item["evidence_id"], item["kind"], item["text"], thought))
+        # (taught, shelf) «Люди говорят, что … . …»: it stands on what it knows, not on their word
+        own = [g for g in found.values() if g.evidence_id.startswith(("book:", "known:"))] if (
+            "told_as_theirs" in ((prior.get("claim") or {}).get("evidence") or ())) else ()
+        return tuple(own or found.values())[:most]
+
     async def explain_own_judgment(self, event, context):
         """(``DEBILGI_THOUGHT_ROLES``, level four) «почему ты так решил?», «откуда ты знаешь?»,
         «ты уверен?» right after a conclusion of the agent's own: a question about the agent that
@@ -2921,8 +3032,12 @@ class DialogueStructureLearning:
             return ()
         key = meaning_key(asked)
         held = []
-        history = await own_turn_history(
+        from debilgi.language import own_word
+
+        # (supposing) what was only supposed is no position: it is made anew, or not at all
+        history = [item for item in await own_turn_history(
             self._database, event.guild_id, event.actor_id, event.utc_timestamp)
+            if own_word.way_of((item["claim"] or {}).get("evidence") or ()) != own_word.SUPPOSED]
         for item in history:
             try:
                 if item["claim"] and meaning_key(thought_from_data(item["claim"])) == key:
@@ -2950,10 +3065,55 @@ class DialogueStructureLearning:
                 plans.append(explained)
         return tuple(plans)
 
+    async def judged_answers(self, event) -> list:
+        """What came of the agent's answers to this person (``own_word.came_out``)."""
+        from debilgi.language import own_word
+        from debilgi.language.dialogue_obligations import thought_from_data
+        from debilgi.language.generative_planner import _same_said_state
+
+        if event.actor_id is None:
+            return []
+        before = event.utc_timestamp.isoformat()
+        answers = []
+        for item in await own_turn_history(
+                self._database, event.guild_id, event.actor_id, event.utc_timestamp):
+            way = item["claim"] and own_word.way_of(item["claim"].get("evidence") or (), (
+                p["kind"] for p in item["basis"].get("premises", ())))
+            looked_back = item["basis"].get("derivation") == "explain_delivered_basis"
+            if way and not looked_back:
+                answers.append((item["sent_at"], int(item["receipt_id"].split(":")[1]), way,
+                                thought_from_data(item["claim"])))
+        if not answers:
+            return []
+        first = min(a[0] for a in answers)
+        turns = [(r["observed_at"], r["channel_id"], r["content"])
+                 for r in await self._database.fetchall(
+                     "SELECT observed_at,channel_id,content FROM language_discourse_turns WHERE "
+                     "guild_id=? AND actor_id=? AND observed_at>? AND observed_at<=? "
+                     "ORDER BY observed_at", (event.guild_id, event.actor_id, first, before))]
+        said = [(r["source_time"], thought_from_data(json.loads(r["thought_json"])))
+                for r in await self._database.fetchall(
+                    "SELECT thought_json, source_time FROM meaning_claims WHERE guild_id=? AND "
+                    "speaker_id=? AND source_kind != 'corpus_form' AND source_time>? AND "
+                    "source_time<? ORDER BY source_time DESC LIMIT 512",
+                    (event.guild_id, event.actor_id, first, before))]
+        return own_word.came_out(answers, turns, said, lambda a, b: _same_said_state(
+            a, b, event.actor_id))
+
     async def reasoning_record(self, event) -> tuple:
         """(``DEBILGI_THOUGHT_SURPRISE``) The agent's own record of its ways of guessing with
         this person: each guess it said, and whether what the person said after it confirmed
         it, refuted it, or left it open (``guess_outcomes``)."""
+        from debilgi.config import own_word_enabled
+        from debilgi.language import own_word
+
+        if own_word_enabled():
+            of_guesses = dict(await self._guess_record(event))
+            return tuple(sorted({**of_guesses, **dict(own_word.tally(
+                await self.judged_answers(event)))}.items()))
+        return await self._guess_record(event)
+
+    async def _guess_record(self, event) -> tuple:
         from debilgi.config import thought_surprise_enabled
         from debilgi.language.dialogue_obligations import thought_from_data
         from debilgi.language.generative_planner import guess_outcomes
@@ -3641,6 +3801,10 @@ class DialogueStructureLearning:
         # back (what the asker knows of it); otherwise the question stands alone.
         definition = goal.kind == "answer_slot" and goal.question_word in {"кто", "что"} and (
             bool(planning.proposals))
+        from debilgi.language.loose_reading import everyone_says
+
+        if not definition and everyone_says(topic):
+            return ()  # («Что день?»: nobody asks what a word of every day is)
         guessed = None
         if not definition:
             # (Я7) what the word may be, from where it stands in this turn and the words of
@@ -3830,8 +3994,9 @@ class DialogueStructureLearning:
              (event.utc_timestamp - timedelta(minutes=10)).isoformat()))
         return any("amusement" in analyze_pragmatics(r["content"] or "").functions for r in rows)
 
-    async def play_barred(self, event, text: str) -> str | None:
-        """Why the agent must not play now: the person's own tone is negative."""
+    async def play_barred(self, event, text: str, *, invited: bool = False) -> str | None:
+        """Why the agent must not play now: the person's own tone is negative. The words of an
+        invitation to play («выдумывай») are what is asked for, not how the person feels."""
         from debilgi.config import thought_content_enabled
         if thought_content_enabled():
             # (4.43) a topic that ≥2 different people here answered with hostility is not played
@@ -3858,10 +4023,10 @@ class DialogueStructureLearning:
         from debilgi.cognition.affect import felt_valence
 
         weights = word_weight.for_guild(event.guild_id)
-        for item in texts:
+        for at, item in enumerate(texts):
             if analyze_pragmatics(item).functions & negative:
                 return "negative_tone"
-            valence = felt_valence(item, weights)
+            valence = felt_valence(item, None if invited and not at else weights)
             if valence is not None and valence < 0:
                 return "negative_valence"
         return None
@@ -4105,7 +4270,7 @@ class DialogueStructureLearning:
                   **(asdict(context.personality) if context.personality else {})}
         if traits.get("playfulness", traits["chaos"]) - 0.5 <= 0:
             return ()  # accepting the game is a trait of character, not a rule
-        if await self.play_barred(event, turn_text):
+        if await self.play_barred(event, turn_text, invited=invited):
             return ()
         if continuation is None and not await self.fantasy_budget_left(event):
             return ()
@@ -4576,10 +4741,12 @@ class DialogueStructureLearning:
 
     async def variable_plan(self, event, context):
         """Bind ellipsis against the receipt-scoped proposition or ask its topic."""
-        from debilgi.config import thought_parts_enabled
+        from debilgi.config import own_word_enabled, thought_parts_enabled
         from debilgi.language.being import asked_by_itself
         from debilgi.language.generative_planner import read_whole_question
 
+        if own_word_enabled() and (own := await self.of_last_word(event, context)) is not None:
+            return own
         if thought_parts_enabled() and context.turn_form is not None and (
                 context.turn_form.kind != "repair") and (
                 read_whole_question(context) is not None or asked_by_itself(context) is not None):
@@ -4645,6 +4812,44 @@ class DialogueStructureLearning:
             if not (story.get("asked_at") == 1 and story.get("beginning") == "no_record"):
                 return None
             beginning = True
+        from debilgi.config import thought_numbers_enabled
+
+        if thought_numbers_enabled() and variable["role"] == "cause" and prior and not limited:
+            # (numbers) its own sum: what it has proved of it is why it is so
+            from debilgi.reckoning.written import as_answer, why
+
+            if (shown := why(prior["response_text"])) is not None:
+                claim = as_answer(shown)
+                return DerivedPlan(
+                    MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
+                    (SemanticEvidence(prior["receipt_id"], "sent_turn", prior["response_text"],
+                                      claim),), asked_word)
+        from debilgi.config import (
+            thought_frames_enabled,
+            thought_numbers_enabled,
+            thought_others_enabled,
+        )
+
+        if (thought_others_enabled() or thought_numbers_enabled()) and (
+                variable["role"] == "cause" and prior and not limited):
+            # (others) «Салли будет искать мяч в корзине.» … «Почему?»: what she did not see;
+            # (numbers) «25 + 6 = 31»: what the word asked about stood by in the lists before;
+            # (frames) «Кекс умнее.»: what was told of each, and what matters to the one who asks
+            from debilgi.language import frames, who_saw
+            from debilgi.language.proposition_memory import PropositionMemory
+            from debilgi.reckoning import ledgers
+            from debilgi.reckoning.written import as_answer
+
+            told = [text for _, text in await PropositionMemory(self._database).own_lines(event)]
+            shown = (who_saw.why(told) if thought_others_enabled() else None) or (
+                ledgers.why(told) if thought_numbers_enabled() else None) or (
+                    frames.why(told) if thought_frames_enabled() else None)
+            if shown is not None:
+                claim = as_answer(shown)
+                return DerivedPlan(
+                    MessagePlan(reader_goal(context.structure), claim), "explain_delivered_basis",
+                    (SemanticEvidence(prior["receipt_id"], "sent_turn", prior["response_text"],
+                                      claim),), asked_word)
         if variable["role"] == "cause" and prior and not limited and prior.get("basis"):
             explained = await self.explain_delivered_basis(event, context, prior)
             if explained is not None:
@@ -6502,7 +6707,7 @@ class DialogueStructureLearning:
                 tuple(rule.get("exceptions", ())))
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def cached_response_forms(prompt: str, answer: str):
     text = json.dumps([prompt, answer], ensure_ascii=False)
     payload = _ANALYSIS_PAYLOADS.get(("forms", text))
@@ -7283,7 +7488,7 @@ def realize_observed_form(form: ObservedDialogueForm, prompt: str) -> str | None
     return text[:1].upper() + text[1:] + ("?" if form.clause_kind == "question" else ".")
 
 
-@lru_cache(maxsize=16384)
+@by_voice(16384)
 def _question_units(source_id, text):
     """Human question clauses projected to grammar and typed content variables."""
     payload = _ANALYSIS_PAYLOADS.get(("units", text))
@@ -7664,7 +7869,7 @@ def _shape_of(line: str):
     return _shape_read(line, flags)
 
 
-@lru_cache(maxsize=8192)
+@by_voice(8192)
 def _shape_read(line: str, _flags: tuple):
     """``_shape_of`` kept per line and per set of reader flags."""
     from debilgi.language.semantic_graph import read_thoughts

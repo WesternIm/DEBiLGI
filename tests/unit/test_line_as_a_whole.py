@@ -139,6 +139,9 @@ def test_what_the_line_does_not_say_is_not_kept(line, why):
         roles = {d.role: d.argument.head.surface.casefold() for d in thought.dependencies}
         if thought.clause_kind != "statement":
             continue
+        if any(d.role == "subject" and "некоторый" in {m.lemma for m in d.argument.modifiers}
+               for d in thought.dependencies):
+            continue  # («некоторые кошки не любят воду»: that is what «not all» does say)
         said = (thought.negated, thought.predicate.lemma, roles.get("subject"),
                 roles.get("direct_object"))
         assert said not in {
@@ -208,5 +211,7 @@ def test_the_speakers_own_words_are_checked_as_they_were_said():
     "Оля копали колодец.",                      # the doing is of many, the doer is one
     "Подожди, Петя.",                           # asked to do, not told
 ])
-def test_no_fact_is_made_of_what_the_line_does_not_tell(line):
+def test_no_fact_is_made_of_what_the_line_does_not_tell(line, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_LOOSE", "0")  # (there it may be a guess)
+    monkeypatch.setenv("DEBILGI_THOUGHT_ASKING", "0")  # (there it is told on a condition)
     assert not [r for r in extract_meanings(line, "e", perspective="user") if r.kind == "fact"]

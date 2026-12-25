@@ -12,7 +12,6 @@ import json
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import timedelta
-from functools import lru_cache
 
 from debilgi.events.models import Event
 from debilgi.experience.feedback import DEFAULT_FEEDBACK_ATTRIBUTOR
@@ -20,6 +19,7 @@ from debilgi.language.communication import MessagePlan, reader_goal
 from debilgi.language.content import content_lemmas
 from debilgi.language.generative_planner import DerivedPlan, SemanticEvidence
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.own_talk import by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -42,7 +42,7 @@ def _key(value) -> str:
     return hashlib.sha256(_json(value).encode()).hexdigest()[:24]
 
 
-@lru_cache(maxsize=8192)
+@by_voice(8192)
 def intent_features(text: str) -> frozenset[str]:
     from debilgi.language.dialogue_learning import exchange_analysis
 
@@ -72,7 +72,7 @@ def intent_features(text: str) -> frozenset[str]:
     return frozenset(features)
 
 
-@lru_cache(maxsize=8192)
+@by_voice(8192)
 def response_signature(prompt: str, answer: str) -> dict:
     """A goal hypothesis describes what a reply changed, not its surface text."""
     from debilgi.language.dialogue_learning import exchange_analysis

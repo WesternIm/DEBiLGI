@@ -25,9 +25,10 @@ import random
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,7 @@ _WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 _START, _END = "^", "$"
 
 MIN_MET = 6          # a word met less often has no company to speak of
+KEPT_MET = 20        # …and so often to be one that words met later are set beside
 CONTEXTS = 1200      # the most frequent words, whose nearness is counted
 RANK = 120
 NEIGHBOURS = 25
@@ -108,9 +110,60 @@ _UNKNOWN_AS = {"N": ("N.nom.m", "N.acc.m"), "V": ("V.3s.i", "V.m.i", "V.p.i"),
 # --- the company a word keeps -----------------------------------------------------------------
 
 
+SIDES = (-1, 1, -2, 2)
+
+
+@dataclass(frozen=True)
+class Company:
+    """What is needed to set a word met later beside the words of a book: whose nearness is
+    counted, how often each stands anywhere, the main directions, and where the known words are."""
+
+    near: tuple[str, ...]
+    usual: np.ndarray
+    turned: np.ndarray
+    words: tuple[str, ...]
+    vectors: np.ndarray
+
+    def of(self, stood: Mapping[tuple[int, str], int]) -> np.ndarray:
+        """The vector of a word by what stood so many places from it."""
+        column = {w: i for i, w in enumerate(self.near)}
+        counts = np.zeros(len(SIDES) * len(self.near), dtype=np.float32)
+        for (step, word), times in stood.items():
+            if (c := column.get(word)) is not None:
+                counts[SIDES.index(step) * len(self.near) + c] += times
+        vector = _telling(counts[None], self.usual)[0] @ self.turned
+        return vector / (np.linalg.norm(vector) + 1e-9)
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        with temporary.open("wb") as out:
+            np.savez_compressed(
+                out, near=np.array(self.near), usual=self.usual.astype(np.float32),
+                turned=self.turned.astype(np.float16), words=np.array(self.words),
+                vectors=np.round(self.vectors * 127).astype(np.int8))
+        os.replace(temporary, path)
+
+    @classmethod
+    def load(cls, path: Path) -> Company:
+        with np.load(path) as told:
+            vectors = told["vectors"].astype(np.float32)
+            vectors /= np.linalg.norm(vectors, axis=1, keepdims=True) + 1e-9
+            return cls(tuple(map(str, told["near"])), told["usual"],
+                       told["turned"].astype(np.float32), tuple(map(str, told["words"])), vectors)
+
+
+def _telling(counts: np.ndarray, usual: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore"):
+        telling = np.log(counts / (counts.sum(1)[:, None] * usual[None] + 1e-12))
+    telling[telling < 0] = 0
+    return telling
+
+
 def company(lines: Sequence[Sequence[str]], met: Mapping[str, int]):
-    """The words met often enough, and a unit vector for each: what stands one and two places
-    before and after it, weighed by how telling it is and squeezed to its main directions."""
+    """The words met often enough, a unit vector for each: what stands one and two places
+    before and after it, weighed by how telling it is and squeezed to its main directions; and
+    the ``Company`` by which words met later can be set beside them."""
     padded = [[_START, *line, _END] for line in lines]
     near = [w for w, _ in Counter({**met, _START: len(lines), _END: len(lines)}).most_common(
         CONTEXTS)]
@@ -123,27 +176,26 @@ def company(lines: Sequence[Sequence[str]], met: Mapping[str, int]):
             r = row.get(word)
             if r is None:
                 continue
-            for side, step in enumerate((-1, 1, -2, 2)):
+            for side, step in enumerate(SIDES):
                 if 0 <= i + step < len(line):
                     c = column.get(line[i + step])
                     if c is not None:
                         counts[r, side * len(near) + c] += 1
     if not words:
-        return [], counts
-    by_row, by_column = counts.sum(1), counts.sum(0) ** 0.75
+        return [], counts, None
+    by_column = counts.sum(0) ** 0.75
     by_column /= by_column.sum() or 1.0
-    with np.errstate(divide="ignore"):
-        telling = np.log(counts / (by_row[:, None] * by_column[None] + 1e-12))
-    telling[telling < 0] = 0
+    telling = _telling(counts, by_column)
     rank = min(RANK, len(words), telling.shape[1])
     draw = np.random.default_rng(0).standard_normal((telling.shape[1], rank + 30))
     basis, _ = np.linalg.qr(telling @ draw.astype(np.float32))
     for _ in range(3):
         basis, _ = np.linalg.qr(telling @ (telling.T @ basis))
-    left, size, _ = np.linalg.svd(basis.T @ telling, full_matrices=False)
+    left, size, right = np.linalg.svd(basis.T @ telling, full_matrices=False)
     vectors = (basis @ left)[:, :rank] * np.sqrt(size[:rank])
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True) + 1e-9
-    return words, vectors
+    turned = right[:rank].T / np.sqrt(np.maximum(size[:rank], 1e-9))
+    return words, vectors, Company(tuple(near), by_column, turned, tuple(words), vectors)
 
 
 def _shortened(short: str, full: str) -> bool:
@@ -161,44 +213,53 @@ def _apart(a: str, b: str) -> int:
 
 
 def spellings(words, vectors, met, sorts: Mapping[str, tuple[frozenset[str], bool]]):
-    """``(written for, small)``: the forms that are another word written short or wrong, the forms
-    that are no thing though they look like one, and the company of the forms no one lists."""
+    """``(written for, small, seen)``: the forms that are another word written short or wrong, the
+    forms that are no thing though they look like one, and the company of the forms no one lists."""
     single = [i for i, w in enumerate(words) if sorts[w][1] and len(sorts[w][0]) == 1]
     if len(single) < NEIGHBOURS:
         return {}, frozenset(), {}
-    known = vectors[single]
-    sort_of = [next(iter(sorts[words[i]][0])) for i in single]
     written, small, seen = {}, set(), {}
     for i, word in enumerate(words):
-        own, listed = sorts[word]
-        if listed and not own <= {"N"}:
-            continue
-        near = known @ vectors[i]
-        shares: Counter = Counter()
-        for j in np.argpartition(-near, min(NEIGHBOURS, len(single) - 1))[:NEIGHBOURS + 1]:
-            if words[single[j]] != word:
-                shares[sort_of[j]] += max(float(near[j]), 0.0) ** 3
-        total = sum(shares.values()) or 1.0
-        shares = Counter({s: n / total for s, n in shares.items()})
-        if not listed:
-            seen[word] = {s: round(n, 2) for s, n in shares.items() if n >= 0.15}
-        top, share = shares.most_common(1)[0] if shares else (None, 0.0)
-        if listed and sum(shares[s] for s in own) > OWN_SHARE:
-            continue
-        full = _written_for(word, listed, vectors, i, words, met, sorts)
-        if full is not None and top in sorts[full][0]:
+        shares, full, is_small = used_as(word, vectors @ vectors[i], single, words, met, sorts)
+        if shares is not None:
+            seen[word] = shares
+        if full is not None:
             written[word] = full
-        elif top == "F" and share >= (SMALL_KNOWN if listed else SMALL_NEW) and (
-                shares["N"] <= OWN_SHARE):
+        elif is_small:
             small.add(word)
     return written, frozenset(small), seen
 
 
-def _written_for(word, listed, vectors, at, words, met, sorts) -> str | None:
+def used_as(word: str, near: np.ndarray, single: Sequence[int], words, met, sorts):
+    """(the sorts of words it is used like, if no dictionary has it; the word it is written for;
+    whether it is a small word), by how ``near`` each of ``words`` is to it. ``single``: which of
+    them are of one sort only."""
+    own, listed = sorts[word]
+    if listed and not own <= {"N"}:
+        return None, None, False
+    at = np.asarray(single)
+    shares: Counter = Counter()
+    for j in at[np.argpartition(-near[at], min(NEIGHBOURS, len(single) - 1))[:NEIGHBOURS + 1]]:
+        if words[j] != word:
+            shares[next(iter(sorts[words[j]][0]))] += max(float(near[j]), 0.0) ** 3
+    total = sum(shares.values()) or 1.0
+    shares = Counter({s: n / total for s, n in shares.items()})
+    seen = None if listed else {s: round(n, 2) for s, n in shares.items() if n >= 0.15}
+    top, share = shares.most_common(1)[0] if shares else (None, 0.0)
+    if listed and sum(shares[s] for s in own) > OWN_SHARE:
+        return seen, None, False
+    full = _written_for(word, listed, near, words, met, sorts)
+    if full is not None and top in sorts[full][0]:
+        return seen, full, False
+    return seen, None, top == "F" and share >= (SMALL_KNOWN if listed else SMALL_NEW) and (
+        shares["N"] <= OWN_SHARE)
+
+
+def _written_for(word, listed, near, words, met, sorts) -> str | None:
     if "-" in word or len(word) < 2:
         return None
-    near = vectors @ vectors[at]
-    for rank, j in enumerate(np.argsort(-near)[1:NEIGHBOURS + 1]):
+    nearest = [j for j in np.argsort(-near)[:NEIGHBOURS + 1] if words[j] != word][:NEIGHBOURS]
+    for rank, j in enumerate(nearest):
         full = words[j]
         if near[j] < CLOSE or rank >= CLOSEST and (listed or near[j] < SAME_USE):
             return None
@@ -367,6 +428,15 @@ class HeardForms:
     lines: int = 0
     built_at: str = ""
     degrees: frozenset[str] = frozenset()    # words that say how far a quality goes («очень»)
+    said: dict[str, int] = field(default_factory=dict)  # how many times a word was said
+    said_hardly: int = 0                     # and how many words were said once or twice
+    said_as_two: dict[str, int] = field(default_factory=dict)  # «вместе»: how often «в месте»
+    # verbs said mostly of no one («пришлось»), and how often so (see ``no_doer``)
+    no_ones: dict[str, list[int]] = field(default_factory=dict)
+    of_missing: frozenset[str] = frozenset()  # «врача не оказалось»: nobody does it
+    holding: frozenset[str] = frozenset()     # words a thought is told after («думать, что …»)
+    # what kind of quality it is («цвет»: «серый», «рыжий»), by how people talk (``what_kind``)
+    kinds: dict[str, list[str]] = field(default_factory=dict)
 
     def put_right(self, text: str) -> str:
         """The line with the forms written for another word written in full. A form that is a word
@@ -497,6 +567,9 @@ class HeardForms:
                 "seen": dict(sorted(self.seen.items())), "odd": sorted(self.odd),
                 "common": sorted(self.common), "alone": sorted(self.alone),
                 "asides": sorted(self.asides), "degrees": sorted(self.degrees), "chain": chain,
+                "said": dict(sorted(self.said.items())), "said_hardly": self.said_hardly,
+                "said_as_two": dict(sorted(self.said_as_two.items())), "no_ones": self.no_ones,
+                "of_missing": sorted(self.of_missing), "holding": sorted(self.holding), "kinds": self.kinds,
                 "lines": self.lines, "built_at": self.built_at}
         temporary = path.with_name(path.name + ".tmp")
         with gzip.open(temporary, "wt", encoding="utf-8") as out:
@@ -519,7 +592,11 @@ class HeardForms:
         return cls(data["written_for"], frozenset(data["small"]), data["seen"],
                    frozenset(data["odd"]), frozenset(data["common"]),
                    frozenset(data.get("alone", ())), frozenset(data.get("asides", ())),
-                   chain, data["lines"], data["built_at"], frozenset(data.get("degrees", ())))
+                   chain, data["lines"], data["built_at"], frozenset(data.get("degrees", ())),
+                   data.get("said", {}), data.get("said_hardly", 0),
+                   data.get("said_as_two", {}), data.get("no_ones", {}),
+                   frozenset(data.get("of_missing", ())), frozenset(data.get("holding", ())),
+                   data.get("kinds", {}))
 
 
 _OFTEN, _HARDLY = 40, 0.006
@@ -574,6 +651,30 @@ def said_aside(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
     return frozenset(found)
 
 
+def foreign_aside(lines: Sequence[Sequence[str]]) -> frozenset[str]:
+    """Words in other letters that name nothing («xd», «lol»): said at an end of a line, and hardly
+    ever behind a word that asks for a thing («в steam», «на youtube»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    met, ends, governed = Counter(), Counter(), Counter()
+    for line in lines:
+        words = [w for w in line if w[0].isalpha()]
+        if all(w.isascii() for w in words):
+            continue
+        for i, word in enumerate(words):
+            if word.isascii() and len(word) > 1:
+                met[word] += 1
+                ends[word] += i in {0, len(words) - 1}
+                if i and any(r.part_of_speech == "preposition"
+                             for r in DEFAULT_MORPHOLOGY.parse_word(words[i - 1])[:1]):
+                    governed[word] += 1
+    return frozenset(w for w, n in met.items() if n >= _FEW_FOREIGN
+                     and governed[w] * 50 < n and ends[w] >= _SET_OFF * n)
+
+
+_FEW_FOREIGN = 5
+
+
 _BESIDE_QUALITY = 0.17
 
 
@@ -603,21 +704,32 @@ def said_of_quality(lines: Sequence[Sequence[str]], known) -> frozenset[str]:
     return frozenset(w for w in met if met[w] >= _OFTEN and beside[w] >= _BESIDE_QUALITY * met[w])
 
 
-def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
-          told=None) -> HeardForms:
-    """Learn a book from lines of talk. Deterministic."""
+def _sorts_of(word: str) -> tuple[frozenset[str], bool]:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    readings = DEFAULT_MORPHOLOGY.parse_word(word)
+    known = [r for r in readings if r.is_known and r.corrected_form is None]
+    return frozenset(_sort(kind_of(r)) for r in known or readings), bool(known)
+
+
+def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
+          told=None, keep: Path | None = None) -> HeardForms:
+    """Learn a book from lines of talk. Deterministic. ``keep``: where to put the company of the
+    known words, so that the book can grow by what is heard later (``own_talk``)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.no_doer import learn as learn_no_ones
+    from debilgi.language.no_doer import learn_missing
+    from debilgi.language.own_word import learn_holding
+    from debilgi.language.what_kind import learn_kinds
 
     lines = [t[:60] for line in said if (t := line_tokens(line))]
     met = Counter(w for line in lines for w in line)
-    words, vectors = company(lines, met)
-
-    def sorts_of(word: str) -> tuple[frozenset[str], bool]:
-        readings = DEFAULT_MORPHOLOGY.parse_word(word)
-        known = [r for r in readings if r.is_known and r.corrected_form is None]
-        return frozenset(_sort(kind_of(r)) for r in known or readings), bool(known)
-
-    sorts = {w: sorts_of(w) for w in words}
+    words, vectors, all_company = company(lines, met)
+    sorts = {w: _sorts_of(w) for w in words}
+    if keep is not None and all_company is not None:
+        known = [i for i, w in enumerate(words) if sorts[w][1] and met[w] >= KEPT_MET]
+        replace(all_company, words=tuple(words[i] for i in known),
+                vectors=vectors[known]).save(keep)
     written, small, seen = spellings(words, vectors, met, sorts) if words else ({}, (), {})
     for word in tuple(written):
         # what the reader itself puts right to another word stays as it is («че» is «что»)
@@ -634,18 +746,37 @@ def build(said: Iterable[str], *, chain_lines: int = 200_000, workers: int = 1,
                       frozenset(w for w in words if not sorts[w][1]),
                       frozenset(w for w in words if sorts[w][1]),
                       said_alone(lines, {w for w in words if sorts[w][1]}),
-                      said_aside(lines, {w for w in words if sorts[w][1]}), chain, len(lines),
+                      said_aside(lines, {w for w in words if sorts[w][1]}) | foreign_aside(lines),
+                      chain, len(lines),
                       datetime.now(UTC).isoformat(),
-                      said_of_quality(lines, {w for w in words if sorts[w][1]}))
+                      said_of_quality(lines, {w for w in words if sorts[w][1]}),
+                      *counts(lines, met), learn_no_ones(lines),
+                      frozenset(learn_missing(lines)), frozenset(learn_holding(lines)),
+                      learn_kinds(lines))
+
+
+def counts(lines: Sequence[Sequence[str]], met: Mapping[str, int]):
+    """How often each word was said, how many words too seldom to be told one by one, and how often
+    what is also one word was said as two."""
+    words = {w: n for w, n in met.items() if w[0].isalpha()}
+    often = {w: n for w, n in words.items() if n > 2}
+    as_two = Counter(a + b for line in lines for a, b in pairwise(line)
+                     if a[0].isalpha() and b[0].isalpha() and a + b in often)
+    return often, len(words) - len(often), dict(as_two)
 
 
 # --- where the book lives ---------------------------------------------------------------------
 
 
 def book_path() -> Path:
-    from debilgi.language.distributional import artifact_dir
+    from debilgi.language.distributional import ready_book
 
-    return artifact_dir() / "book.forms.json.gz"
+    return ready_book("book.forms.json.gz")
+
+
+def company_path() -> Path:
+    """The company of the book's known words, beside it; only the night reads it."""
+    return book_path().with_name("book.company.npz")
 
 
 @lru_cache(maxsize=2)
@@ -662,11 +793,38 @@ def heard() -> HeardForms | None:
 
     if not thought_heard_enabled():
         return None
+    book = ready()
+    if book is None:
+        return None
+    from debilgi.language.own_talk import over
+
+    return over(book, _with)
+
+
+def ready() -> HeardForms | None:
+    """The book as it was made."""
     path = book_path()
     try:
         return _loaded(str(path), path.stat().st_mtime_ns)
     except OSError:
         return None
+
+
+_GROWN: dict[tuple[str, str], HeardForms] = {}
+
+
+def _with(book: HeardForms, own) -> HeardForms:
+    """The book with what the people of a server added to it."""
+    at = (book.built_at, own.built_at)
+    if at not in _GROWN:
+        while len(_GROWN) > 8:
+            _GROWN.pop(next(iter(_GROWN)))
+        _GROWN[at] = replace(
+            book, written_for={**own.written_for, **book.written_for},
+            small=book.small | set(own.small), seen={**own.seen, **book.seen},
+            odd=book.odd | set(own.odd), common=book.common | set(own.common),
+            said={**own.said, **book.said}, built_at="|".join(at))
+    return _GROWN[at]
 
 
 # --- what the chain says of a thought ---------------------------------------------------------

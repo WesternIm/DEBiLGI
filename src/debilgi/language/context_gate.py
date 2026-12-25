@@ -19,7 +19,7 @@ from debilgi.language.structured_utterance import analyze_structured_utterance
 logger = logging.getLogger("debilgi.context_gate")
 
 _MESSAGE_TYPES = {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
-_BOUND_SOURCES = frozenset({"fallback", "short_act", "contextual_learning"})
+_BOUND_SOURCES = frozenset({"game", "fallback", "short_act", "contextual_learning"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,23 +285,6 @@ class WorkingMemoryContextGate:
             "reactive_candidate_unrelated",
         )
 
-    async def measure_relevance(
-        self,
-        *,
-        guild_id: int,
-        channel_id: int,
-        candidate_text: str,
-    ) -> ContextRelevance:
-        """Return graded relevance for candidate arbitration without replacing its text."""
-
-        return (
-            await self.measure_candidates(
-                guild_id=guild_id,
-                channel_id=channel_id,
-                candidate_texts=(candidate_text,),
-            )
-        )[0]
-
     async def measure_candidates(
         self,
         *,
@@ -401,13 +384,6 @@ class WorkingMemoryContextGate:
             reason,
         )
         return decision
-
-
-def _latest_human_topic(focus: WorkingFocus) -> str | None:
-    for turn in reversed(focus.turns):
-        if not turn.is_bot and turn.concepts:
-            return turn.concepts[-1]
-    return None
 
 
 def _same_family(left: str, right: str) -> bool:

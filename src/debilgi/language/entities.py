@@ -27,7 +27,6 @@ _BOT_IDENTITY_RE = re.compile(
     r"какой\s+у\s+тебя\s+ник|твой\s+ник\s+какой)\??$",
     re.IGNORECASE,
 )
-_WHO_IS_RE = re.compile(r"^(?:а\s+)?кто\s+(?:такой|такая|такие)?\s*(.+?)\??$", re.IGNORECASE)
 _IDENTITY_DISCOURSE_PREFIX_RE = re.compile(
     r"^(?:(?:а|ну|так|слушай|скажи(?:-ка)?)[,\s]+)+",
     re.IGNORECASE,
@@ -61,8 +60,12 @@ class EntityAnalysis:
 
 
 def render_message_content(content: str, payload: Mapping[str, Any]) -> str:
-    """Remove the bot address while retaining semantic references to other entities."""
+    """Remove the bot address while retaining semantic references to other entities, and hear apart
+    the words written together: every part that reads a message reads this one."""
+    from debilgi.language.run_together import apart
+    from debilgi.language.same_marks import without_accents
 
+    content = without_accents(content)
     bot_id = _identity_id(payload.get("bot_identity")) or _integer(payload.get("bot_user_id"))
     users = _records_by_id(payload.get("mentioned_users"))
     roles = _records_by_id(payload.get("mentioned_roles"))
@@ -96,7 +99,7 @@ def render_message_content(content: str, payload: Mapping[str, Any]) -> str:
 
     rendered = _USER_MENTION_RE.sub(user_replacement, content)
     rendered = _ROLE_MENTION_RE.sub(role_replacement, rendered)
-    return _CHANNEL_MENTION_RE.sub(channel_replacement, rendered)
+    return apart(_CHANNEL_MENTION_RE.sub(channel_replacement, rendered))
 
 
 def analyze_entities(text: str, payload: Mapping[str, Any]) -> EntityAnalysis:
