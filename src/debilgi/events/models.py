@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 if TYPE_CHECKING:
     from debilgi.language.dialogue_acts import TurnForm
@@ -112,7 +111,3 @@ class Event:
     @property
     def utc_timestamp(self) -> datetime:
         return self.timestamp.astimezone(UTC)
-
-
-def new_event_id(prefix: str = "event") -> str:
-    return f"{prefix}:{uuid4()}"

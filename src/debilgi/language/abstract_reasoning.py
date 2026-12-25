@@ -8,102 +8,11 @@ and may support local deductions without promoting those deductions to truth.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.storage.database import Database
 
-_WORD = r"[а-яёa-z][а-яёa-z0-9_-]{0,47}"
-_HYPOTHETICAL_RE = re.compile(
-    r"\b(?:представь|представим|вообрази|допустим|предположим|пусть|если)\b",
-    re.IGNORECASE,
-)
-_COUNTERFACTUAL_RE = re.compile(
-    r"\b(?:если\s+бы|как\s+будто\s+бы|могло\s+бы|мог\s+бы|могла\s+бы)\b",
-    re.IGNORECASE,
-)
-_FICTIONAL_RE = re.compile(
-    r"\b(?:вымышленн\w*|фантастическ\w*|сказочн\w*|воображаем\w*)\b",
-    re.IGNORECASE,
-)
-_METAPHOR_RE = re.compile(
-    rf"\b(?P<subject>{_WORD})\s+(?:—|-)?\s*(?:это\s+)?"
-    rf"(?:как|словно|будто)\s+"
-    rf"(?P<object>{_WORD})\b",
-    re.IGNORECASE,
-)
-_WHERE_RE = re.compile(
-    rf"\bгде\s+(?:же\s+)?(?:находится\s+|лежит\s+|стоит\s+)?(?P<focus>{_WORD})\b",
-    re.IGNORECASE,
-)
-_SPATIAL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"внутри\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "inside",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"слева\s+от\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "left_of",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"справа\s+от\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "right_of",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|висит\s+|стоит\s+)?"
-            rf"над\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "above",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"под\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "below",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"перед\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "in_front_of",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"за\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "behind",
-    ),
-    (
-        re.compile(
-            rf"\b(?P<subject>{_WORD})\s+(?:находится\s+|лежит\s+|стоит\s+)?"
-            rf"рядом\s+с\s+(?P<object>{_WORD})\b",
-            re.IGNORECASE,
-        ),
-        "near",
-    ),
-)
 _INVERSE_RELATIONS = {
     "inside": "contains",
     "contains": "inside",
@@ -118,29 +27,6 @@ _INVERSE_RELATIONS = {
 _TRANSITIVE_RELATIONS = frozenset(
     {"inside", "left_of", "right_of", "above", "below", "in_front_of", "behind"}
 )
-_RELATION_SURFACES = {
-    "inside": "внутри",
-    "contains": "вокруг",
-    "left_of": "слева от",
-    "right_of": "справа от",
-    "above": "над",
-    "below": "под",
-    "in_front_of": "перед",
-    "behind": "за",
-    "near": "рядом с",
-    "maps_to": "подобно",
-}
-_RELATION_OBJECT_CASES = {
-    "inside": "genitive",
-    "contains": "genitive",
-    "left_of": "genitive",
-    "right_of": "genitive",
-    "above": "instrumental",
-    "below": "instrumental",
-    "in_front_of": "instrumental",
-    "behind": "instrumental",
-    "near": "instrumental",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,33 +290,3 @@ def infer_relations(
         for item in additions:
             result.setdefault((item.subject, item.relation, item.object), item)
     return tuple(result.values())
-
-
-def _lemma(value: str, *, expected_case: str | None = None) -> str:
-    normalized = value.casefold().replace("ё", "е")
-    if expected_case is not None:
-        reading = next(
-            (
-                item
-                for item in DEFAULT_MORPHOLOGY.parse_word(normalized)
-                if item.case == expected_case
-            ),
-            None,
-        )
-        if reading is not None:
-            return reading.lemma
-    return DEFAULT_MORPHOLOGY.lemma(normalized)
-
-
-def _surface(value: str, *, grammatical_case: str | None = None) -> str:
-    normalized = value.replace("_", " ")
-    if " " in normalized or grammatical_case is None:
-        return normalized
-    return (
-        DEFAULT_MORPHOLOGY.inflect(
-            normalized,
-            case=grammatical_case,
-            number="singular",
-        )
-        or normalized
-    )

@@ -90,7 +90,6 @@ from debilgi.social.repository import SocialReactionRepository
 _WHITESPACE_RE = re.compile("\\s+")
 _failure_logger = logging.getLogger("debilgi.reply_failures")
 _identity_logger = logging.getLogger("debilgi.identity_replies")
-_dialogue_state_logger = logging.getLogger("debilgi.dialogue_state")
 
 
 def _decision_trace_details(decision: ArbitrationDecision) -> dict[str, object]:
@@ -138,7 +137,6 @@ def _decision_trace_details(decision: ArbitrationDecision) -> dict[str, object]:
             for score in decision.content_scores
         ),
     }
-
 
 
 def elided_subject(proposal):

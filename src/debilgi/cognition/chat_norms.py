@@ -23,7 +23,6 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-SIGNATURE = "chat:"
 FRIENDLY, HOSTILE = "friendly", "hostile"
 
 

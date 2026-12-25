@@ -27,7 +27,6 @@ _BOT_IDENTITY_RE = re.compile(
     r"какой\s+у\s+тебя\s+ник|твой\s+ник\s+какой)\??$",
     re.IGNORECASE,
 )
-_WHO_IS_RE = re.compile(r"^(?:а\s+)?кто\s+(?:такой|такая|такие)?\s*(.+?)\??$", re.IGNORECASE)
 _IDENTITY_DISCOURSE_PREFIX_RE = re.compile(
     r"^(?:(?:а|ну|так|слушай|скажи(?:-ка)?)[,\s]+)+",
     re.IGNORECASE,

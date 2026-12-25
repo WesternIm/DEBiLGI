@@ -815,17 +815,6 @@ def action_requires_external_agency(action_lemma: str) -> bool:
     return _action_in_semantic_family(action_lemma, _EXTERNAL_ACTIONS)
 
 
-def action_requires_personal_world_history(action_lemma: str) -> bool:
-    """Return whether an action needs embodiment or an external account history."""
-
-    return _action_in_semantic_family(
-        action_lemma,
-        _EXTERNAL_ACTIONS
-        | _OBJECT_SENSITIVE_EXTERNAL_ACTIONS
-        | _RESOURCE_USE_ACTIONS,
-    )
-
-
 def _appraise_personal_desire(
     action_lemma: str,
     perspective: PersonalityPerspective | None,

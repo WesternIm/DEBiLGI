@@ -69,10 +69,6 @@ _POS_OK = {
     "VERB": {"VERB", "INFN", "PRTF", "PRTS", "GRND"}, "AUX": {"VERB", "INFN"}, "ADV": {"ADVB", "COMP", "PRED", "NPRO"},
 }
 _INVARIABLE_POS = {"adverb", "particle", "pronoun", "number"}  # a "-" tag is a cell of these, and only of these
-_LONG_CASE_SHORT = {
-    "nominative": "nomn", "genitive": "gent", "dative": "datv", "accusative": "accs", "instrumental": "ablt",
-    "prepositional": "loct",
-}
 _MARKS_LEFT = frozenset({",", ";", ":"})  # marks glued to the word before them
 
 
