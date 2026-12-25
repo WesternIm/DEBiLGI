@@ -82,3 +82,16 @@ def test_turns_and_steps_add_up_as_on_a_map():
         assert grid.answered("Куда смотрит Глеб?", lines) == f"Глеб смотрит на {around[facing]}."
         goer = grid._walked(lines, grid.lesson())["глеб"]
         assert goer.at == tuple(at)
+
+
+def test_one_who_only_stands_somewhere_looks_nowhere():
+    told = ["Оля смотрит на юг.", "Фонарь стоит западнее Оли."]
+    assert grid.answered("Фонарь справа от Оли?", told) == "Да, фонарь справа."
+    assert grid.answered("Куда смотрит фонарь?", told) is None
+
+
+def test_turned_from_the_way_it_went():
+    told = ["Робот прошёл 5 шагов на север.", "Робот повернул направо.",
+            "Робот прошёл 2 шага вперёд."]
+    assert "2 шага на восток" in grid.answered("Где робот?", told)
+    assert grid.answered("Куда смотрит робот?", told[:1]) is None

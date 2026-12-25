@@ -653,9 +653,11 @@ class RussianMorphology:
                                   for r in result[i] for case in sorted(asked))
         for i, options in enumerate(alternatives[:-1]):
             # «белые медведи», «красные рыбки»: before the thing it agrees with, a word that is
-            # also said for a thing by itself («больной») only says what that thing is like
+            # also said for a thing by itself («больной», «некоторые») only says what that thing
+            # is like, or which of them
             says = [r for r in options if r.part_of_speech == "adjective" and r.case and r.is_known]
-            if not says or not any(r.part_of_speech == "noun" for r in options):
+            if not says or not any(r.part_of_speech == "noun" or r.part_of_speech == "pronoun"
+                                   and r.number == "plural" for r in options):
                 continue
             of = i + 1
             while of < len(alternatives) - 1 and alternatives[of] and all(
