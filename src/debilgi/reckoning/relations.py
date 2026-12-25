@@ -113,6 +113,7 @@ class Lesson:
     operations: dict[str, Operation] = field(default_factory=dict)
     per: set[str] = field(default_factory=set)
     connectors: set[str] = field(default_factory=set)
+    boundaries: dict[str, str] = field(default_factory=dict)
     scopes: dict[str, str] = field(default_factory=dict)
     portion: Relation | None = None
     changes: dict[str, Relation] = field(default_factory=dict)
@@ -167,6 +168,9 @@ def load(path: Path, stamp: int):
                 result.connectors.add(word(cue))
                 continue
             labels[word(cue)] = kind
+            scope, _, edge = scope.partition(":")
+            if edge:
+                result.boundaries[word(cue)] = edge
             if scope:
                 result.scopes[word(cue)] = scope
         else:

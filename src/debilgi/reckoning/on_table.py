@@ -73,7 +73,7 @@ def _factor(unit, reference, known):
     return factor
 
 
-def _unit(tokens, i, known):
+def _atom(tokens, i, known):
     if i >= len(tokens):
         return "", i
     u = tokens[i].text.lower()
@@ -82,8 +82,16 @@ def _unit(tokens, i, known):
     i += 1
     if i < len(tokens) and tokens[i].text in ("²", "³"):
         return u + tokens[i].text, i + 1
-    if i + 1 < len(tokens) and tokens[i].text == "/":
-        return u + "/" + tokens[i + 1].text.lower(), i + 2
+    return u, i
+
+
+def _unit(tokens, i, known):
+    u, i = _atom(tokens, i, known)
+    if u and i < len(tokens) and tokens[i].text == "/":
+        denominator, i = _atom(tokens, i + 1, known)
+        if not denominator:
+            raise Unclear
+        return u + "/" + denominator, i
     return u, i
 
 
@@ -117,7 +125,30 @@ def _cue(tokens, known):
     )
 
 
-def _read(text: str, known: Lesson):
+def _aliases(lines, known):
+    """A counted unfamiliar noun can disambiguate its later inflected forms."""
+    aliases = {}
+    for line in lines:
+        tokens = shares.tokens(line)
+        for previous, t in zip(tokens, tokens[1:], strict=False):
+            if previous.kind != "num" or t.kind != "word" or DEFAULT_MORPHOLOGY.knows(t.text):
+                continue
+            base, pos = measures.lemma(t.text)
+            if pos != "noun" or measures.is_measure(t.text) or base in known.labels:
+                continue
+            for case, number in (("genitive", "singular"), ("nominative", "plural")):
+                form = DEFAULT_MORPHOLOGY.inflect(base, case=case, number=number)
+                if form and aliases.setdefault(form, base) != base:
+                    aliases[form] = None
+    return aliases
+
+
+def _label(token, aliases):
+    alias = aliases.get(token.text.casefold())
+    return (alias, "noun") if alias else measures.lemma(token.text)
+
+
+def _read(text: str, known: Lesson, aliases):
     tokens = shares.tokens(text)
     cues = _cue(tokens, known)
     thoughts = read_thoughts(text)
@@ -133,6 +164,9 @@ def _read(text: str, known: Lesson):
             if dep.role == "subject":
                 subjects.add(dep.argument.head.lemma)
     scopes = {known.scopes[word(t.text)] for t in tokens if word(t.text) in known.scopes}
+    traits = {k for k in cues if k in known.kinds and known.kinds[k].role == "trait"}
+    if cues - traits:
+        cues -= traits
     if len(cues) > 1 or len(scopes) > 1:
         raise Unclear
     kind = next(iter(cues), "")
@@ -224,14 +258,14 @@ def _read(text: str, known: Lesson):
     for i, t in enumerate(tokens):
         if i in used:
             continue
-        key, pos = measures.lemma(t.text)
+        key, pos = _label(t, aliases)
         if key in known.labels or key in known.changes:
             continue
         if key in known.connectors:
             continue
         if (
             t.kind != "word"
-            or not measures.names(t.text)
+            or (pos != "noun" and not measures.names(t.text))
             or pos in ("verb", "adjective", "adverb", "participle", "particle")
         ):
             raise Unclear
@@ -264,7 +298,7 @@ def _read(text: str, known: Lesson):
     )
 
 
-def _query(tokens, known):
+def _query(tokens, known, aliases):
     cues = {}
     names = []
     units = []
@@ -273,7 +307,7 @@ def _query(tokens, known):
     for i, t in enumerate(tokens):
         if i < skip:
             continue
-        key, pos = measures.lemma(t.text)
+        key, pos = _label(t, aliases)
         if t.kind == "num":
             return None
         if key in known.questions and pos != "participle":
@@ -294,6 +328,92 @@ def _query(tokens, known):
         return None
     k, label = cues.popitem()
     return k, label, names, next(iter(units), ""), unclear
+
+
+def _join_intervals(lines, known):
+    pending = None
+    for line in lines:
+        keys = [word(t.text) for t in shares.tokens(line)]
+        edges = [known.boundaries[k] for k in keys if k in known.boundaries]
+        if not edges:
+            yield line
+        elif edges == ["start"] and pending is None:
+            pending = line
+        elif edges == ["end"] and pending:
+            yield pending + " " + line
+            pending = None
+        else:
+            raise Unclear
+    if pending:
+        raise Unclear
+
+
+def _related(kind, known):
+    """An unread statement matters only if it could affect this component."""
+    relevant = {kind}
+    if known.kinds[kind].role == "compare":
+        relevant.update(k for k, v in known.kinds.items() if v.role == "axis")
+    changed = True
+    while changed:
+        changed = False
+        for rule in known.relations:
+            kinds = set(rule.kinds)
+            if rule.guard:
+                kinds.add(rule.guard)
+            if relevant & kinds and kinds - relevant:
+                relevant.update(kinds)
+                changed = True
+    if known.role("state") in relevant:
+        relevant.update(known.changes)
+    return relevant
+
+
+def _observations(lines, query, known, aliases):
+    relevant = _related(query[0], known)
+
+    def relevant_lines():
+        for line in lines:
+            tokens = shares.tokens(line)
+            cues = _cue(tokens, known)
+            if cues and not relevant.intersection(cues):
+                if any(
+                    word(t.text) not in known.labels and measures.lemma(t.text)[1] == "verb"
+                    for t in tokens
+                ):
+                    raise Unclear
+                continue
+            yield line
+
+    for line in _join_intervals(relevant_lines(), known):
+        tokens = shares.tokens(line)
+        cues = _cue(tokens, known)
+        try:
+            r = _read(line, known, aliases)
+        except Unclear:
+            # Ignore a separate count of a different named item. An unknown
+            # action or qualification is never dismissed as a mere count.
+            items = {k for k, _ in query[2]}
+            if (
+                not cues
+                and items
+                and sum(t.kind == "num" for t in tokens) == 1
+                and items.isdisjoint(_label(t, aliases)[0] for t in tokens)
+                and not any(_label(t, aliases)[1] in ("verb", "participle") for t in tokens)
+                and any(
+                    a.kind == "num"
+                    and _label(b, aliases)[1] == "noun"
+                    and not measures.is_measure(b.text)
+                    for a, b in zip(tokens, tokens[1:], strict=False)
+                )
+            ):
+                continue
+            raise
+        if not r:
+            continue
+        for k in cues - {r.kind}:
+            if k in known.kinds and known.kinds[k].role == "trait":
+                yield Reading(line, k, r.owner, Fraction(1))
+        yield r
 
 
 def _put(table, reading, key, known):
@@ -352,6 +472,31 @@ def _explanation(readings, result, known, asked, before):
     return None
 
 
+def _preferred(result, goal, known):
+    """Use only dimensions in the proof. In mixed scales keep the reference scale."""
+    if not goal.unit or "/" in goal.unit:
+        return ""
+    pending = [goal]
+    seen = set()
+    choices = set()
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        fact = result.facts[key]
+        pending.extend(fact.grounds)
+        if fact.grounds or not key.unit:
+            continue
+        numerator = key.unit.partition("/")[0].rstrip("²³")
+        try:
+            _factor(numerator, goal.unit.rstrip("²³"), known)
+        except Unclear:
+            continue
+        choices.add(_short(numerator))
+    return choices.pop() if len(choices) == 1 else ""
+
+
 def _solve(readings, query, known, asked, before):
     kind, label, names, wanted, unclear = query
     if unclear:
@@ -362,8 +507,16 @@ def _solve(readings, query, known, asked, before):
     owners = set()
     states = {}
     scopes = {}
-    named = {r.owner for r in readings if r.kind in known.kinds and r.owner}
-    current = next(iter(named)) if len(named) == 1 else ""
+    # A declared aggregate may refer to a single group among its direct inputs.
+    totals = {}
+    for link in known.relations:
+        *inputs, output = link.kinds
+        if known.kinds[output].role == "total":
+            totals.setdefault(output, set()).update(
+                r.owner for r in readings if r.kind in inputs and r.owner
+            )
+    # A shared property or enumeration can anchor omitted subjects, never events.
+    current = ""
     actor = item = ""
     for r in readings:
         if not thinking.goes_on():
@@ -393,8 +546,10 @@ def _solve(readings, query, known, asked, before):
         if not _SWITCHES[info.switch]():
             raise Unclear
         if r.owner:
-            current = r.owner
-        owner = current
+            current = r.owner if info.role in ("trait", "axis") else ""
+        owner = r.owner or (current if not r.scope and info.role != "interval" else "")
+        if not r.owner and info.role == "total" and len(totals.get(r.kind, ())) == 1:
+            owner = next(iter(totals[r.kind]))
         if r.scope and scopes.setdefault((owner, r.kind), r.scope) != r.scope:
             raise Unclear
         key = Quantity(r.kind, owner, info.unit)
@@ -422,6 +577,10 @@ def _solve(readings, query, known, asked, before):
         table.offer(providers.fitting(goal, ordered, known.kinds[known.role("axis")].unit))
     else:
         explicit = {n for n, p in names if n != actor}
+        if kind in states:
+            if explicit and explicit != {states[kind].owner}:
+                return None
+            explicit = {states[kind].owner}
         if not explicit and len(owners) == 1:
             explicit = owners
         if len(explicit) != 1 or not explicit <= owners:
@@ -451,12 +610,14 @@ def _solve(readings, query, known, asked, before):
         return original
     value = result.answer.value
     unit = goal.unit
+    if not wanted:
+        wanted = _preferred(result, goal, known)
     if wanted:
-        suffix = unit[len(unit.rstrip("²³")) :]
+        suffix = unit[len(unit.rstrip("²³")) :] if "/" not in unit else ""
         if suffix and not wanted.endswith(suffix):
             wanted += suffix
         value /= _factor(wanted, unit, known)
-        unit = _short(wanted.rstrip("²³")) + suffix
+        unit = wanted if "/" in wanted else _short(wanted.rstrip("²³")) + suffix
     number = shares.told(value, str(value) if value.denominator > 10**6 else "")
     if unit and unit == word(unit) and measures.lemma(unit)[1] == "noun" and len(unit) > 2:
         plural = DEFAULT_MORPHOLOGY.inflect(unit, case="genitive", number="plural")
@@ -487,7 +648,11 @@ def answered(asked, before=()):
     if not any(c.isdigit() for c in "".join(lines)):
         return None
     known = lesson()
-    query = _query(shares.tokens(last), known)
+    aliases = _aliases(lines, known)
+    try:
+        query = _query(shares.tokens(last), known, aliases)
+    except Unclear:
+        return _unknown()
     if not query or not _SWITCHES[known.kinds[query[0]].switch]():
         return None
     cues = set().union(*(_cue(shares.tokens(line), known) for line in lines))
@@ -510,7 +675,7 @@ def answered(asked, before=()):
         ):
             return None
     try:
-        readings = [r for line in lines if (r := _read(line, known))]
+        readings = list(_observations(lines, query, known, aliases))
         return _solve(readings, query, known, asked, before)
     except Unclear:
         return _unknown()

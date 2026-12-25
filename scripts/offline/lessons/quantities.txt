@@ -100,7 +100,7 @@ per|Пять единиц [в] час.
 
 # New kinds need only a type, annotated observations and a relation.
 type|price|рубль|numbers||цена
-type|cost|рубль|numbers||стоимость
+type|cost|рубль|numbers|total|стоимость
 alias|руб|рубль
 price|[Цена] карандаша 7 рублей.
 price|Карандаш [стоит] 7 рублей.
@@ -134,3 +134,9 @@ duration@output|Станок [работал] 4 часа.
 link|output|productivity|duration||relation
 output|4|5|20
 output|9|3|27
+
+# Boundaries of an activity, in reading order. They need the same scope.
+duration@distance:start|Курьер [выехал] в 7:10.
+duration@distance:end|Курьер [приехал] в 8:15.
+duration@distance:start|Курьер [вышел] в 7:10.
+duration@distance:end|Курьер [пришёл] в 8:15.
