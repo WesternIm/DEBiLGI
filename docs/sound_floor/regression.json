@@ -1,0 +1,73 @@
+{
+  "base": "2ad7eb96fd460f52a02f4b5c77c1cedf50e4d578",
+  "legacy_cases": 267,
+  "baseline_verdicts": {
+    "right": 242,
+    "silent": 18,
+    "quoted": 1,
+    "WRONG": 6
+  },
+  "baseline_sha256": "c7be0e825c85083632afd4b4340c6fffc6235c562782aa003dbac2998c5c5996",
+  "talks": {
+    "off": {
+      "n": 267,
+      "changed": 0,
+      "sha256": "c7be0e825c85083632afd4b4340c6fffc6235c562782aa003dbac2998c5c5996",
+      "verdicts": {
+        "right": 242,
+        "silent": 18,
+        "quoted": 1,
+        "WRONG": 6
+      },
+      "changed_indices": []
+    },
+    "on": {
+      "n": 267,
+      "changed": 0,
+      "sha256": "c7be0e825c85083632afd4b4340c6fffc6235c562782aa003dbac2998c5c5996",
+      "verdicts": {
+        "right": 242,
+        "silent": 18,
+        "quoted": 1,
+        "WRONG": 6
+      },
+      "changed_indices": []
+    },
+    "final": {
+      "n": 267,
+      "changed": 0,
+      "sha256": "c7be0e825c85083632afd4b4340c6fffc6235c562782aa003dbac2998c5c5996",
+      "verdicts": {
+        "right": 242,
+        "silent": 18,
+        "quoted": 1,
+        "WRONG": 6
+      },
+      "changed_indices": []
+    }
+  },
+  "test_summaries": {
+    "legacy-timeout-baseline": "1 failed, 11 deselected, 1 warning in 21.89s",
+    "legacy-timeout-sound-floor": "1 failed, 11 deselected, 1 warning in 23.79s",
+    "letter4-and-shadow": "29 passed in 2.24s",
+    "safe-focused": "95 passed in 11.58s",
+    "selected-base-off": "207 passed, 1 warning in 100.32s (0:01:40)",
+    "selected-base-on": "207 passed, 1 warning in 98.64s (0:01:38)",
+    "selected-off": "217 passed, 1 warning in 113.98s (0:01:53)",
+    "selected-on": "217 passed, 1 warning in 117.65s (0:01:57)",
+    "final-focused-off": "114 passed in 10.34s",
+    "final-focused-on": "114 passed in 10.63s"
+  },
+  "sharded": {
+    "n_groups": 28,
+    "n_files": 331,
+    "passed": 4964,
+    "failed": 1,
+    "skipped": 16,
+    "failed_tests": [
+      "FAILED tests/integration/test_scene_talk.py::test_talk[talk6-\\u0437\\u0443\\u043c\\u0440\\u0438\\u043a]"
+    ],
+    "scope": "fresh process per group with flags off; some early shards preceded restoration of byte-identical legacy marks/config/docs; focused tests and final talks repeated after isolation"
+  },
+  "final_REPLAY_semantics_sha256": "af82066f86d639548e266cb3046e413d9511d733f0e9b7216dfb8e462e7aca00"
+}

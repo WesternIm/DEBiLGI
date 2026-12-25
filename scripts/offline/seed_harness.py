@@ -313,7 +313,20 @@ def main() -> None:
     tasks = commands.add_parser("tasks", help="independent questions with optional TSV answers")
     tasks.add_argument("path", type=Path)
     tasks.add_argument("--jobs", type=int, help="limit the number of worker processes")
+    sound = commands.add_parser("sound-shadow", help="local opt-in form disagreements")
+    sound.add_argument("training", type=Path)
+    sound.add_argument("queries", type=Path)
+    sound.add_argument("--language", default="ru")
+    sound.add_argument("--mode", choices=("real", "shuffle", "letters"), default="real")
     args = parser.parse_args()
+    if args.command == "sound-shadow":
+        from scripts.offline.sound_shadow import run as sound_shadow
+
+        try:
+            sound_shadow(args.training, args.queries, args.language, args.mode)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        return
     if args.command in {"chat", "tasks"}:
         os.environ.setdefault("DEBILGI_THOUGHT", "all")
     if args.command == "tasks":
