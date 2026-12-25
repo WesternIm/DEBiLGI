@@ -270,6 +270,16 @@ def _name(unit: str) -> str:
         (n for n in found if n[0] != _NEW), default=unit)
 
 
+def is_measure(word: str) -> bool:
+    """«3 |литра|» are of something, «8 |яблок|» are the things themselves."""
+    return (held := lesson()) is not None and _shipped(held[1]).known(word)
+
+
+@lru_cache(maxsize=2)
+def _shipped(told: tuple[str, ...]) -> Ladder:
+    return ladder(told)
+
+
 def answered(asked: str, before: Sequence[str] = ()) -> str | None:
     if (held := lesson()) is None:
         return None
