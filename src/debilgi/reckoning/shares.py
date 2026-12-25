@@ -1106,7 +1106,9 @@ def _may_be_no_sum(said: str) -> bool:
 def _bids(request: Request) -> bool:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
-    first = next((t for t in tokens(request.line) if t.kind == "word"), None)
+    # («Число 21 составляет 30% числа. |Найдите| это число.»: the last sentence bids)
+    last = re.split(r"(?<=[.!?])\s+(?=[^\W\d_])", request.line.strip())[-1]
+    first = next((t for t in tokens(last) if t.kind == "word"), None)
     return first is not None and any(
         r.part_of_speech == "verb" and (r.mood == "imperative" or "INFN" in r.grammemes)
         for r in DEFAULT_MORPHOLOGY.parse_word(first.text.casefold()))
