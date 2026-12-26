@@ -306,12 +306,68 @@ def _steps_told(sentence: str, known: Lesson) -> list[str]:
     out = [""]
     for part in re.split(r"(,\s+|\s+и\s+)", sentence):
         words = _lemmas(part)
-        first = next((w for w in words if w not in known.onward), None)
+        first = next((w for w in words if w not in known.onward and w != "не"), None)
         if first and _is_doing(first) and any(map(_is_doing, _lemmas(out[-1]))):
             out.append(part)
         else:
             out[-1] += part
     return out
+
+
+def _under_condition(tokens: Iterable[str]) -> bool:
+    # The legacy text intake does not retain a conditional's scope. Reject the whole
+    # sentence before splitting coordinated steps; a conditional cannot become a walk.
+    return bool({"если", "бы", "б"} & {t.casefold() for t in tokens})
+
+
+def _held_or_uncertain(sentence: str) -> bool:
+    """Do not flatten held/quoted content or a guess into concrete coordinates.
+
+    Use existing language evidence; this legacy path cannot detach the affected
+    proposition safely, so unresolved mixed scopes are left uncommitted.
+    """
+    from debilgi.language.semantic_graph import _EPISTEMIC
+    from debilgi.language.structured_utterance import _QUOTE_TOKENS, analyze_structured_utterance
+
+    words = {t.casefold() for t in _TOKEN.findall(sentence)}
+    if words & _EPISTEMIC:
+        return True
+    # The expensive clause reader is only needed where coordination, embedding, or
+    # quotation may occur; the ordinary single-clause route stays unchanged.
+    if "," not in sentence and not words & {"что"} and not set(sentence) & _QUOTE_TOKENS:
+        return False
+    structure = analyze_structured_utterance(sentence)
+    return any(link.relation == "ccomp" for link in structure.clause_links) or any(
+        {"epistemic_scope", "quoted_scope"} & set(clause.unsupported)
+        for clause in structure.clauses)
+
+
+def _negated(tokens: Iterable[str]) -> bool:
+    return "не" in {t.casefold() for t in tokens}
+
+
+def _in_scope(tokens: list[str]) -> bool:
+    """Whether no explicit conditional, question or non-actual verb marker was found.
+
+    Mixed scope that this text intake cannot separate is intentionally left unknown.
+    This does not assert that its positive component is false.
+    """
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    if "?" in tokens or _under_condition(tokens):
+        return False
+    words = [DEFAULT_MORPHOLOGY.best(t.casefold()) for t in tokens if not t.isdigit()]
+    return not any(w is not None and {"INFN", "futr", "COND", "impr"} & set(w.grammemes)
+                   for w in words)
+
+
+def _asserted(tokens: list[str]) -> bool:
+    """Only affirmative, non-hypothetical observations enter this concrete drawing.
+
+    This is the existing morphology-based text boundary, not a representation of truth:
+    a denied or modal assertion may still be kept elsewhere as a thought.
+    """
+    return not _negated(tokens) and _in_scope(tokens)
 
 
 def _is_done(tokens: list[str]) -> bool:
@@ -323,9 +379,7 @@ def _is_done(tokens: list[str]) -> bool:
     if at and (read := DEFAULT_MORPHOLOGY.best(tokens[at - 1].casefold())) is not None and (
             read.part_of_speech == "preposition") and tokens[at - 1].casefold() != "на":
         return False
-    words = [DEFAULT_MORPHOLOGY.best(t.casefold()) for t in tokens if not t.isdigit()]
-    return "не" not in {t.casefold() for t in tokens} and not any(
-        w is not None and {"INFN", "futr", "COND"} & set(w.grammemes) for w in words)
+    return _asserted(tokens)
 
 
 def _same_kind(unit: str, other: str) -> bool:
@@ -359,7 +413,9 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
     goers: dict[str, _Goer] = {}
     last = None
     for line in lines:
-        for sentence in (step for one in re.split(r"(?<=[.!?])\s+", line) if "?" not in one
+        for sentence in (step for one in re.split(r"(?<=[.!?])\s+", line)
+                         if "?" not in one and not _under_condition(_TOKEN.findall(one))
+                         and not _held_or_uncertain(one)
                          for step in _steps_told(one, known)):
             tokens = _TOKEN.findall(sentence)
             lemmas = [_lemma(t) for t in tokens]
@@ -378,6 +434,15 @@ def _walked(lines: Iterable[str], known: Lesson) -> dict[str, _Goer]:
 
             units = [lemmas[n + 1] if n + 1 < len(tokens) else "" for n, t in enumerate(tokens)
                      if t.isdigit()]
+            if not _in_scope(tokens):
+                continue
+            if _negated(tokens):
+                # A denied turn is no turn. A later direct denial of the currently
+                # recorded facing, however, leaves that facing unsupported.
+                if (not steps and len(ways) == 1 and _looks(lemmas, known)
+                        and goer.facing is not None and cell(ways[0]) == goer.facing):
+                    goer.facing = None
+                continue
             if steps and not _is_done(tokens):
                 continue
             if len(steps) == 1 and not ways and goer.moved and _same_kind(units[0], goer.unit):
@@ -491,11 +556,22 @@ def _on_which_side(side: str, goer: _Goer, lemmas: list[str], before: Sequence[s
     if not things and {"что", "кто"} & set(lemmas):
         return _who_is_there(side, name, goer, before, known)
     told = [s for line in before[-_BACK:] for s in re.split(r"(?<=[.!?])\s+", line)]
+    denied = set()
     for line in reversed(told):
+        tokens = _TOKEN.findall(line)
+        if not _in_scope(tokens) or _held_or_uncertain(line):
+            continue
         there = _lemmas(line, (name,))
         way = next((w for w in there if w in known.way), None)
         if way and name in there and things and things[0] in there and there.index(
                 things[0]) < there.index(name):
+            if _negated(tokens):
+                denied.add(known.way[way])
+                continue
+            if known.way[way] in denied:
+                # The latest positive location was itself denied. Do not resurrect
+                # an older coordinate or infer an opposite direction from the denial.
+                return None
             thing = _inside(_Goer(things[0].capitalize()))
             so = known.seen_from(side, goer.facing) == known.way[way]
             return f"{'Да' if so else 'Нет'}, {thing} {'' if so else 'не '}{side}."
@@ -510,11 +586,17 @@ def _who_is_there(side: str, name: str, goer: _Goer, before: Sequence[str],
         for sentence in re.split(r"(?<=[.!?])\s+", line):
             words, there = _TOKEN.findall(sentence), _lemmas(sentence, (name,))
             ways = [w for w in there if w in known.way]
-            if len(ways) != 1 or name not in there or "?" in sentence or _looks(there, known):
+            if (len(ways) != 1 or name not in there or not _in_scope(words)
+                    or _looks(there, known) or _held_or_uncertain(sentence)):
                 continue
             first = next((n for n, w in enumerate(_lemma(w) for w in words) if _is_thing(w)), None)
             if first is not None and _lemma(words[first]) != name:
-                where[_lemma(words[first])] = known.way[ways[0]], words[first]
+                thing = _lemma(words[first])
+                if _negated(words):
+                    if thing in where and where[thing][0] == known.way[ways[0]]:
+                        where.pop(thing)
+                else:
+                    where[thing] = known.way[ways[0]], words[first]
     cell = known.seen_from(side, goer.facing)
     here = [_inside(_Goer(said)) for at, said in where.values() if at == cell]
     if not here:

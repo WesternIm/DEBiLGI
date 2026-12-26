@@ -987,7 +987,7 @@ class LexiconService:
     ) -> bool:
         """Keep proposals in the existing hypothesis store until humans confirm."""
         from debilgi.language.lexical_matching import fuzzy_match_allowed, predicate_family
-        from debilgi.language.proposition_memory import count_meaning_evidence
+        from debilgi.language.proposition_memory import non_observational_source, count_meaning_evidence
 
         left, right = sorted((normalize_word(left), normalize_word(right)))
         if (
@@ -998,6 +998,8 @@ class LexiconService:
             or not fuzzy_match_allowed(left, right)
             or predicate_family(left, right)
             or event.actor_id is None
+            or non_observational_source(event.source, event.payload.get("observation_kind"),
+                                        event.payload.get("observation_root_id"))
             or event.payload.get("author_is_bot")
             or "corpus" in event.source
             or event.source.startswith("seed:")
@@ -1080,11 +1082,13 @@ class LexiconService:
             ),
         )
         previous_canon = await self.canonical_lemmas(event.guild_id)
-        if support.opposition_events:
-            await self._database.execute(
+        revoked = False
+        if not retained:
+            cursor = await self._database.execute(
                 "DELETE FROM language_synonym_links WHERE guild_id=? AND source=?",
                 (event.guild_id, identifier),
             )
+            revoked = cursor.rowcount > 0
         if retained:
             sense = next(iter(assigned[left] or assigned[right]), identifier)
             async with self._database.transaction() as connection:
@@ -1096,7 +1100,7 @@ class LexiconService:
                         for a, b in ((left, right), (right, left))
                     ],
                 )
-        if retained or support.opposition_events:
+        if retained or support.opposition_events or revoked:
             self._database._meaning_canon = {}
             from debilgi.language.proposition_memory import PropositionMemory
 

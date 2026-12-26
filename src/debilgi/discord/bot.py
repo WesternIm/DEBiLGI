@@ -148,7 +148,14 @@ class DebilgiBot(commands.Bot):
             context_turn_limit=settings.discourse_context_turns,
             content_character_limit=settings.language_context_chars,
         )
-        self.proposition_memory = PropositionMemory(database)
+        from debilgi.config import temporal_coordinate_enabled
+
+        if temporal_coordinate_enabled():
+            from debilgi.reckoning.rounds import configured_zone
+
+            self.proposition_memory = PropositionMemory(database, timezone=configured_zone())
+        else:
+            self.proposition_memory = PropositionMemory(database)
         self.causal_reasoning = CausalReasoningRepository(database)
         self.lexicon = LexiconService(
             database,

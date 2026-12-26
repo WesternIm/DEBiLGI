@@ -73,6 +73,14 @@ class Ladder:
     """Which measure holds how many of which."""
 
     holds: dict[str, dict[str, Fraction]] = field(default_factory=lambda: defaultdict(dict))
+    # Direct coefficient conflicts are retained, never overwritten according
+    # to message order. `holds` still exposes the first direct coefficient
+    # for its historical in-memory shape; use rates/goes to prove conversion.
+    disputed: dict[tuple[str, str], set[Fraction]] = field(default_factory=dict)
+
+    def rates(self, large: str, small: str) -> tuple[Fraction, ...]:
+        held = self.holds.get(large, {}).get(small)
+        return () if held is None else tuple(sorted({held, *self.disputed.get((large, small), ())}))
 
     def told(self, line: str) -> bool:
         """«В минуте 60 секунд»: nothing more may stand in the line."""
@@ -87,7 +95,9 @@ class Ladder:
             return False
         for one in large:
             for other in small:
-                self.holds[one][other] = many
+                earlier = self.holds[one].setdefault(other, many)
+                if earlier != many:
+                    self.disputed.setdefault((one, other), {earlier}).add(many)
         return True
 
     def known(self, word: str) -> bool:
@@ -95,23 +105,64 @@ class Ladder:
                    for n in names(word))
 
     def goes(self, start: str, goal: str) -> Fraction | None:
-        """How many of ``goal`` one ``start`` is, along the steps up and down."""
-        ends = names(goal)
-        reached = dict.fromkeys(names(start), Fraction(1))
-        for _ in range(_STEPS):
-            if (got := {reached[e] for e in ends if e in reached}):
-                return next(iter(got)) if len(got) == 1 else None
-            grown = dict(reached)
-            for at, many in reached.items():
-                for small, times in self.holds.get(at, {}).items():
-                    grown.setdefault(small, many * times)
-                for large, held in self.holds.items():
-                    if at in held:
-                        grown.setdefault(large, many / held[at])
-            if len(grown) == len(reached):
+        """Unique exact conversion in a consistent reachable ratio component.
+
+        Reaching a target by one path is not proof that every other path or
+        a cycle agrees. Check the supplied connected component to closure
+        within the existing depth/time bound; unrelated conflicts do not
+        poison a conversion. Lexical alternatives must agree as well.
+        """
+        starts, ends = names(start), names(goal)
+        if not starts or not ends:
+            return None
+        if len(starts) == 1 and starts == ends:
+            return Fraction(1)  # the same exact unit, independent of conversions
+        graph = defaultdict(list)
+        for large, held in self.holds.items():
+            if not thinking.goes_on():
                 return None
-            reached = grown
-        return None
+            for small in held:
+                for times in self.rates(large, small):
+                    if type(times) not in (int, Fraction) or times <= 0:
+                        return None  # malformed direct in-memory coefficient
+                    times = Fraction(times)
+                    graph[large].append((small, times))
+                    graph[small].append((large, 1 / times))
+        visited = set()
+        values = set()
+        for seed in sorted(starts):
+            if seed in visited:
+                continue
+            reached = {seed: Fraction(1)}
+            frontier = [seed]
+            consistent = True
+            for _ in range(_STEPS):
+                grown = []
+                for at in frontier:
+                    if not thinking.goes_on():
+                        return None
+                    for other, scale in graph[at]:
+                        value = reached[at] * scale
+                        if other in reached:
+                            if reached[other] != value:
+                                consistent = False
+                        else:
+                            reached[other] = value
+                            grown.append(other)
+                if not grown:
+                    break  # all reciprocal edges of the reached component checked
+                frontier = grown
+            else:
+                return None  # unexamined frontier; no complete consistency proof
+            visited.update(reached)
+            goals = ends & reached.keys()
+            if goals:
+                if not consistent:
+                    return None
+                values.update(reached[e] / reached[a] for a in starts & reached.keys() for e in goals)
+                if len(values) > 1:
+                    return None
+        return next(iter(values)) if len(values) == 1 else None
 
 
 def ladder(lines: Iterable[str]) -> Ladder:

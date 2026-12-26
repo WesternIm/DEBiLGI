@@ -193,15 +193,42 @@ def trees(names: Iterable[str], size: int, ways: tuple[Way, ...] = WAYS) -> Iter
 Case = tuple[Mapping[str, int], int]
 
 
+def _equivalence_key(tree: Tree) -> tuple:
+    """A sufficient equality certificate on the exact native numeric domain.
+
+    Structural identity and the actual +/* operator identities justify
+    associative/commutative normalization. Do not reorder partial minus,
+    division or an opaque Way; .made and finite samples aren't identities.
+    The key is in-process only, not a serialized operation identity.
+    """
+    if type(tree) is not Tree:
+        return "opaque", id(tree)
+    if tree.way is None:
+        return "leaf", tree.name
+    left, right = _equivalence_key(tree.left), _equivalence_key(tree.right)
+    quick = tree.way.quick
+    if type(tree.way) is Way and (quick is operator.add or quick is operator.mul):
+        tag = "sum" if quick is operator.add else "product"
+        parts = (*(left[1] if left[0] == tag else (left,)),
+                 *(right[1] if right[0] == tag else (right,)))
+        return tag, tuple(sorted(parts))
+    return "way", id(tree.way), left, right
+
+
 def _alike(one: Tree, other: Tree) -> bool:
-    """Whether two trees give the same whatever the heaps."""
+    """Proved structural/AC equivalence, not universal inference from probes."""
+    return _equivalence_key(one) == _equivalence_key(other)
+
+
+def _sample_alike(one: Tree, other: Tree) -> bool:
+    """Probe for counterexamples only; agreement does not prove equivalence."""
     names = sorted({*one.names, *other.names})
     return all(one(g) == other(g) for heaps in itertools.product(
         (0, 1, 2, 3, 5), repeat=len(names)) for g in (dict(zip(names, heaps, strict=True)),))
 
 
 def unlike(some: Iterable[Tree]) -> tuple[Tree, ...]:
-    """Without those that do the same as one before («a and b» and «b and a»)."""
+    """Without those proved equal to one before; keep unproved alternatives."""
     kept: list[Tree] = []
     for tree in some:
         if not any(_alike(tree, k) for k in kept):
@@ -211,7 +238,7 @@ def unlike(some: Iterable[Tree]) -> tuple[Tree, ...]:
 
 def find(cases: Iterable[Case], upto: int = 3, ways: tuple[Way, ...] = WAYS) -> Tree | None:
     """The simplest way the answer comes of what was given in every case. ``None`` where there is
-    none, or where the cases leave two that would part on others («2 and 2 give 4»)."""
+    none, or where the cases leave alternatives not proved equivalent («2 and 2 give 4»)."""
     cases = tuple(cases)
     if not cases:
         return None
@@ -269,8 +296,11 @@ def laws(ways: tuple[Way, ...] = WAYS, letters: str = "ab") -> tuple[list, list]
     for one, other in itertools.combinations(made, 2):
         if one(first) != other(first) or one(first) is None:
             continue  # nobody would think of it
-        (kept if _alike(one, other) and _holds_on_large(one, other) else thrown).append(
-            (one, other))
+        if _alike(one, other):
+            kept.append((one, other))
+        elif not _sample_alike(one, other) or not _holds_on_large(one, other):
+            thrown.append((one, other))
+        # No claim either way for finite agreement without an equality proof.
     return kept, thrown
 
 

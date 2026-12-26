@@ -35,7 +35,9 @@ class _Same:
 
 
 def _settings() -> frozenset:
-    return frozenset((k, v) for k, v in os.environ.items() if k.startswith("DEBILGI_"))
+    # Fetch a value only after testing its key. Re-read every relevant setting
+    # on every lookup, just as before; a changed flag still changes the cache key.
+    return frozenset((key, os.environ[key]) for key in os.environ if key.startswith("DEBILGI_"))
 
 
 def _supposed() -> tuple:

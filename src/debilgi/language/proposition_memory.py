@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 
@@ -74,16 +75,20 @@ class MeaningSupport:
     incumbent: int = 1
     established_people: int = 0
     opposition_events: int = 0
+    # Structural custody counts; different roots are not proof of statistical independence.
+    known_root_events: int = 0
+    unknown_root_events: int = 0
+    conflicting_roots: int = 0
 
     @property
     def status(self) -> str:
-        if self.supports and self.contradicts:
+        if self.conflicting_roots or self.supports and self.contradicts:
             return "disputed"
         return "retained" if max(self.supports, self.contradicts) >= 2 else "hypothesis"
 
     @property
     def hypothesis_confirmed(self) -> bool:
-        return not self.opposition_events and (
+        return not self.conflicting_roots and not self.opposition_events and (
             self.explicit or self.supports >= 2 and self.events >= 3
         )
 
@@ -92,25 +97,138 @@ class MeaningSupport:
         return self.incumbent
 
 
-def count_meaning_evidence(rows) -> MeaningSupport:
-    """One person per side, regardless of wording, repetitions or confidence.
+# These are ingestion metadata, never inferred from message text or reply IDs.
+# Legacy missing provenance is deliberately retained as attributed human reports.
+_NON_OBSERVATION = frozenset({
+    "relay", "relayed", "derived", "inferred", "simulation", "simulated", "hypothesis",
+})
+_OBSERVATION = frozenset({"observed", "observation"})
 
-    Adapters supply actor_id, observed_at, polarity and source_event_id. Corpus,
-    bots and unresolved sources never vote. Events only serve the hypothesis gate.
+
+def non_observational_source(source, kind, root=None) -> bool:
+    """An explicit non-observation or an unsupported provenance kind cannot vote."""
+    return (str(source or "").casefold().split(":", 1)[0] in _NON_OBSERVATION
+            or kind is not None and (
+                not isinstance(kind, str) or kind not in _OBSERVATION
+            )
+            or root is not None and (not isinstance(root, str) or not root))
+
+
+def _human_observation_rows(rows, *, exclude_root=None):
+    """Normalize trusted adapter metadata and choose at most one vote per root.
+
+    A root is an opaque, stable identifier assigned by the event adapter. A missing
+    root does not establish independence: use the event ID for duplicate detection,
+    preserving the historical per-person dialogue heuristic. Ordinary replies and
+    parser premises do not identify a common observation root. Explicit relay,
+    simulation, derivative or unknown/malformed *kind* is not a witness. Contradictory
+    records of the same root are quarantined from votes, not discarded from storage.
     """
-    humans = [dict(r) for r in rows]
-    humans = [
-        r
-        for r in humans
-        if r.get("actor_id") is not None
-        and not r.get("author_is_bot")
-        and "corpus" not in r.get("source", "")
-        and not r.get("source", "").startswith("seed:")
-    ]
+    grouped = {}
+    known_roots = set()
+    by_event = {}
+    all_legacy_unique = True
+    for entry in rows:
+        r = dict(entry)
+        payload = r.get("payload_json")
+        if payload is not None:
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except (TypeError, ValueError):
+                    continue
+            if not isinstance(payload, Mapping):
+                continue
+            # The event adapter owns these fields. Do not read payload["content"].
+            r["observation_kind"] = payload.get("observation_kind")
+            r["observation_root_id"] = payload.get("observation_root_id")
+            if payload.get("author_is_bot"):
+                continue
+        source = str(r.get("source") or "")
+        event_id = r.get("source_event_id")
+        kind = r.get("observation_kind")
+        explicit_root = r.get("observation_root_id")
+        if (r.get("actor_id") is None or r.get("author_is_bot")
+                or not isinstance(event_id, str) or not event_id
+                or r.get("polarity") not in (1, -1)
+                or "corpus" in source or source.startswith("seed:")
+                or non_observational_source(source, kind, explicit_root)):
+            continue
+        if explicit_root is not None or event_id in by_event:
+            all_legacy_unique = False
+        if event_id == exclude_root:
+            continue
+        by_event.setdefault(event_id, []).append(r)
+    if all_legacy_unique:
+        humans = [reports[0] for reports in by_event.values()]
+        humans.sort(key=lambda r: (str(r["observed_at"]), r["source_event_id"]))
+        return humans, 0, len(humans), 0
+    conflicts = 0
+    for event_id, reports in by_event.items():
+        # Duplicate projections may omit the root on one copy; if the supplied
+        # roots or witness identities disagree, do not pick an arbitrary identity.
+        if len(reports) == 1:
+            supplied_root = reports[0].get("observation_root_id")
+        else:
+            roots = {r.get("observation_root_id") for r in reports} - {None}
+            if len(roots) > 1 or len({r["actor_id"] for r in reports}) > 1:
+                conflicts += 1
+                continue
+            supplied_root = next(iter(roots), None)
+        root = supplied_root or event_id
+        if event_id == exclude_root or root == exclude_root:
+            continue
+        if supplied_root is not None:
+            known_roots.add(root)
+        grouped.setdefault(root, []).extend(reports)
+    admitted = []
+    count_known = 0
+    for root, group in grouped.items():
+        count_known += int(root in known_roots)
+        if len(group) == 1:
+            admitted.append(group[0])
+            continue
+        if len({r["polarity"] for r in group}) > 1:
+            conflicts += 1
+            continue
+        # Prefer the original event over relayed copies, even if an adapter has
+        # not labelled the other messages as relays. Stable tie breakers avoid
+        # counting whichever copy happened to arrive first.
+        admitted.append(min(group, key=lambda r: (
+            r["source_event_id"] != root, str(r["observed_at"]),
+            r["source_event_id"], str(r["actor_id"]),
+            bool(r.get("explicit_confirmation")),  # an ambiguous duplicate cannot confer assent
+        )))
+    admitted.sort(key=lambda r: (str(r["observed_at"]), r["source_event_id"]))
+    return admitted, count_known, len(grouped) - count_known, conflicts
+
+
+# JSON extraction returns an array or object as text in SQLite. Keep JSON type
+# information when projecting so malformed metadata cannot masquerade as an ID.
+_LINEAGE_PAYLOAD = (
+    "CASE WHEN json_type(e.payload_json,'$.observation_kind') IS NOT NULL "
+    "OR json_type(e.payload_json,'$.observation_root_id') IS NOT NULL "
+    "THEN json_object('observation_kind',json_extract(e.payload_json,'$.observation_kind'),"
+    "'observation_root_id',json_extract(e.payload_json,'$.observation_root_id')) "
+    "END payload_json"
+)
+
+
+def count_meaning_evidence(rows) -> MeaningSupport:
+    """One human position per person, at most one vote per known observation root.
+
+    Adapter-supplied provenance prevents copies and non-observations multiplying
+    support. Untagged historical reports are still counted by the legacy dialogue
+    heuristic; their root independence is unknown, not verified by the vote count.
+    """
+    return _count_admitted(*_human_observation_rows(rows))
+
+
+def _count_admitted(humans, known_roots, unknown_roots, conflicts) -> MeaningSupport:
     latest = {}
     incumbent, peak = 1, 0
     votes = Counter()
-    for row in sorted(humans, key=lambda r: (str(r["observed_at"]), r["source_event_id"])):
+    for row in humans:
         previous = latest.get(row["actor_id"])
         if previous is not None:
             votes[previous["polarity"]] -= 1
@@ -140,6 +258,9 @@ def count_meaning_evidence(rows) -> MeaningSupport:
         incumbent,
         peak,
         len({r["source_event_id"] for r in humans if r["polarity"] == -1}),
+        known_roots,
+        unknown_roots,
+        conflicts,
     )
 
 
@@ -296,10 +417,11 @@ def learned_rules(rows) -> tuple[LearnedRule, ...]:
         groups.setdefault(row["rule"].key, []).append(dict(row))
     rules = []
     for group in groups.values():
-        support = count_meaning_evidence(group)
-        if not support.supports or support.contradicts:
+        admitted = _human_observation_rows(group)
+        support = _count_admitted(*admitted)
+        if not support.supports or support.contradicts or support.conflicting_roots:
             continue
-        agreeing = [r for r in group if r["polarity"] == 1]
+        agreeing = [r for r in admitted[0] if r["polarity"] == 1]
         bindings = {tuple(n.lemma for n in r["names"]) for r in agreeing}
         genders: dict[str, set] = {}
         for r in agreeing:
@@ -363,8 +485,16 @@ def places_held_one(rows) -> frozenset[tuple[str, str, str]]:
                 "row": row, "things": set()})
             turn["things"].add(dep["argument"]["head"]["lemma"])
     people: dict[tuple, list] = {}
+    by_place: dict[tuple, list] = {}
     for (place, speaker, _event), turn in turns.items():
-        people.setdefault((place, speaker), []).append(turn)
+        by_place.setdefault(place, []).append({
+            **dict(turn["row"]), "actor_id": speaker, "polarity": 1,
+        })
+    for place, observations in by_place.items():
+        for row in _human_observation_rows(observations)[0]:
+            speaker = row["actor_id"]
+            people.setdefault((place, speaker), []).append(
+                turns[place, speaker, row["source_event_id"]])
     votes: dict[tuple, list[dict]] = {}
     for (place, _speaker), said in people.items():
         seen: set = set()
@@ -382,7 +512,9 @@ def places_held_one(rows) -> frozenset[tuple[str, str, str]]:
             votes.setdefault(place, []).append({
                 "actor_id": row["speaker_id"], "observed_at": row["observed_at"],
                 "source_event_id": row["source_event_id"], "source": row["source"] or "",
-                "author_is_bot": row["author_is_bot"], "polarity": -1 if several else 1})
+                "author_is_bot": row["author_is_bot"],
+                "payload_json": dict(row).get("payload_json"),
+                "polarity": -1 if several else 1})
     held = set()
     for place, group in votes.items():
         support = count_meaning_evidence(group)
@@ -736,10 +868,12 @@ class PropositionMemory:
 
     async def _materialize_support(self, connection, guild, key):
         cursor = await connection.execute(
-            "SELECT actor_id,observed_at,polarity,source_event_id,source_key,"
-            "scope,time_start,time_end "
-            "FROM meaning_evidence WHERE guild_id=? AND meaning_key=? AND voter=1 "
-            "ORDER BY observed_at,source_event_id", (guild, key))
+            "SELECT x.actor_id,x.observed_at,x.polarity,x.source_event_id,x.source_key,"
+            "x.scope,x.time_start,x.time_end,e.source,"
+            + _LINEAGE_PAYLOAD +
+            " FROM meaning_evidence x JOIN events e ON e.event_id=x.source_event_id "
+            "WHERE x.guild_id=? AND x.meaning_key=? AND x.voter=1 AND x.actor_id=e.actor_id "
+            "ORDER BY x.observed_at,x.source_event_id", (guild, key))
         rows = [dict(r) for r in await cursor.fetchall()]
         await connection.execute(
             "DELETE FROM meaning_positions WHERE guild_id=? AND meaning_key=?", (guild, key))
@@ -752,10 +886,9 @@ class PropositionMemory:
                 for period in ("*", interval):
                     groups.setdefault((scope, period), []).append(row)
         for (scope, period), evidence in groups.items():
-            latest = {}
-            for row in evidence:
-                latest[row["actor_id"]] = row
-            data = {"support": asdict(count_meaning_evidence(evidence)),
+            admitted = _human_observation_rows(evidence)
+            latest = {row["actor_id"]: row for row in admitted[0]}
+            data = {"support": asdict(_count_admitted(*admitted)), "lineage_version": 1,
                     "actors": list(latest), "last_seen": max(r["observed_at"] for r in evidence)}
             await connection.execute("INSERT INTO meaning_support VALUES (?,?,?,?,?)",
                 (guild, key, scope, period, json.dumps(data)))
@@ -771,20 +904,30 @@ class PropositionMemory:
         # One indexed read: use ready counts when the snapshot includes all witnesses;
         # historical/excluded-event queries use the same indexed provenance, without JSON parsing.
         rows = await self._database.fetchall(
-            "WITH ready AS (SELECT support_json FROM meaning_support WHERE guild_id=? "
+            "WITH excluded AS (SELECT COALESCE((SELECT json_extract(payload_json,"
+            "'$.observation_root_id') FROM events WHERE event_id=? AND guild_id=? "
+            "AND json_type(payload_json,'$.observation_root_id')='text'),?) root),"
+            "ready AS (SELECT support_json FROM meaning_support WHERE guild_id=? "
             "AND meaning_key=? AND scope=? AND interval_key=? "
+            "AND json_extract(support_json,'$.lineage_version')=1 "
             "AND (? IS NULL OR json_extract(support_json,'$.last_seen')<?) "
-            "AND NOT EXISTS(SELECT 1 FROM meaning_evidence WHERE guild_id=? AND meaning_key=? "
-            "AND voter=1 AND source_event_id=?)) "
+            "AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM meaning_evidence x JOIN events e ON "
+            "e.event_id=x.source_event_id WHERE x.guild_id=? AND x.meaning_key=? "
+            "AND x.voter=1 AND (x.source_event_id=? OR x.source_event_id=(SELECT root FROM excluded) "
+            "OR json_extract(e.payload_json,'$.observation_root_id')=(SELECT root FROM excluded))))) "
             "SELECT support_json,NULL actor_id,NULL observed_at,NULL polarity,NULL source_event_id,"
+            "NULL source,NULL payload_json,(SELECT root FROM excluded) excluded_root,"
             "(SELECT revision FROM meaning_evidence_revision WHERE guild_id=?) revision "
-            "FROM ready UNION ALL SELECT NULL,actor_id,observed_at,polarity,source_event_id,"
+            "FROM ready UNION ALL SELECT NULL,x.actor_id,x.observed_at,x.polarity,x.source_event_id,"
+            "e.source," + _LINEAGE_PAYLOAD + ",(SELECT root FROM excluded),"
             "(SELECT revision FROM meaning_evidence_revision WHERE guild_id=?) revision "
-            "FROM meaning_evidence WHERE guild_id=? AND meaning_key=? AND voter=1 "
-            "AND (?=0 OR scope='world') AND (?=1 OR (time_start IS ? AND time_end IS ?)) "
-            "AND (? IS NULL OR observed_at<?) AND (? IS NULL OR source_event_id!=?) "
+            "FROM meaning_evidence x JOIN events e ON e.event_id=x.source_event_id "
+            "WHERE x.guild_id=? AND x.meaning_key=? AND x.voter=1 AND x.actor_id=e.actor_id "
+            "AND (?=0 OR x.scope='world') AND (?=1 OR (x.time_start IS ? AND x.time_end IS ?)) "
+            "AND (? IS NULL OR x.observed_at<?) AND (? IS NULL OR x.source_event_id!=?) "
             "AND NOT EXISTS(SELECT 1 FROM ready)",
-            (guild_id,key,scope,period,snapshot,snapshot,guild_id,key,exclude_event,
+            (exclude_event,guild_id,exclude_event,guild_id,key,scope,period,snapshot,snapshot,
+             exclude_event,guild_id,key,exclude_event,
              guild_id,guild_id,guild_id,key,int(public),int(interval is None),
              *(interval or (None,None)),
              snapshot,snapshot,exclude_event,exclude_event))
@@ -793,8 +936,10 @@ class PropositionMemory:
             result = MeaningSupport(**data["support"])
             actors = data["actors"]
         else:
-            result = count_meaning_evidence(rows)
-            actors = {r["actor_id"] for r in rows}
+            admitted = _human_observation_rows(
+                rows, exclude_root=rows[0]["excluded_root"] if rows else exclude_event)
+            result = _count_admitted(*admitted)
+            actors = {r["actor_id"] for r in admitted[0]}
         if not actors:
             return result
         reliability = await self._source_history(guild_id, revision=rows[0]["revision"] or 0)
@@ -810,9 +955,11 @@ class PropositionMemory:
         if guild_id in cache and cache[guild_id][0] == revision:
             return cache[guild_id][1]
         rows = await self._database.fetchall(
-            "SELECT actor_id,meaning_key,polarity,observed_at,source_event_id "
-            "FROM meaning_evidence WHERE guild_id=? AND voter=1 AND scope='world' "
-            "ORDER BY observed_at,source_event_id", (guild_id,))
+            "SELECT x.actor_id,x.meaning_key,x.polarity,x.observed_at,x.source_event_id,e.source,"
+            + _LINEAGE_PAYLOAD +
+            " FROM meaning_evidence x JOIN events e ON e.event_id=x.source_event_id "
+            "WHERE x.guild_id=? AND x.voter=1 AND x.scope='world' AND x.actor_id=e.actor_id "
+            "ORDER BY x.observed_at,x.source_event_id", (guild_id,))
         grouped = {}
         for row in rows:
             grouped.setdefault(row["meaning_key"], []).append(row)
@@ -827,6 +974,8 @@ class PropositionMemory:
                 contributions = retained[1]
             else:
                 latest, votes, peaks = {}, Counter(), Counter()
+                admitted = _human_observation_rows(evidence)
+                evidence = admitted[0] if not admitted[3] else []
                 for row in evidence:
                     actor = row["actor_id"]
                     if actor in latest:
@@ -903,17 +1052,19 @@ class PropositionMemory:
             "JOIN events e ON e.event_id=x.source_event_id WHERE x.hypothesis_id=?",
             (hypothesis_id,),
         )
-        if any(x["relation"] == "contradicts" for x in evidence):
+        admitted = _human_observation_rows(
+            {**dict(x), "polarity": -1 if x["relation"] == "contradicts" else 1}
+            for x in evidence
+        )
+        if admitted[3] or any(x["polarity"] == -1 for x in admitted[0]):
             return False
         data = json.loads(row["roles_json"])
         descriptor = data["descriptor"]
         proposed = json.loads(descriptor["proposition"])
         candidates = [
             x
-            for x in evidence
+            for x in admitted[0]
             if x["relation"] == "supports"
-            and not json.loads(x["payload_json"]).get("author_is_bot")
-            and "corpus" not in x["source"]
         ]
         from debilgi.language.lexicon import LexiconService
 
@@ -966,6 +1117,7 @@ class PropositionMemory:
         support = count_meaning_evidence(human)
         if not support.hypothesis_confirmed:
             return False
+        human = _human_observation_rows(human)[0]
         thought = thought_from_data(proposed)
         sources = tuple(dict.fromkeys(x["source_event_id"] for x in human))
         thought = replace(
@@ -1101,6 +1253,8 @@ class PropositionMemory:
         if (
             event.event_type not in {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
             or event.payload.get("author_is_bot")
+            or non_observational_source(event.source, event.payload.get("observation_kind"),
+                                        event.payload.get("observation_root_id"))
             or event.channel_id is None
             or event.actor_id is None
         ):
@@ -1237,7 +1391,8 @@ class PropositionMemory:
         if not thought_rules_enabled() or event.guild_id is None:
             return ()
         rows = await self._database.fetchall(
-            """SELECT m.speaker_id, m.source_event_id, m.observed_at, m.record_json, e.source
+            """SELECT m.speaker_id, m.source_event_id, m.observed_at, m.record_json, e.source,
+                      e.payload_json
                FROM language_meaning_records m JOIN events e ON e.event_id = m.source_event_id
                WHERE m.guild_id = ? AND m.kind = 'induced' AND m.observed_at < ?
                ORDER BY m.observed_at DESC LIMIT 2048""",
@@ -1253,7 +1408,7 @@ class PropositionMemory:
             votes.append({"rule": rule, "names": names, "actor_id": row["speaker_id"],
                           "observed_at": row["observed_at"], "polarity": data["polarity"],
                           "source_event_id": row["source_event_id"],
-                          "source": row["source"] or ""})
+                          "source": row["source"] or "", "payload_json": row["payload_json"]})
         return learned_rules(votes)
 
     async def _held_one_on(self, connection, event: Event) -> frozenset:
@@ -1264,7 +1419,7 @@ class PropositionMemory:
             """SELECT m.speaker_id, m.source_event_id, m.source_time AS observed_at,
                       m.thought_json, m.is_correction, e.source,
                       COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0) AS author_is_bot,
-                      json_extract(e.payload_json,'$.content') AS content
+                      json_extract(e.payload_json,'$.content') AS content,e.payload_json
                FROM meaning_claims m JOIN events e ON e.event_id = m.source_event_id
                WHERE m.guild_id = ? AND m.source_time < ? AND m.speaker_id IS NOT ?
                ORDER BY m.source_time DESC LIMIT 4096""",
@@ -1285,7 +1440,7 @@ class PropositionMemory:
             """SELECT m.speaker_id, m.source_event_id, m.source_time AS observed_at,
                       m.thought_json, m.is_correction, e.source,
                       COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0) AS author_is_bot,
-                      json_extract(e.payload_json,'$.content') AS content
+                      json_extract(e.payload_json,'$.content') AS content,e.payload_json
                FROM meaning_claims m JOIN events e ON e.event_id = m.source_event_id
                WHERE m.guild_id = ? AND m.source_time < ? AND m.speaker_id IS NOT ?
                ORDER BY m.source_time DESC LIMIT 4096""",
@@ -2708,8 +2863,10 @@ class PropositionMemory:
             clauses.extend(("c.valid_from < ?", "c.valid_to > ?"))
             params.extend((query.valid_to, query.valid_from))
         rows = await self._database.fetchall(
-            "SELECT c.*, (SELECT operation FROM agent_activities a WHERE a.claim_id = c.claim_id) "
-            "AS agent_operation FROM meaning_claims c WHERE "
+            "SELECT c.*,e.source event_source," + _LINEAGE_PAYLOAD + ","
+            "(SELECT operation FROM agent_activities a WHERE a.claim_id = c.claim_id) "
+            "AS agent_operation FROM meaning_claims c JOIN events e ON e.event_id=c.source_event_id "
+            "WHERE "
             + " AND ".join(clauses)
             + " ORDER BY c.source_time DESC, c.claim_id",
             params,
@@ -2744,6 +2901,13 @@ class PropositionMemory:
                 continue  # «Красный фосфор ядовит?» is not answered by the white one
             key = meaning_key(thought, canon)
             world = world_thought(thought)
+            provenance = json.loads(row["payload_json"]) if row["payload_json"] else {}
+            invalid_origin = (row["source_kind"] != "agent_observed" and
+                              non_observational_source(row["event_source"],
+                                  provenance.get("observation_kind"),
+                                  provenance.get("observation_root_id")))
+            if invalid_origin and not world:
+                continue
             if not world and row["speaker_id"] != query.speaker_id and not self_query(query):
                 continue
             epistemic = "fact"
@@ -2757,8 +2921,10 @@ class PropositionMemory:
                     interval=(thought.semantic_time.start, thought.semantic_time.end),
                     public=True,
                 )
+                if invalid_origin and support.people < 2:
+                    continue
                 evidence_weight = support.weight / max(1, support.people)
-                if support.supports and support.contradicts:
+                if support.conflicting_roots or support.supports and support.contradicts:
                     epistemic = "disputed"
                 elif support.people < 2:
                     epistemic = "hypothesis"
@@ -2855,10 +3021,46 @@ class PropositionMemory:
                         thought = replace(thought, evidence=(
                             *thought.evidence, "guess", "told_long_ago"))
             evidence = await self._database.fetchall(
-                "SELECT DISTINCT source_event_id FROM meaning_evidence WHERE claim_id = ? "
-                "ORDER BY source_event_id",
-                (row["claim_id"],),
+                "SELECT DISTINCT x.source_event_id,x.actor_id,x.polarity,x.observed_at,x.voter,"
+                "e.source," + _LINEAGE_PAYLOAD + ",e.actor_id event_actor_id,"
+                "COALESCE((SELECT json_extract(payload_json,'$.observation_root_id') FROM events "
+                "WHERE event_id=? AND guild_id=? AND "
+                "json_type(payload_json,'$.observation_root_id')='text'),?) excluded_root "
+                "FROM meaning_evidence x JOIN events e ON e.event_id=x.source_event_id "
+                "WHERE x.claim_id=? ORDER BY x.source_event_id",
+                (query.exclude_event_id, query.guild_id, query.exclude_event_id, row["claim_id"]),
             )
+            source_event_id, speaker_id, source_time = (
+                row["source_event_id"], row["speaker_id"], row["source_time"])
+            source_ids = []
+            for witness in evidence:
+                metadata = json.loads(witness["payload_json"]) if witness["payload_json"] else {}
+                if not non_observational_source(witness["source"], metadata.get("observation_kind"),
+                                               metadata.get("observation_root_id")):
+                    source_ids.append(witness["source_event_id"])
+            if invalid_origin:
+                # Legacy records may have coalesced later, genuine human reports
+                # into a world claim first projected from a non-observation. Use
+                # an admissible witness at this snapshot instead of reporting the
+                # malformed historical projection itself as a direct observation.
+                valid, _, _, conflicts = _human_observation_rows(
+                    (w for w in evidence if w["voter"] and
+                     w["actor_id"] == w["event_actor_id"] and
+                     w["polarity"] == row["polarity"] and
+                     w["observed_at"] < query.snapshot_at),
+                    exclude_root=evidence[0]["excluded_root"] if evidence
+                    else query.exclude_event_id,
+                )
+                if not valid or conflicts:
+                    seen_meanings.discard(scoped)
+                    continue
+                representative = valid[-1]
+                source_event_id, speaker_id, source_time = (
+                    representative["source_event_id"], representative["actor_id"],
+                    representative["observed_at"])
+                source_ids = [w["source_event_id"] for w in valid]
+                thought = replace(thought, source_event_id=source_event_id,
+                                  evidence=tuple(source_ids))
             supersedes = await self._database.fetchall(
                 "SELECT previous_claim_id FROM meaning_supersedes WHERE claim_id = ? "
                 "ORDER BY previous_claim_id",
@@ -2866,7 +3068,7 @@ class PropositionMemory:
             )
             proof = MeaningProof(
                 thought,
-                tuple(r["source_event_id"] for r in evidence),
+                tuple(dict.fromkeys(source_ids)),
                 rule_ids=generalization,
                 claim_ids=(row["claim_id"],),
             )
@@ -2877,9 +3079,9 @@ class PropositionMemory:
                     row["predicate"],
                     row["polarity"],
                     row["source_kind"],
-                    row["source_event_id"],
-                    row["speaker_id"],
-                    row["source_time"],
+                    source_event_id,
+                    speaker_id,
+                    source_time,
                     row["valid_from"],
                     row["valid_to"],
                     row["confidence"] * evidence_weight,

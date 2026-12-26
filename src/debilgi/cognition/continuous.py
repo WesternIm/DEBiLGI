@@ -1340,8 +1340,11 @@ class ContinuousCognitionService:
 
     async def observe_sleep_feedback(self, event: Event) -> int:
         from debilgi.experience.feedback import DEFAULT_FEEDBACK_ATTRIBUTOR
+        from debilgi.language.proposition_memory import non_observational_source
 
-        if event.payload.get("author_is_bot") or "corpus" in event.source:
+        if (non_observational_source(event.source, event.payload.get("observation_kind"),
+                                     event.payload.get("observation_root_id"))
+                or event.payload.get("author_is_bot") or "corpus" in event.source):
             return 0
         feedback = DEFAULT_FEEDBACK_ATTRIBUTOR.attribute(event)
         if not feedback.is_learnable() or feedback.target_message_id is None:
@@ -1438,10 +1441,15 @@ class ContinuousCognitionService:
         proposition. The working table never becomes the Known reader.
         """
         from debilgi.experience.feedback import DEFAULT_FEEDBACK_ATTRIBUTOR
+        from debilgi.language.proposition_memory import (
+            _count_admitted, _human_observation_rows, non_observational_source,
+        )
         from debilgi.language.tokenizer import tokenize
         from debilgi.social.signals import AFFIRMATION, REFUSAL
 
-        if event.payload.get("author_is_bot") or "corpus" in event.source:
+        if (non_observational_source(event.source, event.payload.get("observation_kind"),
+                                     event.payload.get("observation_root_id"))
+                or event.payload.get("author_is_bot") or "corpus" in event.source):
             return 0
         feedback = DEFAULT_FEEDBACK_ATTRIBUTOR.attribute(event)
         words = {
@@ -1521,30 +1529,31 @@ class ContinuousCognitionService:
             if not cursor.rowcount:
                 continue
             evidence = await self._database.fetchall(
-                "SELECT x.*,e.actor_id,e.source FROM continuous_cognition_evidence x "
+                "SELECT x.*,e.actor_id,e.source,e.payload_json FROM continuous_cognition_evidence x "
                 "JOIN events e ON e.event_id=x.source_event_id WHERE x.hypothesis_id=? "
                 "AND COALESCE(json_extract(e.payload_json,'$.author_is_bot'),0)=0",
                 (row["hypothesis_id"],),
             )
-            from debilgi.language.proposition_memory import count_meaning_evidence
-
-            support = count_meaning_evidence(
-                [
-                    {
-                        **dict(e),
-                        "polarity": 1 if e["relation"] == "supports" else -1,
-                        "observed_at": e["observed_at"],
-                        "source_event_id": e["source_event_id"],
-                        "explicit_confirmation": json.loads(e["details_json"]).get(
-                            "explicit_confirmation"
-                        ),
-                    }
-                    for e in evidence
-                ]
-            )
+            witnesses = [
+                {
+                    **dict(e),
+                    "polarity": 1 if e["relation"] == "supports" else -1,
+                    "observed_at": e["observed_at"],
+                    "source_event_id": e["source_event_id"],
+                    "explicit_confirmation": json.loads(e["details_json"]).get(
+                        "explicit_confirmation"
+                    ),
+                }
+                for e in evidence
+            ]
+            admitted = _human_observation_rows(witnesses)
+            support = _count_admitted(*admitted)
             positive, negatives = support.supports, support.contradicts
             retained = support.hypothesis_confirmed
-            confidence = min(0.95, row["confidence"] + (0.15 if not negative else -0.25))
+            # Retelling the same root must not increase the confidence heuristic.
+            new_witness = any(w["source_event_id"] == event.event_id for w in admitted[0])
+            confidence = min(0.95, row["confidence"] +
+                             ((0.15 if not negative else -0.25) if new_witness else 0))
             await self._database.execute(
                 "UPDATE continuous_cognition_hypotheses SET confidence=?,positive_evidence=?, "
                 "negative_evidence=?,status=?,last_reviewed_at=? WHERE hypothesis_id=?",

@@ -72,11 +72,13 @@ class Times:
         return None
 
     def _long(self, month: str, year: int | None) -> int | None:
-        found = {many for name, held in self.ladder.holds.items() for unit, many in held.items()
-                 if name in names(month) and unit == "день"}
+        found = {many for name in names(month) for many in self.ladder.rates(name, "день")}
         if len(found) != 1:
             return None
-        return int(found.pop()) + (
+        many = found.pop()
+        if many <= 0 or many != int(many):
+            return None  # do not truncate an asserted fractional calendar length
+        return int(many) + (
             year is not None and calendar.isleap(year) and month == "февраль")
 
 

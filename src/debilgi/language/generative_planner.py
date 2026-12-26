@@ -2777,8 +2777,16 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     asked = context.written_prompt or context.prompt
     # (with what the person, or the developers, wrote before, where the turn asks for that)
     own = [text for _, text in context.own_lines]
-    said = own_trials.answered(asked, _in_signs) or _in_signs(
-        asked, own, context.dialogue_messages, _unsure_word(context))
+    from debilgi.config import temporal_coordinate_enabled
+
+    said = own_trials.answered(asked, _in_signs)
+    if not said:
+        if temporal_coordinate_enabled():
+            said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
+                             clock_at=context.source_timestamp, calendar_zone=context.calendar_zone,
+                             anchored_clock=True)
+        else:
+            said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
@@ -2786,7 +2794,8 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
 
 
-def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное") -> str | None:
+def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное", *,
+              clock_at=None, calendar_zone=None, anchored_clock=False) -> str | None:
     """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
     from debilgi.language import taught
     from debilgi.reckoning import abilities, ledgers, listed, on_table
@@ -2797,7 +2806,8 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
     return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
         asked) or abilities.answered(asked, dialogue) or (
             _in_shares(asked, own) or listed.answered(asked, own)) or (
-                _on_the_grid(asked, own)) or _in_time(asked, own) or _in_frames(
+                _on_the_grid(asked, own)) or (_in_time(asked, own, clock_at=clock_at,
+                    calendar_zone=calendar_zone, anchored_clock=True) if anchored_clock else _in_time(asked, own)) or _in_frames(
                     asked, own) or ledgers.answered(asked, own, hedge)
 
 
@@ -2821,14 +2831,19 @@ def _in_frames(asked: str, before: list[str]) -> str | None:
     return frames.answered(asked, before)
 
 
-def _in_time(asked: str, before: list[str]) -> str | None:
+def _in_time(asked: str, before: list[str], *, clock_at=None, calendar_zone=None,
+             anchored_clock=False) -> str | None:
     from debilgi.config import thought_time_enabled
 
     if not thought_time_enabled():
         return None
     from debilgi.reckoning import hours, measures, rounds
 
-    before = [*rounds.by_the_clock(), *before]
+    # Opt-in replay uses the immutable actual source anchor and the same
+    # configured memory zone. Missing explicit inputs yield no clock claim.
+    clock = (rounds.by_the_clock(clock_at, zone=calendar_zone) if clock_at is not None and calendar_zone else ()) \
+        if anchored_clock else rounds.by_the_clock()
+    before = [*clock, *before]
     return measures.answered(asked, before) or rounds.answered(
         asked, before) or hours.answered(asked, before)
 
