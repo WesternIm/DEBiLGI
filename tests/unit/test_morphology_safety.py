@@ -85,3 +85,13 @@ def test_strict_readback(name):
         assert heard_issues(t, line, strict=True), line
     assert not strict_readback(t, "")
     assert not strict_readback(t, "???")
+
+
+def test_coincident_guesses_do_not_make_a_witness():
+    story = who_saw.story(["Тимур спрятал флейту в чулан.", "Жанна это видела."])
+    question = who_saw.asked("Жанна знает, где флейта?")
+    known = who_saw.known_to(question, story, who_saw.learnt())
+    assert known.witnessed and known.right
+    assert not replace(known, witnessed=False).right
+    unsure = who_saw.story(["Возможно, Тимур спрятал флейту в чулан.", "Жанна это видела."])
+    assert not who_saw.known_to(question, unsure, who_saw.learnt()).right

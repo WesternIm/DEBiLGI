@@ -437,7 +437,11 @@ def seen_by(who: str, lines: Sequence[Line], lesson: Lesson, doubt: str = ""
 def place_of(thing: str, facts: Sequence[ClauseThought]) -> ConceptArgument | None:
     """Where a thing is, by these facts and what followed of them; marked where what followed is
     only supposed."""
-    stood, known = None, aftermath.lesson()
+    return _placement(thing, facts)[0]
+
+
+def _placement(thing, facts):
+    stood, known, evidence = None, aftermath.lesson(), ()
     # Only observations enter here. The after-effects can still be tentative
     # and must retain their marker when phrased as a possibility.
     for t in aftermath.lived_through(tuple(t for t in facts if aftermath.asserted(t))):
@@ -455,9 +459,10 @@ def place_of(thing: str, facts: Sequence[ClauseThought]) -> ConceptArgument | No
                 (stood.preposition, stood.head.lemma) == (where.preposition, where.head.lemma)
             ) else stood
         elif where is not None and where.head.surface:
+            evidence = t.evidence
             stood = where if "guess" not in t.evidence else replace(where, head=replace(
                 where.head, features=(*where.head.features, _SUPPOSED)))
-    return stood
+    return stood, evidence if stood else ()
 
 
 # --- answering --------------------------------------------------------------------------------
@@ -469,12 +474,14 @@ class Known:
 
     minds: ConceptArgument | None
     so: ConceptArgument | None
+    witnessed: bool = False
 
     @property
     def right(self) -> bool:
-        return self.minds is not None and self.so is not None and (
-            _SUPPOSED not in self.so.head.features and _SUPPOSED not in self.minds.head.features and
-            _place(self.minds) == _place(self.so))
+        if self.minds is None or self.so is None or _place(self.minds) != _place(self.so):
+            return False
+        return self.witnessed or all(
+            _SUPPOSED not in place.head.features for place in (self.minds, self.so))
 
 
 def _place(argument: ConceptArgument | None) -> str | None:
@@ -483,9 +490,18 @@ def _place(argument: ConceptArgument | None) -> str | None:
 
 def known_to(question: Asked, lines: Sequence[Line], lesson: Lesson, doubt: str = ""
              ) -> Known:
-    return Known(place_of(question.thing, [
-        t for _, t in seen_by(question.who, lines, lesson, doubt)]),
-                 place_of(question.thing, [t for line in lines for t in line.thoughts]))
+    from debilgi.language.semantic_graph import proposition_key
+
+    seen = [t for _, t in seen_by(question.who, lines, lesson, doubt)]
+    minds, heard = _placement(question.thing, seen)
+    so, evidence = _placement(question.thing, [t for line in lines for t in line.thoughts])
+    # A witness saw the destination of the very action both accounts rest on.
+    # Matching two speculative destinations alone cannot establish knowledge.
+    shared = set(heard).intersection(evidence)
+    witnessed = so is not None and any(
+        aftermath.asserted(t) and not t.negated and _place(_at(_held(t))) == _place(so)
+        and f"answer_on:{proposition_key(t)!r}" in shared for t in seen)
+    return Known(minds, so, witnessed)
 
 
 def _verdict(question: Asked, known: Known, way: str):
