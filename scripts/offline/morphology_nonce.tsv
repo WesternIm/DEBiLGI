@@ -1,0 +1,24 @@
+train	дом	дома	A	_
+train	зал	зала	A	_
+train	бак	бака	A	_
+train	блок	блока	A	_
+train	USB	USB	B	_
+train	CPU	CPU	B	_
+train	LCD	LCD	B	_
+train	RAM	RAM	B	_
+test	зорк	зорка	A	нет зорка
+test	глим	глима	A	около глима
+test	мурп	мурпа	A	цвет мурпа
+test	феп	фепа	A	размер фепа
+test	бликс	бликса	A	от бликса
+test	тумк	тумка	A	нет тумка
+test	RTX	RTX	B	покажи RTX
+test	GPU	GPU	B	где GPU
+test	SSD	SSD	B	это SSD
+test	VRAM	VRAM	B	объём VRAM
+test	ZLO	ZLO	B	цена ZLO
+test	QTR	QTR	B	найди QTR
+test	зорк	зорк	B	это зорк
+test	шмяк	шмяк	B	где шмяк
+test	плюф	плюф	B	покажи плюф
+test	квим	квим	B	что такое квим
