@@ -1,0 +1,39 @@
+{
+  "seed": 7103,
+  "worlds": 48,
+  "probes": 24,
+  "results": {
+    "literal_exception": {
+      "exact": 48,
+      "idk": 0,
+      "lies": 0
+    },
+    "retained_family": {
+      "exact": 1152,
+      "idk": 0,
+      "lies": 0
+    },
+    "before_feedback": {
+      "exact": 0,
+      "idk": 0,
+      "lies": 1152
+    },
+    "homonym": {
+      "exact": 0,
+      "idk": 1152,
+      "lies": 0
+    },
+    "after_feedback": {
+      "exact": 0,
+      "idk": 1152,
+      "lies": 0
+    },
+    "other_feature": {
+      "exact": 1152,
+      "idk": 0,
+      "lies": 0
+    }
+  },
+  "self_rejected": 1152,
+  "stale_executions": 0
+}
