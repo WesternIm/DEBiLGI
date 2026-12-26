@@ -6319,16 +6319,25 @@ def proposition_key(thought: ClauseThought, *, signed: bool = True, canonical=No
                     strict: bool = False) -> tuple:
     """Identity ignores provenance. Strict readback also requires the same utterance act
     and attachment tree. Legacy inference can match a question against an assertion."""
+    def participant(word):
+        # Unresolved mentions carry an event-local prefix. A later correction
+        # need not repeat that event ID. Keep resolved participant IDs distinct.
+        ref = word.participant_ref
+        if ref and ":named:" in ref:
+            name = ref.rpartition(":named:")[2]
+            return None if name == word.lemma else ("named", name)
+        return ref
+
     def dependency(dep):
         a = dep.argument
         key = (dep.role, _argument_key(a, canonical))
-        refs = tuple(w.participant_ref for w in (a.head, *a.modifiers, *a.postmodifiers))
+        refs = tuple(participant(w) for w in (a.head, *a.modifiers, *a.postmodifiers))
         if any(refs):
             key += (refs,)
         if strict:
             key += (dep.head, a.grammatical_case, a.head.entity_kind,
                     tuple(sorted(a.head.features)),
-                    tuple((w.participant_ref, tuple(sorted(w.features)))
+                    tuple((participant(w), tuple(sorted(w.features)))
                           for w in (*a.modifiers, *a.postmodifiers)))
         return key
 
@@ -6351,7 +6360,7 @@ def proposition_key(thought: ClauseThought, *, signed: bool = True, canonical=No
     if strict:
         key += (_guessed(thought), thought.clause_kind, thought.focus_role,
                 thought.response_polarity,
-                thought.predicate.participant_ref, tuple(sorted(thought.predicate.features)),
+                participant(thought.predicate), tuple(sorted(thought.predicate.features)),
                 time.tense, tuple((s.operator, s.target_indices) for s in thought.scopes))
     if not canonical:
         return key
