@@ -323,12 +323,15 @@ def _of_one(question: ClauseThought, facts: tuple[ClauseThought, ...], known: Le
 
 def _told(facts: Iterable[ClauseThought], known: Lesson) -> tuple[dict, dict, tuple]:
     """How things are told to stand, the last word on each; the things; and what is so no more."""
-    from debilgi.language.aftermath import FOLLOWS
+    from debilgi.language.aftermath import FOLLOWS, asserted
     from debilgi.language.semantic_graph import proposition_key
 
     told, things, gone = {}, {}, []
     lines: dict[Stand, list[ClauseThought]] = defaultdict(list)  # each time it was told so
     for fact in facts:
+        # Derived effects retain their guess marker in _made.
+        if not asserted(fact) and FOLLOWS not in fact.evidence:
+            continue
         if fact.clause_kind == "statement" and (got := stand_of(fact)) is not None and (
                 there := known.heard(got[0].way)) is not None:
             stand, one, other = got

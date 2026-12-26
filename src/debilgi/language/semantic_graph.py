@@ -3387,7 +3387,9 @@ def _guess_read(text: str) -> tuple[str, str] | None:
 
 def _guessed(thought: ClauseThought) -> bool:
     """Said or made on a rule people have not confirmed: a guess, wherever it goes."""
-    return "guess" in thought.evidence
+    from debilgi.language.aftermath import tentative
+
+    return tentative(thought)
 
 
 def _disagrees(thought: ClauseThought) -> bool:
@@ -3451,6 +3453,9 @@ def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
 def _state_key(thought: ClauseThought) -> tuple:
     """A told state apart from its sign and from words that only qualify it («теперь», «уже»):
     the doing, its time and what stands in its roles."""
+    if any(d.role == "location" for d in thought.dependencies):
+        # A denial of one relation does not deny every relation to the same place.
+        return proposition_key(thought, signed=False)
     return (thought.predicate.lemma, dict(thought.predicate.features).get("tense", "present"),
             tuple(sorted((d.role, d.argument.head.lemma) for d in thought.dependencies
                          if d.argument.head.part_of_speech != "adverb"
@@ -3462,9 +3467,9 @@ def standing_facts(facts: tuple[ClauseThought, ...]) -> tuple[ClauseThought, ...
     работает в Москве», later «Маша не работает в Москве»): what was said last of a state is
     what stands."""
     last = {}
-    for index, fact in enumerate(facts):
-        last[_state_key(fact)] = (index, fact.negated)
-    return tuple(f for f in facts if last[_state_key(f)][1] == f.negated)
+    for fact in facts:
+        last[_state_key(fact), _guessed(fact)] = fact.negated
+    return tuple(f for f in facts if last[_state_key(f), _guessed(f)] == f.negated)
 
 
 def moves_on_records(
@@ -6310,8 +6315,23 @@ def canonical_meanings(canonical):
         _MEANING_CANON.reset(token)
 
 
-def proposition_key(thought: ClauseThought, *, signed: bool = True, canonical=None) -> tuple:
-    # The empty canon must preserve the historical tuple byte for byte.
+def proposition_key(thought: ClauseThought, *, signed: bool = True, canonical=None,
+                    strict: bool = False) -> tuple:
+    """Identity ignores provenance. Strict readback also requires the same utterance act
+    and attachment tree. Legacy inference can match a question against an assertion."""
+    def dependency(dep):
+        a = dep.argument
+        key = (dep.role, _argument_key(a, canonical))
+        refs = tuple(w.participant_ref for w in (a.head, *a.modifiers, *a.postmodifiers))
+        if any(refs):
+            key += (refs,)
+        if strict:
+            key += (dep.head, a.grammatical_case, a.head.entity_kind,
+                    tuple(sorted(a.head.features)),
+                    tuple((w.participant_ref, tuple(sorted(w.features)))
+                          for w in (*a.modifiers, *a.postmodifiers)))
+        return key
+
     if canonical is None:
         canonical = _MEANING_CANON.get()
     key = (
@@ -6319,15 +6339,22 @@ def proposition_key(thought: ClauseThought, *, signed: bool = True, canonical=No
         thought.predicate_class,
         dict(thought.predicate.features).get("tense", "present"),
         tuple(
-            sorted(
-                (dep.role, _argument_key(dep.argument, canonical)) for dep in thought.dependencies
-            )
+            sorted(map(dependency, thought.dependencies), key=repr)
         ),
         thought.negated if signed else None,
     )
+    time = thought.semantic_time
+    interval = (time.start, time.end, time.deictic,
+                time.duration_quantity, time.duration_unit)
+    if any(interval):
+        key += (interval,)
+    if strict:
+        key += (_guessed(thought), thought.clause_kind, thought.focus_role,
+                thought.response_polarity,
+                thought.predicate.participant_ref, tuple(sorted(thought.predicate.features)),
+                time.tense, tuple((s.operator, s.target_indices) for s in thought.scopes))
     if not canonical:
         return key
-
     return (canonical.get(key[0], key[0]), *key[1:])
 
 

@@ -330,6 +330,17 @@ def _learnt(path: Path, _changed: int) -> Lesson:
     return learn(cases)
 
 
+def tentative(t: ClauseThought) -> bool:
+    return not {"guess", "hypothesis", "imagined", "assumption"}.isdisjoint(t.evidence)
+
+
+def asserted(t: ClauseThought) -> bool:
+    """Eligible to update the shared scene. Signed denials can retract, never add."""
+    return (t.clause_kind == "statement"
+            and not tentative(t)
+            and not any(d.role in {"condition", "unread"} for d in t.dependencies))
+
+
 def lived_through(facts: tuple[ClauseThought, ...], alike=None,
                   known: Lesson | None = None) -> tuple[ClauseThought, ...]:
     """The facts, in the order told, each doing with what is so after it."""
@@ -340,6 +351,9 @@ def lived_through(facts: tuple[ClauseThought, ...], alike=None,
         return facts
     out: list[ClauseThought] = []
     for fact in facts:
+        if not asserted(fact):
+            out.append(fact)  # retain the claim for scoped reasoning
+            continue
         if _whereabouts(fact) and not fact.negated:  # what is told outweighs what followed
             out = [t for t in out if _whereabouts(t) != _whereabouts(fact)
                    or FOLLOWS not in t.evidence]
@@ -412,8 +426,14 @@ def _is_a_way(state: ClauseThought) -> bool:
 def _done_here(doing: ClauseThought, states, known: Lesson) -> tuple:
     """The doing with the place its doer is known to be at, and what follows of it so told."""
     doer = _said_of(doing)["subject"].head.lemma
-    here = next((_parts(t)[1] for t in reversed(states) if _whereabouts(t) == doer
-                 and _tie(t)[0] == "location" and not t.negated), None)
+    current = None
+    for t in states:
+        if asserted(t) and _whereabouts(t) == doer and _tie(t)[0] == "location":
+            if not t.negated:
+                current = t
+            elif current and _parts(current)[1] == _parts(t)[1]:
+                current = None
+    here = _parts(current)[1] if current else None
     if here is None:
         return doing, None
     told = replace(doing, dependencies=(*doing.dependencies, SemanticDependency("location", here)))
@@ -436,7 +456,7 @@ def _with_those_along(facts: list[ClauseThought], known: Lesson, marks) -> list[
 
     stood: dict = {}
     for t in facts:
-        if _whereabouts(t):
+        if asserted(t) and _whereabouts(t):
             at = (_whereabouts(t), _tie(t)[0])
             if not t.negated:
                 stood[at] = t

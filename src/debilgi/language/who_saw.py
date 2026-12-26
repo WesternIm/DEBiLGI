@@ -326,10 +326,14 @@ class _There:
         """What a line changes in who is there."""
         held = _held(thought)
         doer = held.get("subject")
-        if doer is None or thought.negated or thought.clause_kind != "statement":
+        if doer is None or not aftermath.asserted(thought):
             return
         me, verb = self.key(doer.head.surface), thought.predicate.lemma
         place = held["location"].head.lemma if "location" in held else None
+        if thought.negated:
+            if verb == "быть" and place and self.at.get(me) == place:
+                self.at.pop(me)
+            return
         if verb == "быть":
             if place:
                 self.at[me] = place
@@ -416,7 +420,8 @@ def seen_by(who: str, lines: Sequence[Line], lesson: Lesson, doubt: str = ""
             if unsure and doubt == "found" or there.sees(who, thought) and not (
                     unsure and doubt == "missed"):
                 mind.append((at, thought))
-            if thought.predicate.lemma in lesson.on and _held(thought).get("subject") and (
+            if (aftermath.asserted(thought) and not thought.negated
+                    and thought.predicate.lemma in lesson.on and _held(thought).get("subject") and
                     "location" not in _held(thought)):
                 there.away.discard(there.key(_held(thought)["subject"].head.surface))
             there.goes(thought)
@@ -433,7 +438,9 @@ def place_of(thing: str, facts: Sequence[ClauseThought]) -> ConceptArgument | No
     """Where a thing is, by these facts and what followed of them; marked where what followed is
     only supposed."""
     stood, known = None, aftermath.lesson()
-    for t in aftermath.lived_through(tuple(facts)):
+    # Only observations enter here. The after-effects can still be tentative
+    # and must retain their marker when phrased as a possibility.
+    for t in aftermath.lived_through(tuple(t for t in facts if aftermath.asserted(t))):
         held = _held(t)
         if t.predicate.lemma != "быть" and "direct_object" in held and known is not None and (
                 not t.negated and _same(held["direct_object"].head.surface, thing)
@@ -445,7 +452,8 @@ def place_of(thing: str, facts: Sequence[ClauseThought]) -> ConceptArgument | No
         where = _at(held)
         if t.negated:
             stood = None if where is None or stood is None or (
-                stood.head.lemma == where.head.lemma) else stood
+                (stood.preposition, stood.head.lemma) == (where.preposition, where.head.lemma)
+            ) else stood
         elif where is not None and where.head.surface:
             stood = where if "guess" not in t.evidence else replace(where, head=replace(
                 where.head, features=(*where.head.features, _SUPPOSED)))
@@ -465,6 +473,7 @@ class Known:
     @property
     def right(self) -> bool:
         return self.minds is not None and self.so is not None and (
+            _SUPPOSED not in self.so.head.features and _SUPPOSED not in self.minds.head.features and
             _place(self.minds) == _place(self.so))
 
 
