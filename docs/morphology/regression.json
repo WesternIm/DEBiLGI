@@ -1,0 +1,61 @@
+{
+  "baseline": "2ad7eb9",
+  "profiles": {
+    "all": {
+      "base": "32 failed, 4923 passed, 16 skipped in 1065.43s (0:17:45)",
+      "branch": "32 failed, 4959 passed, 16 skipped in 1006.11s (0:16:46)"
+    },
+    "off": {
+      "base": "4955 passed, 16 skipped in 1015.35s (0:16:55)",
+      "branch": "4991 passed, 16 skipped in 950.90s (0:15:50)"
+    }
+  },
+  "unchanged_failure_ids": [
+    "tests/integration/test_form_reactions.py::test_popular_generic_appraisal_cannot_outvote_a_bound_argument",
+    "tests/integration/test_form_reactions.py::test_predicate_question_respects_transitivity_and_experiencer",
+    "tests/integration/test_form_reactions.py::test_question_adjective_agrees_with_bound_head_among_multiple_source_nouns",
+    "tests/integration/test_form_reactions.py::test_transformation_generalizes_content_and_reverse_check_rejects_bad_agreement",
+    "tests/integration/test_form_reactions.py::test_unfamiliar_word_reaction_is_raw_idempotent_and_can_bind_a_new_hook",
+    "tests/integration/test_meaning_ir_pipeline.py::test_durable_reload_and_observers_share_ir_without_reparsing",
+    "tests/integration/test_table_talk.py::test_off_no_game_is_begun",
+    "tests/integration/test_thought_content_432.py::test_a_legacy_fact_that_is_a_question_is_not_projected_as_a_report[0-1]",
+    "tests/integration/test_thought_content_437.py::test_readers_are_inert_without_flag_or_without_modes",
+    "tests/integration/test_thought_inference.py::test_one_had_with_a_name_is_who_he_is",
+    "tests/integration/test_thought_roles.py::test_why_is_asked_of_an_attempt_and_of_what_is_held",
+    "tests/integration/test_thought_wide.py::test_a_thing_with_its_place_is_not_a_thought_about_where_it_is",
+    "tests/unit/test_compared_and_defined.py::test_the_answer_says_no_more_and_no_less[\\u0412\\u0435\\u043a\\u0442\\u043e\\u0440 \\u2014 \\u044d\\u0442\\u043e \\u043c\\u0430\\u0442\\u0435\\u043c\\u0430\\u0442\\u0438\\u0447\\u0435\\u0441\\u043a\\u0438\\u0439 \\u043e\\u0431\\u044a\\u0435\\u043a\\u0442-\\u0427\\u0442\\u043e \\u0442\\u0430\\u043a\\u043e\\u0435 \\u0432\\u0435\\u043a\\u0442\\u043e\\u0440?-\\u0412\\u0435\\u043a\\u0442\\u043e\\u0440 \\u043c\\u0430\\u0442\\u0435\\u043c\\u0430\\u0442\\u0438\\u0447\\u0435\\u0441\\u043a\\u0438\\u0439 \\u043e\\u0431\\u044a\\u0435\\u043a\\u0442.]",
+    "tests/unit/test_marks.py::test_one_code_reads_new_phrases_of_each_language[kk-0.88]",
+    "tests/unit/test_marks.py::test_what_is_learned_comes_from_the_meaning_not_from_the_place",
+    "tests/unit/test_request_focus.py::test_open_question_keeps_its_domain_across_controls_and_ellipsis[\\u043f\\u0440\\u0435\\u043f\\u043e\\u043b\\u043e\\u0436\\u0438]",
+    "tests/unit/test_response_deliberation.py::test_evaluation_requires_independent_explicit_human_evidence",
+    "tests/unit/test_safe_replies.py::test_attribute_ellipsis_binds_the_argument_of_a_delivered_question",
+    "tests/unit/test_safe_replies.py::test_compositional_chat_learns_new_coarse_moves_and_never_learns_its_output",
+    "tests/unit/test_safe_replies.py::test_learned_question_keeps_reported_past_tense",
+    "tests/unit/test_safe_replies.py::test_preference_answers_require_feedback_on_a_real_sent_action[False]",
+    "tests/unit/test_safe_replies.py::test_preference_answers_require_feedback_on_a_real_sent_action[True]",
+    "tests/unit/test_safe_replies.py::test_reactions_follow_event_valence_and_unknown_condition_without_cheering",
+    "tests/unit/test_safe_replies.py::test_reactive_move_requires_an_actual_human_exchange[\\u043b\\u043e\\u0448\\u0430\\u0440\\u0430-\\u0441\\u0430\\u043c \\u0442\\u0430\\u043a\\u043e\\u0439 \\u0434\\u043e\\u043b\\u0431\\u043e\\u0435\\u0431-\\u043b\\u043e\\u0448\\u0430\\u0440\\u0430-\\u0441\\u0430\\u043c \\u0442\\u0430\\u043a\\u043e\\u0439 \\u0434\\u043e\\u043b\\u0431\\u043e\\u0435\\u0431]",
+    "tests/unit/test_safe_replies.py::test_reactive_move_requires_an_actual_human_exchange[\\u0442\\u044b \\u0442\\u0443\\u043f\\u043e\\u0439-\\u0441\\u0430\\u043c \\u0442\\u0430\\u043a\\u043e\\u0439))-\\u0442\\u044b \\u0442\\u0443\\u043f\\u043e\\u0439-\\u0441\\u0430\\u043c \\u0442\\u0430\\u043a\\u043e\\u0439))]",
+    "tests/unit/test_safe_replies.py::test_reactive_move_requires_an_actual_human_exchange[\\u044f \\u0441\\u0435\\u0433\\u043e\\u0434\\u043d\\u044f \\u0440\\u0430\\u0431\\u043e\\u0442\\u0430\\u043b \\u0432\\u0435\\u0441\\u044c \\u0434\\u0435\\u043d\\u044c-\\u0436\\u0438\\u0437\\u0430-\\u044f \\u0441\\u0435\\u0433\\u043e\\u0434\\u043d\\u044f \\u0440\\u0430\\u0431\\u043e\\u0442\\u0430\\u043b \\u0432\\u0435\\u0441\\u044c \\u0434\\u0435\\u043d\\u044c-\\u0436\\u0438\\u0437\\u0430]",
+    "tests/unit/test_safe_replies.py::test_reactive_move_requires_an_actual_human_exchange[\\u044f \\u0447\\u0438\\u0442\\u0430\\u044e \\u043a\\u043d\\u0438\\u0433\\u0443-\\u043a\\u043d\\u0438\\u0433\\u0443? \\u043a\\u0430\\u043a\\u0443\\u044e?-\\u044f \\u0447\\u0438\\u0442\\u0430\\u044e \\u0436\\u0443\\u0440\\u043d\\u0430\\u043b-\\u0436\\u0443\\u0440\\u043d\\u0430\\u043b? \\u043a\\u0430\\u043a\\u043e\\u0439?]",
+    "tests/unit/test_safe_replies.py::test_reactive_repeat_hook_budget_actor_and_episode_isolation[\\u043a\\u0430\\u043a\\u0443\\u044e?]",
+    "tests/unit/test_safe_replies.py::test_reactive_repeat_hook_budget_actor_and_episode_isolation[\\u043a\\u0430\\u043a\\u0443\\u044e]",
+    "tests/unit/test_structured_utterance.py::test_preserves_known_nickname_as_entity_and_subject",
+    "tests/unit/test_unnamed_doer.py::test_how_it_is_around_is_said_of_no_one",
+    "tests/unit/test_unnamed_doer.py::test_what_is_not_there_is_not_done_by_the_one_spoken_of[\\u0415\\u0441\\u043b\\u0438 \\u041f\\u0435\\u0442\\u044f \\u0443\\u0435\\u0434\\u0435\\u0442, \\u0443 \\u043d\\u0435\\u0433\\u043e \\u043d\\u0435 \\u0431\\u0443\\u0434\\u0435\\u0442 \\u0434\\u0435\\u043d\\u0435\\u0433-False]"
+  ],
+  "dialogues": {
+    "verdicts": {
+      "right": 289,
+      "silent": 21,
+      "WRONG": 7,
+      "quoted": 1
+    },
+    "changed_default": 0,
+    "changed_shadow": 0,
+    "regular_seconds": 598.4,
+    "shadow_seconds": 669.5,
+    "median_regular": 0.8,
+    "median_shadow": 0.9
+  }
+}
