@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import pairwise
 from os.path import commonprefix
-from typing import Any
+from typing import Any, Protocol
 
 from debilgi.events.models import Event, EventType
 from debilgi.language import reading_budget
@@ -1745,7 +1746,79 @@ def _feature_mismatches(
     return mismatches
 
 
-DEFAULT_MORPHOLOGY = RussianMorphology()
+class MorphologyBackend(Protocol):
+    def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]: ...
+    def best(self, word: str) -> MorphologicalReading | None: ...
+    def guessed(self, word: str) -> tuple[MorphologicalReading, ...]: ...
+    def knows(self, word: str) -> bool: ...
+    def reading_in_context(self, word: str, context: str | None) -> MorphologicalReading | None: ...
+    def inflect(self, word: str, **features: str) -> str | None: ...
+
+
+class MorphologyFacade(RussianMorphology):
+    """One immutable backend selection per instance (also isolates sentence caches).
+
+    Pass a trained snapshot explicitly. An empty installation always falls back to
+    the incumbent. Comparison logs contain neither input text nor candidate strings.
+    """
+    def __init__(self, backend: MorphologyBackend | None = None, mode: str = "pymorphy"):
+        super().__init__()
+        if mode not in {"pymorphy", "shadow", "adaptive_guessed"}:
+            raise ValueError(mode)
+        self._mode = mode
+        self._backend = backend
+        self._baseline = RussianMorphology() if backend and mode != "pymorphy" else None
+
+    def _route(self, method, word, *args, **kwargs):
+        old = self._baseline
+        if old is None:
+            return getattr(super(), method)(word, *args, **kwargs)
+        if self._mode == "adaptive_guessed":
+            if method in {"inflect", "knows"} or old.knows(word):
+                return getattr(old, method)(word, *args, **kwargs)
+            return getattr(self._backend, method)(word, *args, **kwargs)
+
+        result = getattr(old, method)(word, *args, **kwargs)
+        try:
+            candidate = getattr(self._backend, method)(word, *args, **kwargs)
+            if result != candidate:
+                morphology_logger.info("shadow disagreement method=%s", method)
+        except Exception:
+            morphology_logger.warning("shadow unavailable method=%s", method)
+        return result
+
+    def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
+        return self._route("parse_word", word)
+
+    def best(self, word: str) -> MorphologicalReading | None:
+        return self._route("best", word)
+
+    def guessed(self, word: str) -> tuple[MorphologicalReading, ...]:
+        return self._route("guessed", word)
+
+    def knows(self, word: str) -> bool:
+        return self._route("knows", word)
+
+    def reading_in_context(self, word: str, context: str | None) -> MorphologicalReading | None:
+        return self._route("reading_in_context", word, context)
+
+    def inflect(self, word: str, **features: str) -> str | None:
+        return self._route("inflect", word, **features)
+
+
+def configured_morphology() -> RussianMorphology:
+    mode = os.getenv("DEBILGI_MORPHOLOGY_BACKEND", "pymorphy")
+    if mode == "pymorphy":
+        return RussianMorphology()
+    from debilgi.language.adaptive_morphology import AdaptiveBackend, MorphTool
+
+    tool = MorphTool()
+    if path := os.getenv("DEBILGI_MORPHOLOGY_LESSON"):
+        tool.load(path)
+    return MorphologyFacade(AdaptiveBackend(tool) if tool.epoch else None, mode)
+
+
+DEFAULT_MORPHOLOGY = configured_morphology()
 
 
 # --- Deixis: смена лица говорящий↔адресат -------------------------------------------------
