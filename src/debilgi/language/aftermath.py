@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
-from debilgi.language import thinking
+from debilgi.language import morphology, thinking
 from debilgi.language.function_words import SAYS_WHERE
-from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY, RussianMorphology
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -36,6 +38,164 @@ _NOTHING = None
 _OPEN = object()
 FOLLOWS = "follows"
 ALONG = "along"  # it is there only because the one who has it is
+
+
+# The fixed who_saw lesson repeatedly realizes the same intermediate forms.
+# Reuse ONLY those deterministic primitive operations inside that invocation;
+# no user response, scene, proof, observer state or parsed reading is retained.
+_INFLECT_IMPL = RussianMorphology.inflect
+_CHANGED_IMPL = RussianMorphology._changed_like_known_ones
+_NORMALIZE_IMPL = morphology.normalize_word
+# Only this native initialized analyzer and its original configuration were
+# reviewed as deterministic. Another instance of the same class may contain
+# stateful custom units or overridden lexeme/inflection methods.
+_TRUSTED_ANALYZER = DEFAULT_MORPHOLOGY._analyzer
+_ANALYZER_TYPE = type(_TRUSTED_ANALYZER)
+_ANALYZER_PARSE = getattr(_ANALYZER_TYPE, "parse", None)
+_ANALYZER_KNOWS = getattr(_ANALYZER_TYPE, "word_is_known", None)
+_ANALYZER_INFLECT = getattr(_ANALYZER_TYPE, "_inflect", None)
+_ANALYZER_LEXEME = getattr(_ANALYZER_TYPE, "get_lexeme", None)
+_TRUSTED_ANALYZER_PARTS = (() if _TRUSTED_ANALYZER is None else
+    (_TRUSTED_ANALYZER.dictionary, _TRUSTED_ANALYZER.prob_estimator,
+     _TRUSTED_ANALYZER.char_substitutes, _TRUSTED_ANALYZER._result_type, _TRUSTED_ANALYZER.TagClass))
+_TRUSTED_ANALYZER_UNITS = () if _TRUSTED_ANALYZER is None else tuple(_TRUSTED_ANALYZER._units)
+_MAX_LESSON_FORMS = 4096
+
+
+class _LessonInflections:
+    def __init__(self):
+        self.kept = {}
+        self.state = None
+        self.requests = self.hits = self.misses = self.bypasses = self.invalidations = 0
+        self.peak_entries = 0
+        self.active = True
+
+    @staticmethod
+    def _state():
+        from debilgi.config import thought_loose_enabled, thought_whole_line_enabled
+
+        morpher = DEFAULT_MORPHOLOGY
+        # Unexpected replacement/monkeypatch/custom analyzer is not covered by
+        # the inspected pure implementation. Do its real work, never memoize.
+        if (type(morpher) is not RussianMorphology
+                or getattr(morpher.inflect, "__func__", None) is not _INFLECT_IMPL
+                or getattr(morpher._changed_like_known_ones, "__func__", None) is not _CHANGED_IMPL
+                or morphology.normalize_word is not _NORMALIZE_IMPL):
+            return None
+        analyzer = morpher._analyzer
+        if analyzer is not None and (
+                analyzer is not _TRUSTED_ANALYZER or type(analyzer) is not _ANALYZER_TYPE
+                or getattr(analyzer.parse, "__func__", None) is not _ANALYZER_PARSE
+                or getattr(analyzer.word_is_known, "__func__", None) is not _ANALYZER_KNOWS
+                or getattr(analyzer._inflect, "__func__", None) is not _ANALYZER_INFLECT
+                or getattr(analyzer.get_lexeme, "__func__", None) is not _ANALYZER_LEXEME):
+            return None
+        # The analyzer itself is a shared read-only dictionary in DEBiLGI.
+        # Also retain identities of its implementation parts and ordered units
+        # so a replacement/reconfiguration within one lesson is not a hit.
+        parts = () if analyzer is None else (analyzer.dictionary, analyzer.prob_estimator,
+                                             analyzer.char_substitutes, analyzer._result_type, analyzer.TagClass)
+        units = () if analyzer is None else tuple(analyzer._units)
+        if analyzer is not None and (
+                len(parts) != len(_TRUSTED_ANALYZER_PARTS)
+                or any(a is not b for a,b in zip(parts, _TRUSTED_ANALYZER_PARTS))
+                or len(units) != len(_TRUSTED_ANALYZER_UNITS)
+                or any(a[0] is not b[0] or a[1] != b[1] for a,b in zip(units, _TRUSTED_ANALYZER_UNITS))):
+            return None
+        return (morpher, analyzer, (thought_loose_enabled(), thought_whole_line_enabled()),
+                parts, units)
+
+    @staticmethod
+    def _same_state(one, other):
+        return (one is not None and other is not None and one[0] is other[0]
+                and one[1] is other[1] and one[2] == other[2]
+                and len(one[3]) == len(other[3])
+                and all(a is b for a, b in zip(one[3], other[3]))
+                and len(one[4]) == len(other[4])
+                and all(a[0] is b[0] and a[1] == b[1] for a, b in zip(one[4], other[4])))
+
+    @staticmethod
+    def _key(word, features):
+        if type(word) is not str or any(type(k) is not str or type(v) is not str
+                                      for k, v in features.items()):
+            return None
+        # Preserve raw spelling, case, and submitted argument order; include
+        # the actually selected grammar-map entries, even if those mutable
+        # dictionaries are modified by a test or caller during the lesson.
+        translations = tuple((morphology.CASE_GRAMMEMES if k == "case" else
+                              morphology.FEATURE_GRAMMEMES).get(v.casefold(), v.casefold())
+                             for k, v in features.items())
+        if any(type(x) is not str for x in translations):
+            return None
+        return word, tuple(features.items()), translations
+
+    def _reset(self, current):
+        if self.state is not None or self.kept:
+            self.invalidations += 1
+        self.kept.clear()
+        self.state = current
+
+    def inflect(self, word, **features):
+        self.requests += 1
+        # A context copied while learning may outlive its parent. It must not
+        # revive the cleared cache, even though native learning is synchronous.
+        if not self.active:
+            self.bypasses += 1
+            return DEFAULT_MORPHOLOGY.inflect(word, **features)
+        current = self._state()
+        if current is None:
+            self.bypasses += 1
+            self._reset(None)
+            return DEFAULT_MORPHOLOGY.inflect(word, **features)
+        key = self._key(word, features)
+        if key is None:
+            self.bypasses += 1
+            self._reset(None)
+            return DEFAULT_MORPHOLOGY.inflect(word, **features)
+        if not self._same_state(self.state, current):
+            self._reset(current)
+        if key in self.kept:
+            self.hits += 1
+            return self.kept[key]
+        self.misses += 1
+        value = current[0].inflect(word, **features)
+        # A changed effective flag, analyzer, implementation, or grammar entry
+        # during a computation must not publish an obsolete memo entry.
+        after = self._state()
+        after_key = self._key(word, features) if self._same_state(current, after) else None
+        if not self.active:
+            self._reset(None)
+        elif not self._same_state(current, after) or key != after_key:
+            self._reset(after)
+        elif (value is None or type(value) is str) and len(self.kept) < _MAX_LESSON_FORMS:
+            self.kept[key] = value
+            self.peak_entries = max(self.peak_entries, len(self.kept))
+        return value
+
+
+_LESSON_INFLECTIONS: ContextVar[_LessonInflections | None] = ContextVar(
+    "aftermath_lesson_inflections", default=None)
+
+
+@contextmanager
+def _lesson_inflections():
+    """Private computation scope of one immutable developer-lesson learning run."""
+    memo = _LessonInflections()
+    token = _LESSON_INFLECTIONS.set(memo)
+    try:
+        yield memo
+    finally:
+        _LESSON_INFLECTIONS.reset(token)
+        # Diagnostics may be inspected after learning, but not cached data.
+        memo.active = False
+        memo.kept.clear()
+        memo.state = None
+
+
+def _inflect(word: str, **features: str) -> str | None:
+    memo = _LESSON_INFLECTIONS.get()
+    return (DEFAULT_MORPHOLOGY.inflect(word, **features) if memo is None else
+            memo.inflect(word, **features))
 
 
 @dataclass(frozen=True)
@@ -514,12 +674,12 @@ def _put(thing: ConceptArgument, place: Place) -> ConceptArgument:
         if case == "nominative" and serves_as_heard(word, case, number):
             return replace(word, features=tuple(sorted(
                 {**dict(word.features), "case": case}.items())))
-        said = DEFAULT_MORPHOLOGY.inflect(
+        said = _inflect(
             word.lemma, case=case, number=number, **(
                 {"gender": of["gender"]} if word is not thing.head and number == "singular"
                 and of.get("gender") else {}))
         if case == "prepositional" and preposition in {"в", "во", "на"}:  # «в саду», not «в саде»
-            other = DEFAULT_MORPHOLOGY.inflect(word.lemma, case="dative", number=number)
+            other = _inflect(word.lemma, case="dative", number=number)
             may = [r for r in DEFAULT_MORPHOLOGY.parse_word(other or "") if r.lemma == word.lemma]
             here = [r.score for r in may if "loc2" in r.grammemes]
             if here and max(here) >= max(r.score for r in may):  # yet «на столе», not «на столу»

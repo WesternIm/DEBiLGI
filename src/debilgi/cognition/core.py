@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
@@ -25,6 +26,21 @@ from debilgi.events.models import Event
 
 logger = logging.getLogger(__name__)
 Clock = Callable[[], datetime]
+
+if TYPE_CHECKING:
+    from debilgi.cognition.spatial_memory import SpatialObservationMemory, VisualAdmission, VisualFrameRef, VisualScope, VisualSample
+    from debilgi.play.media import RGBFrame, VideoEvidence, VideoLimits
+    from debilgi.cognition.visual_research import VisualResearch, Study
+    from debilgi.cognition.visual_motion import MotionResearch, Study as MotionStudy
+    from debilgi.cognition.visual_square import SquareResearch, Study as SquareStudy
+    from debilgi.cognition.visual_moving_square import MovingSquareResearch, Study as MovingSquareStudy
+    from debilgi.cognition.structural_vision import StructureMemory, Study as StructureStudy
+    from debilgi.cognition.visual_fill_square import FillResearch, Study as FillStudy
+    from debilgi.cognition.visual_stable_fill import StableFillResearch, Study as StableFillStudy
+    from debilgi.cognition.visual_color_square import ColorResearch, Study as ColorStudy
+    from debilgi.cognition.visual_boundary_choice import BoundaryResearch, Study as BoundaryStudy
+    from debilgi.cognition.visual_adaptive_overview import AdaptiveOverviewResearch, Study as OverviewStudy
+    from debilgi.cognition.visual_continuing_overview import ContinuingOverviewResearch, Study as ContinuationStudy, ContinuationLimits
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +69,7 @@ class CognitiveSnapshot:
     intents: tuple[ActionIntent, ...]
     differences: tuple[dict[str, object], ...]
     average_processing_ms: float | None
+    visual_refs: tuple[VisualFrameRef,...] = ()  # explicit scoped raw observations, not learned concepts
 
 
 class CognitiveCore:
@@ -71,6 +88,218 @@ class CognitiveCore:
         self.config = config or CognitiveCoreConfig()
         self._clock = clock or (lambda: datetime.now(UTC))
         self._maintenance_task: asyncio.Task[None] | None = None
+        # Lazy native ownership only when real local sensory input arrives.
+        # Existing ordinary text/social workflow is unchanged.
+        self._spatial_memory: SpatialObservationMemory | None = None
+        self._visual_research: VisualResearch | None = None
+        self._motion_research: MotionResearch | None = None
+        self._square_research: SquareResearch | None = None
+        self._moving_square_research: MovingSquareResearch | None = None
+        self._structure_memory: StructureMemory | None = None
+        self._fill_square_research: FillResearch | None = None
+        self._stable_fill_research: StableFillResearch | None = None
+        self._color_square_research: ColorResearch | None = None
+        self._boundary_choice_research: BoundaryResearch | None = None
+        self._adaptive_overview_research: AdaptiveOverviewResearch | None = None
+        self._continuing_overview_research: ContinuingOverviewResearch | None = None
+
+    @property
+    def spatial_memory(self) -> SpatialObservationMemory | None:
+        return self._spatial_memory
+
+    def observe_video(self,scope:VisualScope,evidence:VideoEvidence,*,deadline:float|None=None) -> VisualAdmission:
+        """Native intake for actual decoded visual observations, not Events
+        with manufactured conversational meaning or semantic propositions.
+        No automatic segmentation, feature choice, hypothesis, or action.
+        """
+        from debilgi.cognition.spatial_memory import SpatialObservationMemory
+        if self._spatial_memory is None:
+            self._spatial_memory=SpatialObservationMemory()
+        return self._spatial_memory.admit(scope,evidence,observed_at=self._utc_now(),deadline=deadline)
+
+    def begin_visual_research(self,scope:VisualScope,evidence:VideoEvidence,
+                              admission:VisualAdmission,limits:VideoLimits,*,deadline:float,
+                              allocation_policy:str="adaptive") -> Study | None:
+        """Autonomous bounded investigation, distinct from admitting raw facts.
+        The local sensor offers only a new-block capability; the native agenda
+        chooses its own question, candidate operations and whether to request it.
+        """
+        if self._spatial_memory is None:
+            return None
+        from debilgi.cognition.visual_research import VisualResearch
+        if self._visual_research is None:
+            self._visual_research=VisualResearch()
+        return self._visual_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline,
+                                           allocation_policy=allocation_policy)
+
+    def finish_visual_research(self,study:Study,evidence:VideoEvidence) -> Study:
+        if self._spatial_memory is None or self._visual_research is None:
+            raise ValueError("No native research owner")
+        return self._visual_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def visual_research_snapshot(self,scope:VisualScope) -> tuple[Study,...]:
+        return self._visual_research.snapshot(scope) if self._visual_research is not None else ()
+
+    def begin_motion_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                              limits:VideoLimits,*,deadline:float) -> MotionStudy|None:
+        if self._spatial_memory is None:return None
+        if self._motion_research is None:
+            from debilgi.cognition.visual_motion import MotionResearch
+            self._motion_research=MotionResearch()
+        return self._motion_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def finish_motion_research(self,study:MotionStudy,evidence:VideoEvidence) -> MotionStudy:
+        if self._spatial_memory is None or self._motion_research is None:raise ValueError("No native motion owner")
+        return self._motion_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def motion_snapshot(self,scope:VisualScope):
+        return self._motion_research.snapshot(scope) if self._motion_research is not None else ()
+
+    def begin_square_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                              limits:VideoLimits,*,deadline:float) -> SquareStudy|None:
+        if self._spatial_memory is None:return None
+        if self._square_research is None:
+            from debilgi.cognition.visual_square import SquareResearch
+            self._square_research=SquareResearch()
+        return self._square_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def finish_square_research(self,study:SquareStudy,evidence:VideoEvidence) -> SquareStudy:
+        if self._spatial_memory is None or self._square_research is None:raise ValueError("No native square owner")
+        return self._square_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def square_snapshot(self,scope:VisualScope):
+        return self._square_research.snapshot(scope) if self._square_research is not None else ()
+
+    def begin_moving_square_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                     limits:VideoLimits,*,deadline:float,forward_only:bool=False) -> MovingSquareStudy|None:
+        if self._spatial_memory is None:return None
+        if self._moving_square_research is None:
+            from debilgi.cognition.visual_moving_square import MovingSquareResearch
+            self._moving_square_research=MovingSquareResearch()
+        return self._moving_square_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline,forward_only=forward_only)
+
+    def finish_moving_square_research(self,study:MovingSquareStudy,evidence:VideoEvidence) -> MovingSquareStudy:
+        if self._spatial_memory is None or self._moving_square_research is None:raise ValueError("No native moving square owner")
+        return self._moving_square_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def moving_square_snapshot(self,scope:VisualScope):
+        return self._moving_square_research.snapshot(scope) if self._moving_square_research is not None else ()
+
+    def begin_fill_square_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                   limits:VideoLimits,*,deadline:float) -> FillStudy|None:
+        if self._spatial_memory is None:return None
+        if self._fill_square_research is None:
+            from debilgi.cognition.visual_fill_square import FillResearch
+            self._fill_square_research=FillResearch()
+        return self._fill_square_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def fill_square_snapshot(self,scope:VisualScope):
+        return self._fill_square_research.snapshot(scope) if self._fill_square_research is not None else ()
+
+    def begin_stable_fill_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                   limits:VideoLimits,*,deadline:float) -> StableFillStudy|None:
+        if self._spatial_memory is None:return None
+        if self._stable_fill_research is None:
+            from debilgi.cognition.visual_stable_fill import StableFillResearch
+            self._stable_fill_research=StableFillResearch()
+        return self._stable_fill_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def finish_stable_fill_research(self,study:StableFillStudy,evidence:VideoEvidence) -> StableFillStudy:
+        if self._spatial_memory is None or self._stable_fill_research is None:raise ValueError("No stable fill owner")
+        return self._stable_fill_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def stable_fill_snapshot(self,scope:VisualScope):
+        return self._stable_fill_research.snapshot(scope) if self._stable_fill_research is not None else ()
+
+    def begin_color_square_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                   limits:VideoLimits,*,deadline:float) -> ColorStudy|None:
+        if self._spatial_memory is None:return None
+        if self._color_square_research is None:
+            from debilgi.cognition.visual_color_square import ColorResearch
+            self._color_square_research=ColorResearch()
+        return self._color_square_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def color_square_snapshot(self,scope:VisualScope):
+        return self._color_square_research.snapshot(scope) if self._color_square_research is not None else ()
+
+    def begin_continuing_overview_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                        limits:VideoLimits,*,deadline:float,study_limits:ContinuationLimits|None=None) -> ContinuationStudy|None:
+        if self._spatial_memory is None:return None
+        if self._continuing_overview_research is None:
+            from debilgi.cognition.visual_continuing_overview import ContinuingOverviewResearch, ContinuationLimits
+            self._continuing_overview_research=ContinuingOverviewResearch(study_limits or ContinuationLimits())
+        elif study_limits is not None and study_limits!=self._continuing_overview_research.limits:
+            raise ValueError("Cannot change native continuation limits in current owner")
+        return self._continuing_overview_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def finish_continuing_overview_research(self,study:ContinuationStudy,evidence:VideoEvidence) -> ContinuationStudy:
+        if self._spatial_memory is None or self._continuing_overview_research is None:raise ValueError("No continuation owner")
+        return self._continuing_overview_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def continuing_overview_snapshot(self,scope:VisualScope):
+        return self._continuing_overview_research.snapshot(scope) if self._continuing_overview_research is not None else ()
+
+    def begin_adaptive_overview_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                      limits:VideoLimits,*,deadline:float) -> OverviewStudy|None:
+        if self._spatial_memory is None:return None
+        if self._adaptive_overview_research is None:
+            from debilgi.cognition.visual_adaptive_overview import AdaptiveOverviewResearch
+            self._adaptive_overview_research=AdaptiveOverviewResearch()
+        return self._adaptive_overview_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def adaptive_overview_snapshot(self,scope:VisualScope):
+        return self._adaptive_overview_research.snapshot(scope) if self._adaptive_overview_research is not None else ()
+
+    def begin_boundary_choice_research(self,scope:VisualScope,evidence:VideoEvidence,admission:VisualAdmission,
+                                     limits:VideoLimits,*,deadline:float) -> BoundaryStudy|None:
+        if self._spatial_memory is None:return None
+        if self._boundary_choice_research is None:
+            from debilgi.cognition.visual_boundary_choice import BoundaryResearch
+            self._boundary_choice_research=BoundaryResearch()
+        return self._boundary_choice_research.begin(self._spatial_memory,scope,evidence,admission,limits,deadline=deadline)
+
+    def finish_boundary_choice_research(self,study:BoundaryStudy,evidence:VideoEvidence) -> BoundaryStudy:
+        if self._spatial_memory is None or self._boundary_choice_research is None:raise ValueError("No boundary choice owner")
+        return self._boundary_choice_research.finish(self._spatial_memory,study,evidence,admit=self.observe_video)
+
+    def boundary_choice_snapshot(self,scope:VisualScope):
+        return self._boundary_choice_research.snapshot(scope) if self._boundary_choice_research is not None else ()
+
+    def observe_structure(self,scope:VisualScope,admission:VisualAdmission,*,deadline:float,
+                          partition:str="global",relative_engine:str="original") -> StructureStudy|None:
+        if self._spatial_memory is None:
+            return None
+        if self._structure_memory is None:
+            from debilgi.cognition.structural_vision import StructureMemory
+            self._structure_memory=StructureMemory()
+        return self._structure_memory.observe(scope,admission,self._spatial_memory,deadline=deadline,partition=partition,relative_engine=relative_engine)
+
+    def structure_snapshot(self,scope:VisualScope):
+        return self._structure_memory.snapshot(scope) if self._structure_memory is not None else ()
+
+    def structure_patterns(self,scope:VisualScope):
+        return self._structure_memory.patterns(scope) if self._structure_memory is not None else ()
+
+    def export_structure_memory(self,scope:VisualScope)->bytes:
+        if self._structure_memory is None:
+            from debilgi.cognition.structural_vision import StructureMemory
+            self._structure_memory=StructureMemory()
+        return self._structure_memory.export(scope)
+
+    def import_structure_memory(self,scope:VisualScope,encoded:bytes)->int:
+        if self._structure_memory is None:
+            from debilgi.cognition.structural_vision import StructureMemory
+            self._structure_memory=StructureMemory()
+        return self._structure_memory.import_snapshot(scope,encoded)
+
+    def visual_snapshot(self,scope:VisualScope) -> tuple[VisualFrameRef,...]:
+        return self._spatial_memory.references(scope) if self._spatial_memory is not None else ()
+
+    def visual_frame(self,scope:VisualScope,ref_id:str) -> RGBFrame | None:
+        return self._spatial_memory.frame(scope,ref_id) if self._spatial_memory is not None else None
+
+    def visual_sample(self,scope:VisualScope,ref_id:str,x:int,y:int) -> VisualSample | None:
+        return self._spatial_memory.sample(scope,ref_id,x,y) if self._spatial_memory is not None else None
 
     async def start(self) -> None:
         if self._maintenance_task and not self._maintenance_task.done():
@@ -182,7 +411,7 @@ class CognitiveCore:
         }
 
     async def snapshot(
-        self, guild_id: int, *, user_id: int | None = None, limit: int = 10
+        self, guild_id: int, *, user_id: int | None = None, limit: int = 10, channel_id: int | None = None
     ) -> CognitiveSnapshot:
         entity_model = (
             await self.repository.entity_model(guild_id, EntityType.USER, user_id)
@@ -190,6 +419,10 @@ class CognitiveCore:
             else await self.repository.entity_model(guild_id, EntityType.SERVER, guild_id)
         )
         state = await self.repository.internal_state(guild_id, user_id or 0)
+        visual_refs=()
+        if user_id is not None and channel_id is not None and self._spatial_memory is not None:
+            from debilgi.cognition.spatial_memory import VisualScope
+            visual_refs=self.visual_snapshot(VisualScope(guild_id,channel_id,user_id))
         return CognitiveSnapshot(
             episodes=tuple(await self.repository.recent_episodes(guild_id, limit)),
             semantic_memories=tuple(await self.repository.semantic_memories(guild_id, limit=limit)),
@@ -198,6 +431,7 @@ class CognitiveCore:
             intents=tuple(await self.repository.recent_intents(guild_id, limit)),
             differences=tuple(await self.repository.recent_differences(guild_id, limit)),
             average_processing_ms=await self.repository.average_processing_ms(guild_id),
+            visual_refs=visual_refs,
         )
 
     async def _maintenance_loop(self) -> None:

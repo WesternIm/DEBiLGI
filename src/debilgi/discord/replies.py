@@ -9,7 +9,8 @@ import logging
 import math
 import re
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from time import perf_counter
@@ -42,7 +43,7 @@ from debilgi.language.assertion_memory import build_assertion_memory
 from debilgi.language.clarification_policy import lexical_question_target, requests_word_definition
 from debilgi.language.communication import ResponseComposer, plan_issues
 from debilgi.language.content import content_lemmas, content_tokens
-from debilgi.language.context_gate import WorkingMemoryContextGate
+from debilgi.language.context_gate import WorkingFocus, WorkingMemoryContextGate
 from debilgi.language.conversational_repair import repair_for_utterance
 from debilgi.language.dialogue_obligations import exchange_from_events
 from debilgi.language.dialogue_state import analyze_dialogue_state
@@ -91,6 +92,217 @@ from debilgi.social.repository import SocialReactionRepository
 _WHITESPACE_RE = re.compile("\\s+")
 _failure_logger = logging.getLogger("debilgi.reply_failures")
 _identity_logger = logging.getLogger("debilgi.identity_replies")
+_NATIVE_FOCUS_SNAPSHOT = WorkingMemoryContextGate.snapshot
+
+
+def _completion_snapshot(value) -> str | None:
+    """Compare native JSON records without retaining a mutable alias to their contents."""
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        # An unsupported record must use the original final deadline check.
+        return None
+
+
+def _prepared_completion_snapshot(prepared: PreparedReply) -> str | None:
+    try:
+        return _completion_snapshot(asdict(prepared))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def _same_admitted_surface(decision: ArbitrationDecision, candidate) -> bool:
+    winner = decision.winner
+    if winner is candidate:
+        return True
+    # ResponseArbitrator.decide may replace an admitted candidate only to add
+    # its personal surface-choice diagnostics. Require the same proposal and
+    # *all* other fields and provenance. An opener/rewording is not covered.
+    if winner is None or decision.selection_reason != "personal_surface_choice":
+        return False
+    fields = ("candidate_id", "source", "renderer", "text", "speech_act",
+              "source_confidence", "required_facts", "key_points")
+    before_diagnostic = candidate.metadata.get("diagnostic")
+    after_diagnostic = winner.metadata.get("diagnostic")
+    return (winner.proposal is candidate.proposal
+            and all(getattr(winner, field) == getattr(candidate, field) for field in fields)
+            and {k: v for k, v in winner.metadata.items()
+                 if k not in {"surface_choice", "diagnostic"}}
+            == {k: v for k, v in candidate.metadata.items()
+                if k not in {"surface_choice", "diagnostic"}}
+            and isinstance(before_diagnostic, Mapping) and isinstance(after_diagnostic, Mapping)
+            # Native content_diagnostic includes premise/evidence identifiers as
+            # well. Only its one personal-surface-choice field may differ.
+            and {k: v for k, v in before_diagnostic.items() if k != "surface_choice"}
+            == {k: v for k, v in after_diagnostic.items() if k != "surface_choice"})
+
+
+def _is_grounded_information(decision: ArbitrationDecision) -> bool:
+    if decision.winner is None:
+        return False
+    metadata = decision.winner.metadata
+    # The arbitrator's broader grounded_answer rank also covers some honest
+    # knowledge limits. Only a reader-checked informative claim is eligible;
+    # limits, speculation and social/expressive moves keep the outer check.
+    return (metadata.get("communicative_status") == "inform"
+            and metadata.get("reader_checked") is True
+            and metadata.get("epistemic_status") not in {"hypothesis", "fantasy", "unknown"}
+            and not any(metadata.get(key) for key in (
+                "sleep_hypothesis_id", "supposition_licensed", "opinion_licensed",
+                "fantasy_licensed", "curiosity_licensed", "fantasy")))
+
+
+def _native_focus_gate(gate) -> bool:
+    return (type(gate) is WorkingMemoryContextGate
+            and getattr(gate.snapshot, "__func__", None) is _NATIVE_FOCUS_SNAPSHOT)
+
+
+def _focus_matches_event(focus, event: Event) -> bool:
+    raw = event.payload.get("content")
+    return (type(focus) is WorkingFocus and focus.guild_id == event.guild_id
+            and focus.channel_id == event.channel_id and isinstance(raw, str)
+            and any(turn.source_id == event.event_id and turn.actor_id == event.actor_id
+                    and turn.text == raw.strip() for turn in focus.turns))
+
+
+class _ReplyCompletion:
+    """One guaranteed-reply invocation, never a store of answers or a new budget.
+
+    Only a fully read, admitted grounded answer can seal its actual PreparedReply.
+    The sole work excluded after a seal is returning that object through diagnostic
+    persistence and scheduling. A later failed check, changed request, or different
+    task/object cannot use the seal; delivery validation is still separate.
+    """
+
+    def __init__(self, service, event: Event, budget: reading_budget.Budget):
+        self.service = service
+        self.event = event
+        self.budget = budget
+        self.task = asyncio.current_task()
+        self.payload = _completion_snapshot(dict(event.payload))
+        self.original_prompt = None
+        self.decision = None
+        self.prepared = None
+        self.snapshot = None
+        self.completed_at = None
+        self.deadline = None
+        self.focus_gate = self.focus = None
+        self.active = True
+        self.consumed = False
+
+    def _matches(self, service, event: Event) -> bool:
+        return (self.active and service is self.service and event is self.event
+                and asyncio.current_task() is self.task
+                and reading_budget._ACTIVE.get() is self.budget
+                and self.payload is not None
+                and self.payload == _completion_snapshot(dict(event.payload))
+                and not event.payload.get("unread_fragments"))
+
+    def remember_request(self, service, event: Event, prompt: str, limit: int):
+        # _reply_context is the existing initial cleaned projection, before
+        # thought/focus rewrites. A limit-length projection could be truncated
+        # even if it later parses as a valid prefix, so fail closed for receipt.
+        raw = event.payload.get("content")
+        if (self._matches(service, event) and self.original_prompt is None
+                and isinstance(raw, str) and 0 < len(prompt) < limit and len(raw) < limit):
+            self.original_prompt = prompt
+
+    def selected(self, service, event: Event, context, structure,
+                 decision: ArbitrationDecision, *, repaired: bool):
+        if not self._matches(service, event):
+            return
+        # A requested slot is intentionally unanswered in the *question*; all
+        # other missing arguments, unsupported constructs or partial input are
+        # ineligible. Do not certify a reading of only a focused earlier request.
+        self.decision = None
+        original = self.original_prompt
+        if (not repaired and original is not None
+                # The native question path may simply uppercase the initial
+                # character of the already cleaned (lowercase) turn. Do not
+                # normalize arbitrary differences or certify a restatement.
+                and context.prompt in {original, original[:1].upper() + original[1:]}
+                and context.focus_reason not in {"thinking_restatement", "thinking_reconsider"}
+                and context.turn_prompt == context.prompt
+                and structure.text == context.prompt and structure.supported and structure.tokens
+                and all(slot.role == "question_target" and slot.reason == "requested_slot"
+                        for slot in structure.unresolved_slots)
+                and decision.event_id == event.event_id and not decision.used_fallback
+                and _is_grounded_information(decision)
+                and any(score.eligible and score.answer_status == "grounded_answer"
+                        and _same_admitted_surface(decision, score.candidate)
+                        for score in decision.scores)):
+            self.decision = decision
+
+    async def capture_focus(self, service, event: Event, decision: ArbitrationDecision | None):
+        # Native WorkingFocus is an immutable, in-memory channel snapshot. This
+        # deliberately does not claim a version of the entire evidence database.
+        gate = service._context_gate
+        if (decision is None or decision is not self.decision or not self._matches(service, event)
+                or not _native_focus_gate(gate) or event.channel_id is None):
+            return False
+        focus = await gate.snapshot(event.guild_id, event.channel_id)
+        if not _focus_matches_event(focus, event):
+            return False
+        self.focus = focus
+        self.focus_gate = gate
+        return True
+
+    async def permits_late(self, service, event: Event, prepared: PreparedReply | None) -> bool:
+        # Preserve the ordinary deadline path. Only late, same-object receipts
+        # require this extra current-context safety read; no parser or SQL work.
+        if (self.prepared is None or prepared is not self.prepared or not self._matches(service, event)
+                or self.budget.rejected or reading_budget.monotonic() < self.budget.until
+                or self.focus_gate is not service._context_gate
+                or not _native_focus_gate(self.focus_gate)):
+            return False
+        latest = await self.focus_gate.snapshot(event.guild_id, event.channel_id)
+        return (_focus_matches_event(latest, event) and latest == self.focus
+                and self.permits(service, event, prepared))
+
+    def seal(self, service, event: Event, prepared: PreparedReply,
+             decision: ArbitrationDecision | None):
+        if (not self._matches(service, event) or decision is None
+                or decision is not self.decision or decision.winner is None
+                or thinking.was_stopped()
+                or prepared.fallback or prepared.candidate_count <= 0
+                or prepared.text != decision.winner.text
+                or prepared.arbitration_decision_id != decision.decision_id
+                or prepared.winner_candidate_id != decision.winner.candidate_id):
+            return
+        snapshot = _prepared_completion_snapshot(prepared)
+        if snapshot is None:
+            return
+        # All cognitive work and object construction have already finished. Check
+        # the original cooperative deadline, including its sticky rejected state.
+        reading_budget.check()
+        completed_at = reading_budget.monotonic()
+        if completed_at >= self.budget.until:
+            reading_budget.check()
+            return
+        self.prepared = prepared
+        self.snapshot = snapshot
+        self.completed_at = completed_at
+        self.deadline = self.budget.until
+
+    def permits(self, service, event: Event, prepared: PreparedReply | None) -> bool:
+        permitted = (not self.consumed and self.prepared is not None and prepared is self.prepared
+                     and self._matches(service, event) and not self.budget.rejected
+                     and self.deadline == self.budget.until
+                     and self.completed_at is not None and self.completed_at < self.deadline
+                     and self.snapshot == _prepared_completion_snapshot(prepared))
+        if permitted:
+            self.consumed = True
+        return permitted
+
+    def close(self):
+        self.active = False
+        self.prepared = self.decision = self.snapshot = self.payload = None
+        self.focus_gate = self.focus = self.original_prompt = None
+        self.task = self.service = self.event = self.budget = None
+
+
+_REPLY_COMPLETION: ContextVar[_ReplyCompletion | None] = ContextVar(
+    "guaranteed_reply_completion", default=None)
 
 
 def _decision_trace_details(decision: ArbitrationDecision) -> dict[str, object]:
@@ -381,14 +593,21 @@ class SafeMentionReplyService:
         """Guarantee a user-facing response for every direct, enabled mention."""
         from debilgi.language.semantic_graph import HEARD_ISLANDS
 
+        completion = None
+        completion_token = _REPLY_COMPLETION.set(None)
         try:
             reading_budget.check()
+            budget = reading_budget._ACTIVE.get()
+            if budget is not None and upstream_failure is None:
+                completion = _ReplyCompletion(self, event, budget)
+                _REPLY_COMPLETION.set(completion)
             token = await self._hearing(event)
             try:
                 result = await self._prepare_guaranteed_reply(
                     event, upstream_failure=upstream_failure
                 )
-                reading_budget.check()
+                if completion is None or not await completion.permits_late(self, event, result):
+                    reading_budget.check()
                 if result is None and event.payload.get("unread_fragments"):
                     return self._reading_notice(event, "Не удалось разобрать часть сообщения.")
                 return result
@@ -398,6 +617,10 @@ class SafeMentionReplyService:
             text = ("Не успел додумать до конца." if thinking.seconds() <= 0
                     else "Не получилось прочитать сообщение.")
             return self._reading_notice(event, text)
+        finally:
+            if completion is not None:
+                completion.close()
+            _REPLY_COMPLETION.reset(completion_token)
 
     def _reading_notice(self, event: Event, text: str) -> PreparedReply | None:
         if (not self.enabled or event.payload.get("bot_mentioned") is not True
@@ -522,6 +745,8 @@ class SafeMentionReplyService:
             },
         )
         context = await self._reply_context(event, intent)
+        if (completion := _REPLY_COMPLETION.get()) is not None:
+            completion.remember_request(self, event, context.prompt, self._context_character_limit)
         if (played := await self._at_the_table(event, intent, context)) is not None:
             return played
         await self._trace_step(
@@ -624,6 +849,9 @@ class SafeMentionReplyService:
             and isinstance(arbitration.winner.metadata.get("dialogue_task_progress"), int | float)
             else None,
         )
+        if (completion := _REPLY_COMPLETION.get()) is not None:
+            if await completion.capture_focus(self, event, arbitration):
+                completion.seal(self, event, prepared, arbitration)
         await self._trace_step(
             event.event_id,
             stage="prepared",
@@ -806,6 +1034,10 @@ class SafeMentionReplyService:
     async def _reply_context(self, event: Event, intent: ActionIntent) -> ReplyContext:
         turn_form = event.turn_form
         prompt = self._clean_content(event)
+        from debilgi.config import temporal_coordinate_enabled
+
+        calendar_zone = (getattr(getattr(self._proposition_memory, "_timezone", None), "key", None)
+                         if temporal_coordinate_enabled() else None)
         affect_features: tuple[tuple[str, float], ...] = ()
         if self._affect is not None and event.actor_id is not None:
             affect_features = (
@@ -826,6 +1058,7 @@ class SafeMentionReplyService:
                 prompt=prompt,
                 turn_form=turn_form,
                 source_event_id=event.event_id,
+                source_timestamp=event.timestamp, calendar_zone=calendar_zone,
                 input_meaning=event.meaning,
                 seed=_stable_response_seed(prompt, scope=str(event.guild_id)),
                 personality=personality,
@@ -876,6 +1109,7 @@ class SafeMentionReplyService:
             prompt=prompt,
             turn_form=turn_form,
             source_event_id=event.event_id,
+            source_timestamp=event.timestamp, calendar_zone=calendar_zone,
             input_meaning=event.meaning,
             seed=_stable_response_seed(prompt, scope=f"{event.guild_id}:{event.channel_id}"),
             personality=personality,
@@ -2087,6 +2321,7 @@ class SafeMentionReplyService:
                         for a in (selection.alternatives if selection is not None else ())],
                 },
             )
+        input_structure = context.structure
         await self._trace_step(
             event.event_id,
             stage="reasoning",
@@ -2097,14 +2332,14 @@ class SafeMentionReplyService:
                 **_meant_shapes(planning),
                 "planning": planning,
                 "input_parse": {
-                    "parser_version": context.structure.parser_version,
-                    "supported": context.structure.supported,
-                    "participants": context.structure.participants,
-                    "unresolved_slots": context.structure.unresolved_slots,
-                    "corrections": context.structure.corrections,
-                    "clause_count": len(context.structure.clauses),
-                    "ambiguities": context.structure.ambiguities,
-                    "has_tokens": bool(context.structure.tokens),
+                    "parser_version": input_structure.parser_version,
+                    "supported": input_structure.supported,
+                    "participants": input_structure.participants,
+                    "unresolved_slots": input_structure.unresolved_slots,
+                    "corrections": input_structure.corrections,
+                    "clause_count": len(input_structure.clauses),
+                    "ambiguities": input_structure.ambiguities,
+                    "has_tokens": bool(input_structure.tokens),
                 },
                 "script_fallback_enabled": False,
                 "turn_prompt": context.turn_prompt,
@@ -2596,6 +2831,9 @@ class SafeMentionReplyService:
         self._log_arbitration(event, decision, mode="active", legacy_text=None, legacy_source=None)
         if remember:
             self._remember_arbitration(event.event_id, decision)
+            if (completion := _REPLY_COMPLETION.get()) is not None:
+                completion.selected(self, event, context, input_structure, decision,
+                                    repaired=repair is not None or generalize)
         if decision.winner is None:
             return ""
         if remember:

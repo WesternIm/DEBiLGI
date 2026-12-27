@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.language import stands, thinking
-from debilgi.language.stands import Stand, Way
+from debilgi.language.stands import Endpoint, Stand, Way
 
 ENV_LESSON = "DEBILGI_ENDS_LESSON"
 _ROOT = Path(__file__).resolve().parents[3]
@@ -60,7 +60,7 @@ def read_told(line: str) -> tuple:
         return read_thoughts(line, perspective="other")
 
 
-def _scene(lines: Sequence[str], known) -> tuple[dict[Stand, tuple], list[str], dict]:
+def _scene(lines: Sequence[str], known) -> tuple[dict[Stand, tuple], list[Endpoint], dict]:
     """All that is so of the things told of, their names, and the things."""
     from debilgi.language.aftermath import lived_through
     from debilgi.language.unread_parts import sentences_of
@@ -84,18 +84,20 @@ def _unheard(lines: Sequence[str], ways: set[Way]) -> bool:
         for line in lines for s in sentences_of(line))
 
 
-def _ways(found, one: str, others: Sequence[str]) -> set[Way]:
+def _ways(found, one: Endpoint, others: Sequence[Endpoint]) -> set[Way]:
     """The ways one thing stands to each of the others."""
     each = [{s.way for s in found if s.so and s.one == one and s.other == other}
             for other in others]
     return set.intersection(*each) if each else set()
 
 
-def _named(lemmas: Sequence[str], things: Sequence[str]) -> list[str]:
-    return [t for t in things if set(t.split()) <= set(lemmas)]
+def _named(lemmas: Sequence[str], things: Sequence[Endpoint]) -> list[Endpoint]:
+    words = set(lemmas)
+    return [t for t in things if {w for part in stands.name_words(t) for w in part.split()} <= words]
 
 
-def _asked(line: str, things: Sequence[str], known) -> tuple[frozenset[str], list[str], Way | None]:
+def _asked(line: str, things: Sequence[Endpoint],
+           known) -> tuple[frozenset[str], list[Endpoint], Way | None]:
     """The words of a question that tell which place in the row it asks for; the things it names;
     the way of standing it names."""
     lemmas = _lemmas(line)
@@ -107,8 +109,9 @@ def _asked(line: str, things: Sequence[str], known) -> tuple[frozenset[str], lis
                 w.role == "comparison" and w.word in may_be)), None)) is not None:
             lemmas[at] = way.word
     doings = {w.doing for w in known.ways}
+    names = {word for t in named for part in stands.name_words(t) for word in part.split()}
     rest = {_ITSELF if way and w == way.word else w for w in lemmas
-            if w not in {"что", "кто", "самый"} | doings and w not in " ".join(named).split()}
+            if w not in {"что", "кто", "самый"} | doings and w not in names}
     return frozenset(rest), named, way
 
 
@@ -160,7 +163,7 @@ def _learnt(path: Path, _changed: int, known) -> dict[frozenset[str], object]:
     return learnt
 
 
-def _between(found, named: Sequence[str], things: Sequence[str]) -> list[str]:
+def _between(found, named: Sequence[Endpoint], things: Sequence[Endpoint]) -> list[Endpoint]:
     """What stands to one of the two the way the other stands to it."""
     one, other = named
     return [t for t in things if t not in named and any(
@@ -168,7 +171,7 @@ def _between(found, named: Sequence[str], things: Sequence[str]) -> list[str]:
         for there in named if there != s.one)]
 
 
-def _middle(found, things: Sequence[str]) -> str | None:
+def _middle(found, things: Sequence[Endpoint]) -> Endpoint | None:
     """The one with as many before it as after it, in a row where each has its place."""
     for way in {s.way for s in found if s.so}:
         after = {t: sum(Stand(way, t, other) in found for other in things) for t in things}
@@ -248,7 +251,7 @@ def _its_name(thing) -> str:
     read = DEFAULT_MORPHOLOGY.best(thing.head.lemma)
     large = read is not None and "Name" in read.grammemes
     return " ".join((*(m.surface for m in named.modifiers), named.head.surface.capitalize()
-                     if large else named.head.surface))
+                     if large else named.head.surface, *(m.surface for m in named.postmodifiers)))
 
 
 def _as_asked(line: str, name: str) -> str:

@@ -63,7 +63,10 @@ def lesson() -> Lesson | None:
 
 def _ears() -> tuple[tuple[str, str], ...]:
     """What the lesson is heard with: heard by other ears, it is learnt anew."""
-    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("DEBILGI_THOUGHT")))
+    # Keep the identical prefix and sorted key; unrelated environment values
+    # need not be decoded for every counted word in shares.tokens().
+    return tuple(sorted((key, os.environ[key]) for key in os.environ
+                        if key.startswith("DEBILGI_THOUGHT")))
 
 
 @by_voice(2)

@@ -12,7 +12,9 @@ import itertools
 import re
 from dataclasses import dataclass, field
 
-from debilgi.reckoning.heaps import _TRIED, WAYS, Tree, Turns, Way
+from debilgi.language import thinking
+from debilgi.reckoning import polynomial
+from debilgi.reckoning.heaps import WAYS, Tree, Turns, Way
 
 _TOKEN = re.compile(r"\d+|[^\W\d_]+|[^\w\s]")
 _LEFT, _RIGHT = "(", ")"
@@ -135,17 +137,33 @@ class Signs:
         if len(letters) > 1 or right is None:
             raise NotKnown(", ".join(sorted(letters)))
         letter = letters.pop()
+        # A bounded scan finding one root cannot prove it is the only root.
+        # Normalize the supported exact polynomial sublanguage, then check
+        # every formal candidate against the original partial heap domain.
+        a, b = _heap_polynomial(left, letter), _heap_polynomial(right, letter)
+        if a is not None and b is not None and (difference := polynomial.add(a, b, subtract=True)) is not None:
+            roots = polynomial.roots(difference)
+            if roots is not None:
+                valid = []
+                for x in roots:
+                    if x.denominator == 1 and x >= 0:
+                        n = int(x)
+                        result = left({letter: n})
+                        if result is not None and result == right({letter: n}):
+                            valid.append(n)
+                return valid[0] if len(valid) == 1 else None
+        # A single-occurrence inverse is a uniqueness argument only along
+        # injective registered native operations on their supported domain.
         for tree, other in ((left, right), (right, left)):
-            if letter not in other.names and (turned := self.turns.solved(
-                    tree, "\0", letter)) is not None:
-                found = turned({"\0": other({})}) if other({}) is not None else None
-                break
-        else:  # it stands in two places: what is it, by trying
-            fit = [x for x in range(_TRIED) if (
-                heap := left({letter: x})) is not None and heap == right({letter: x})]
-            found = fit[0] if len(fit) == 1 else None
-        return found if found is not None and left({letter: found}) == right(
-            {letter: found}) else None
+            if letter not in other.names and _heap_injective(tree, letter) and (
+                    turned := self.turns.solved(tree, "\0", letter)) is not None:
+                value = other({})
+                found = turned({"\0": value}) if value is not None else None
+                if type(found) is int and found >= 0:
+                    result = left({letter: found})
+                    if result is not None and result == right({letter: found}):
+                        return found
+        return None
 
     def turned(self, formula: str, wanted: str) -> str | None:
         """The formula told of another of its letters: «S = v * t», t → «t = S / v»."""
@@ -174,3 +192,43 @@ class Signs:
             except NotKnown:
                 continue
         return said
+
+
+# Exact algebraic certificates over the registered heap Ways. Formal extension
+# over Q never proves feasibility of a partial heap subtract/divide; reckon
+# verifies integer-domain candidates against the native trees above.
+def _heap_polynomial(tree: Tree, letter: str):
+    nodes = 0
+
+    def visit(node):
+        nonlocal nodes
+        nodes += 1
+        if nodes > 256 or not thinking.goes_on():
+            return None
+        if node.way is None:
+            return polynomial.VARIABLE if node.name == letter else polynomial.constant(node({}))
+        if node.way not in WAYS:
+            return None
+        a, b = visit(node.left), visit(node.right)
+        if a is None or b is None:
+            return None
+        index = WAYS.index(node.way)
+        if index < 2:
+            return polynomial.add(a, b, subtract=index == 1)
+        return polynomial.multiply(a, b) if index == 2 else polynomial.divide(a, b)
+
+    return visit(tree)
+
+
+def _heap_injective(tree: Tree, letter: str) -> bool:
+    if tree.names.count(letter) != 1:
+        return False
+    while tree.way is not None:
+        if tree.way not in WAYS or not thinking.goes_on():
+            return False
+        left = letter in tree.left.names
+        other = (tree.right if left else tree.left)({})
+        if type(other) is not int or other < 0 or (WAYS.index(tree.way) in (2, 3) and other == 0):
+            return False
+        tree = tree.left if left else tree.right
+    return True

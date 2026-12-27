@@ -358,8 +358,7 @@ def _related(kind, known):
         changed = False
         for rule in known.relations:
             kinds = set(rule.kinds)
-            if rule.guard:
-                kinds.add(rule.guard)
+            kinds.update(known.guard_kinds(rule))
             if relevant & kinds and kinds - relevant:
                 relevant.update(kinds)
                 changed = True

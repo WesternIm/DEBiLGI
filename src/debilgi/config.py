@@ -427,6 +427,11 @@ def thought_frames_enabled() -> bool:
         "DEBILGI_THOUGHT_FRAMES", "").strip().lower() in _ON
 
 
+def temporal_coordinate_enabled() -> bool:
+    """Opt-in research wiring of an explicit zone/source event clock; off even in thought=all."""
+    return os.environ.get("DEBILGI_TEMPORAL_COORDINATE", "").strip().lower() in _ON
+
+
 def thought_time_enabled() -> bool:
     """``DEBILGI_THOUGHT_TIME=1``: units of measure, what follows what in a round (days, months) and
     points of time with the lengths between them (``reckoning/measures.py``, ``rounds.py``,

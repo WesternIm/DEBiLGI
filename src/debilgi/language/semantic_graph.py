@@ -3170,8 +3170,8 @@ class LearnedRule:
 
 def rule_key(premises: tuple[ClauseThought, ...], conclusion: ClauseThought) -> tuple:
     """One rule however its records were ordered or worded."""
-    return (tuple(sorted((proposition_key(p) for p in premises), key=repr)),
-            proposition_key(conclusion))
+    return (tuple(sorted((_proof_key(p) for p in premises), key=repr)),
+            _proof_key(conclusion))
 
 
 def _name(lexeme: ConceptLexeme) -> bool:
@@ -3265,17 +3265,28 @@ def induce_rules(
     return tuple(_generalized(premises, positive) for premises in found[:16])
 
 
+def _bound_word(want: ConceptLexeme, have: ConceptLexeme, *, repeated=False) -> bool:
+    """A stated instance cannot be proved merely by sharing a lexical name."""
+    if want.participant_ref is not None or repeated and have.participant_ref is not None:
+        return want.participant_ref == have.participant_ref
+    return want.lemma == have.lemma
+
+
 def _bind_argument(pattern: ConceptArgument, actual: ConceptArgument,
                    bound: dict, alike=None) -> dict | None:
     if (pattern.preposition != actual.preposition
-            or [m.lemma for m in pattern.modifiers] != [m.lemma for m in actual.modifiers]
+            or len(pattern.modifiers) != len(actual.modifiers)
+            or not all(_bound_word(want, have) for want, have in zip(
+                pattern.modifiers, actual.modifiers, strict=True))
             or len(pattern.postmodifiers) != len(actual.postmodifiers)):
         return None
     for want, have in zip((pattern.head, *pattern.postmodifiers),
                           (actual.head, *actual.postmodifiers), strict=True):
         if want.entity_kind != _VARIABLE:
-            if want.lemma == have.lemma:
+            if _bound_word(want, have):
                 continue
+            if want.participant_ref is not None:
+                return None  # an exact ref is not a lexical analogy
             # (rules) a word of the rule met by a word people use alike («хирургом» for
             # «врачом»): the rule may hold for it, only as a guess, and the word goes along
             if (alike is None or want.part_of_speech != have.part_of_speech
@@ -3287,7 +3298,7 @@ def _bind_argument(pattern: ConceptArgument, actual: ConceptArgument,
             continue
         if not _name(have):
             return None
-        if want.lemma in bound and bound[want.lemma].lemma != have.lemma:
+        if want.lemma in bound and not _bound_word(bound[want.lemma], have, repeated=True):
             return None
         bound = {**bound, want.lemma: have}
     return bound
@@ -3405,8 +3416,16 @@ def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
              alike=None) -> tuple[ClauseThought, ...]:
     """What the rules give on the records (two rounds), never what a record says or denies.
     A thought made on a rule not confirmed, or on a guess, is marked a guess."""
-    known = {proposition_key(f) for f in facts}
-    pool = [f for f in facts if f.clause_kind != "question"]
+    keyed = [(f, _proof_key(f)) for f in facts]
+    known = {key for _, key in keyed}
+    eligible = [(f, key) for f, key in keyed if f.clause_kind not in {"question", "content"}]
+    established = {key for f, key in eligible if not _guessed(f)}
+    # The caller has already applied any explicit temporal/state replacement.
+    # Leave contradictory records intact for direct/conflict answers, but do
+    # not use either disputed sign as a premise for newly acquired conclusions.
+    contested = {key[:-1] for key in established if (*key[:-1], not key[-1]) in established}
+    pool = [f for f, key in eligible if key[:-1] not in contested
+            and (not _guessed(f) or (*key[:-1], not key[-1]) not in established)]
     made: list[ClauseThought] = []
     for _ in range(2):
         new = []
@@ -3421,9 +3440,8 @@ def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
                 thought = _with_names(rule.conclusion, bound)
                 if thought is None or _disagrees(thought):
                     continue
-                key = proposition_key(thought)
-                if key in known or proposition_key(
-                        replace(thought, negated=not thought.negated)) in known:
+                key = _proof_key(thought)
+                if key in known or (*key[:-1], not key[-1]) in known:
                     continue
                 known.add(key)
                 # a name of a gender the rule was never seen with: it may not hold for it
@@ -3436,8 +3454,11 @@ def _derived(facts: tuple[ClauseThought, ...], rules: tuple[LearnedRule, ...],
                 mark = hashlib.sha256(repr(rule.key).encode()).hexdigest()[:12]
                 new.append(replace(
                     thought, clause_kind="statement", focus_role=None,
-                    evidence=(f"rule:{mark}", *(("guess",) if guessed else ()),
-                              *(f"answer_on:{proposition_key(f)!r}" for f in used)),
+                    evidence=tuple(dict.fromkeys((
+                        f"rule:{mark}", *(("guess",) if guessed else ()),
+                        *(f"answer_on:{proposition_key(f)!r}" for f in used),
+                        *(e for f in used if any(m.startswith("rule:") for m in f.evidence)
+                          for e in f.evidence if e.startswith("answer_on:"))))),
                     # a guess weighs as much as people said the rule: 1 time .25, 6 times .43
                     confidence=round(min(f.confidence for f in used) * (
                         0.5 * rule.support / (rule.support + 1) if guessed else 0.8), 3)))
@@ -6331,6 +6352,40 @@ def proposition_key(thought: ClauseThought, *, signed: bool = True, canonical=No
     return (canonical.get(key[0], key[0]), *key[1:])
 
 
+def _bound_argument(argument: ConceptArgument) -> bool:
+    return any(w.participant_ref is not None
+               for w in (argument.head, *argument.modifiers, *argument.postmodifiers))
+
+
+def _proof_argument_key(argument: ConceptArgument) -> tuple:
+    """A local binding key; do not change historical lexical/persistent keys."""
+    raw = _argument_key(argument)
+    if not _bound_argument(argument):
+        return raw
+
+    def mark(word, lemma):
+        return (("participant_ref", word.participant_ref)
+                if word.participant_ref is not None else lemma)
+
+    return (mark(argument.head, raw[0]), *raw[1:5],
+            tuple(mark(w, m) for w, m in zip(argument.modifiers, raw[5], strict=True)),
+            tuple(mark(w, m) for w, m in zip(argument.postmodifiers, raw[6], strict=True)))
+
+
+def _proof_key(thought: ClauseThought, *, signed=True) -> tuple:
+    """An in-memory proof key retaining explicitly bound participants in their roles.
+
+    Unbound thoughts retain the historical proposition_key verbatim. The
+    proposition_key used by stored records, lexical categories and rendering is
+    deliberately not replaced by this instance-specific key.
+    """
+    key = proposition_key(thought, signed=signed)
+    if not any(_bound_argument(d.argument) for d in thought.dependencies):
+        return key
+    return (*key[:3], tuple(sorted(((d.role, _proof_argument_key(d.argument))
+                                    for d in thought.dependencies), key=repr)), key[-1])
+
+
 def contextual(thought: ClauseThought) -> bool:
     return any(dep.argument.head.lemma in _RELATIVE | _THIRD_PERSON for dep in thought.dependencies)
 
@@ -6357,9 +6412,12 @@ def _match(
         value = supplied[role]
         if argument.head.entity_kind == "semantic_variable":
             previous = result.get(argument.head.lemma)
-            if previous is not None and _argument_key(previous) != _argument_key(value):
+            if previous is not None and _proof_argument_key(previous) != _proof_argument_key(value):
                 return None
             result[argument.head.lemma] = value
+        elif _bound_argument(argument):
+            if _proof_argument_key(argument) != _proof_argument_key(value):
+                return None
         elif _argument_key(argument) != _argument_key(value):
             return None
     return result
@@ -6376,7 +6434,8 @@ def _instantiate(
     return replace(
         thought,
         dependencies=tuple(
-            replace(dep, argument=bindings.get(dep.argument.head.lemma, dep.argument))
+            replace(dep, argument=bindings[dep.argument.head.lemma])
+            if dep.argument.head.entity_kind == "semantic_variable" else dep
             for dep in thought.dependencies
         ),
     )
@@ -6389,7 +6448,7 @@ def matches_proposition(pattern: ClauseThought, actual: ClauseThought) -> bool:
 def infer_meanings(
     records: tuple[MeaningRecord, ...], *, assumptions: tuple[ClauseThought, ...] = ()
 ) -> tuple[MeaningProof, ...]:
-    proofs: dict[tuple, MeaningProof] = {}
+    seeds: dict[tuple, MeaningProof] = {}
     rules = []
     for record in records:
         if record.kind == "refuted":
@@ -6398,8 +6457,8 @@ def infer_meanings(
             for thought in record.conclusions:
                 if thought.clause_kind == "content":
                     continue  # said only under a condition or by someone: no fact to infer from
-                proofs.setdefault(
-                    proposition_key(thought),
+                seeds.setdefault(
+                    _proof_key(thought),
                     MeaningProof(thought, (record.source_event_id,), claim_ids=record.claim_ids),
                 )
         else:
@@ -6408,72 +6467,85 @@ def infer_meanings(
                 # A conjunction in a definition is reversed only as a whole.
                 rules.append((record, record.conclusions, record.premises))
     for thought in assumptions:
-        proofs[proposition_key(thought)] = MeaningProof(thought, tuple(thought.evidence))
-    for _ in range(5):
-        snapshot = tuple(proofs.values())
-        conflicts = {
-            proposition_key(p.thought, signed=False)
-            for p in snapshot
-            if proposition_key(replace(p.thought, negated=not p.thought.negated)) in proofs
-        }
-        changed = False
-        for record, premises, conclusions in rules[:256]:
-            matches: list[tuple[dict, tuple[MeaningProof, ...]]] = [({}, ())]
-            for premise in premises:
-                following = []
+        seeds[_proof_key(thought)] = MeaningProof(thought, tuple(thought.evidence))
+
+    def disputed(proofs: dict[tuple, MeaningProof]) -> set[tuple]:
+        return {key[:-1] for key in proofs if (*key[:-1], not key[-1]) in proofs}
+
+    def derive(allowed: set[tuple] | None = None) -> dict[tuple, MeaningProof]:
+        # Start afresh from observations/assumptions, not from the previous
+        # conclusions: a cycle without a surviving premise proves nothing.
+        proofs = {key: p for key, p in seeds.items() if allowed is None or key in allowed}
+        for _ in range(5):
+            snapshot = tuple(proofs.items())
+            conflicts = disputed(proofs)
+            changed = False
+            for record, premises, conclusions in rules[:256]:
+                matches: list[tuple[dict, tuple[MeaningProof, ...]]] = [({}, ())]
+                for premise in premises:
+                    following = []
+                    for bindings, sources in matches:
+                        for key, proof in snapshot:
+                            if key[:-1] in conflicts:
+                                continue
+                            bound = _match(premise, proof.thought, bindings)
+                            if bound is not None:
+                                following.append((bound, (*sources, proof)))
+                    matches = following[:64]
                 for bindings, sources in matches:
-                    for proof in snapshot:
-                        if proposition_key(proof.thought, signed=False) in conflicts:
-                            continue
-                        bound = _match(premise, proof.thought, bindings)
-                        if bound is not None:
-                            following.append((bound, (*sources, proof)))
-                matches = following[:64]
-            for bindings, sources in matches:
-                events = tuple(
-                    dict.fromkeys(
-                        (*[e for p in sources for e in p.source_event_ids], record.source_event_id)
-                    )
-                )
-                path = tuple(
-                    dict.fromkeys((*[r for p in sources for r in p.rule_ids], record.meaning_id))
-                )
-                for conclusion in conclusions:
-                    thought = _instantiate(conclusion, bindings)
-                    if thought is None:
-                        continue
-                    thought = replace(thought, evidence=events, confidence=0.84)
-                    key = proposition_key(thought)
-                    if key not in proofs:
-                        proofs[key] = MeaningProof(
-                            thought,
-                            events,
-                            path,
-                            tuple(proposition_key(p.thought) for p in sources),
-                            tuple(dict.fromkeys(c for p in sources for c in p.claim_ids)),
+                    events = tuple(
+                        dict.fromkeys(
+                            (*[e for p in sources for e in p.source_event_ids], record.source_event_id)
                         )
-                        changed = True
-            if len(proofs) >= 128:
+                    )
+                    path = tuple(
+                        dict.fromkeys((*[r for p in sources for r in p.rule_ids], record.meaning_id))
+                    )
+                    for conclusion in conclusions:
+                        thought = _instantiate(conclusion, bindings)
+                        if thought is None:
+                            continue
+                        thought = replace(thought, evidence=events, confidence=0.84)
+                        key = _proof_key(thought)
+                        if allowed is not None and key not in allowed:
+                            continue
+                        if key not in proofs:
+                            proofs[key] = MeaningProof(
+                                thought,
+                                events,
+                                path,
+                                tuple(_proof_key(p.thought) for p in sources),
+                                tuple(dict.fromkeys(c for p in sources for c in p.claim_ids)),
+                            )
+                            changed = True
+                if len(proofs) >= 128:
+                    break
+            if not changed or len(proofs) >= 128:
                 break
-        if not changed or len(proofs) >= 128:
-            break
-    conflicts = {
-        proposition_key(p.thought, signed=False)
-        for p in proofs.values()
-        if proposition_key(replace(p.thought, negated=not p.thought.negated)) in proofs
-    }
-    invalid = {
-        key for key, p in proofs.items() if proposition_key(p.thought, signed=False) in conflicts
-    }
-    # A later conflicting rule also retracts descendants of the disputed fact.
-    for _ in range(len(proofs)):
-        following = invalid | {
-            key for key, p in proofs.items() if any(parent in invalid for parent in p.premise_keys)
-        }
-        if following == invalid:
-            break
-        invalid = following
-    return tuple(p for key, p in proofs.items() if key not in invalid)
+        return proofs
+
+    proofs = derive()
+    conflicts = disputed(proofs)
+    if not conflicts:
+        return tuple(proofs.values())
+    blocked = {key for key in proofs if key[:-1] in conflicts}
+    allowed = set(proofs) - blocked
+    # Removing a disputed fact must remove the witness, not necessarily the
+    # conclusion: A -> X and B -> X are alternative proofs, unlike A & B -> X.
+    # Only replay when a surviving candidate's chosen proof used a blocked key.
+    if not any(parent in blocked for key in allowed for parent in proofs[key].premise_keys):
+        return tuple(p for key, p in proofs.items() if key in allowed)
+
+    # The original skeptical conflict boundary is fixed for this call. Re-run
+    # the existing bounded inference once with both signs of those propositions
+    # excluded. Do not let a different traversal at a search cap introduce new
+    # conclusions outside the original candidate set (and unexamined conflicts).
+    # This finds supported alternatives within the existing limits without
+    # retaining every possible proof path or claiming complete truth maintenance.
+    surviving = derive(allowed)
+    # Preserve the original proposition order, but return the newly validated
+    # proof and its actual premises/rules/sources, never the discarded witness.
+    return tuple(surviving[key] for key in proofs if key in surviving)
 
 
 def _conditional_query(text: str) -> MeaningQuery | None:

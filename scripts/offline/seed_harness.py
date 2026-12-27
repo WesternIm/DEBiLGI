@@ -176,7 +176,22 @@ class LocalTransport:
 class OfflineChat:
     """One person talking to the bot in the channel, through the same workflow as Discord."""
 
-    def __init__(self, path: Path, *, person: int = 0, start: datetime | None = None):
+    def __init__(self, path: Path, *, person: int = 0, start: datetime | None = None,
+                 research_allocation: str = "adaptive", visual_research_mode: str = "default",
+                 structure_partition: str = "global", relative_engine: str = "original"):
+        if structure_partition not in {"global", "relative"}:
+            raise ValueError("Unknown structural partition family")
+        if relative_engine not in {"original","incremental"} or (structure_partition!="relative" and relative_engine!="original"):
+            raise ValueError("Relative implementation requires relative partition")
+        self.structure_partition=structure_partition
+        self.relative_engine=relative_engine
+        from scripts.offline.console_files import VISUAL_RESEARCH_MODES
+        if visual_research_mode not in VISUAL_RESEARCH_MODES:
+            raise ValueError("Unknown offline visual research mode")
+        self.visual_research_mode=visual_research_mode
+        if research_allocation not in {"adaptive","fixed"}:
+            raise ValueError("Explicit experimental research allocation policy required")
+        self.research_allocation=research_allocation
         self.path = path
         self.person = person
         self.clock = start or datetime.now(UTC)
@@ -184,6 +199,162 @@ class OfflineChat:
         self.message_id = 1_990_000_000_000_000_000
         self.transport = LocalTransport()
         self.last_reason = None
+        # Latest bounded local sensor receipt; not a language assertion or a
+        # learned scene. Exact RGB pixels remain accessible without text dump.
+        self.last_video = None
+        self.last_visual_scope = None
+        self.last_visual_receipt = None
+        self.last_research = None
+        self.last_structure = None
+        self.last_motion = None
+        self.last_square = None
+        self.last_moving_square = None
+        self.last_fill_square = None
+        self.last_stable_fill = None
+        self.last_color_square = None
+        self.last_boundary_choice = None
+        self.last_adaptive_overview = None
+        self.last_continuing_overview = None
+        self.continuing_overview_limits = None
+        self.continuing_overview_sensor_limits = None
+        self.continuing_overview_gif_cursor = False
+        self.continuing_overview_gif_stream_boundary = False
+        self.last_gif_cursor_stats = None
+
+    def observe_video(self,evidence,*,deadline:float|None=None):
+        """Transfer the actual local sensory receipt into the native cognitive
+        owner when initialized, without passing a text description as fact.
+        """
+        if not hasattr(self,"bot"):
+            return None  # Direct file inspection without the native owner.
+        from debilgi.cognition.spatial_memory import VisualScope
+        self.last_visual_scope=VisualScope(GUILD,CHANNEL,USER+self.person)
+        self.last_visual_receipt=self.bot.cognitive_core.observe_video(self.last_visual_scope,evidence,deadline=deadline)
+        return self.last_visual_receipt
+
+    def observe_structure(self,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_structure=self.bot.cognitive_core.observe_structure(
+            self.last_visual_scope,self.last_visual_receipt,deadline=deadline,partition=self.structure_partition,relative_engine=self.relative_engine)
+        return self.last_structure
+
+    def begin_video_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_research=self.bot.cognitive_core.begin_visual_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline,
+            allocation_policy=self.research_allocation)
+        return self.last_research
+
+    def finish_video_research(self,study,evidence):
+        if study is not self.last_research:
+            raise ValueError("Native current research receipt required")
+        self.last_research=self.bot.cognitive_core.finish_visual_research(study,evidence)
+        return self.last_research
+
+    def begin_motion_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_motion=self.bot.cognitive_core.begin_motion_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_motion
+
+    def finish_motion_research(self,study,evidence):
+        if study is not self.last_motion:raise ValueError("Native current motion receipt required")
+        self.last_motion=self.bot.cognitive_core.finish_motion_research(study,evidence)
+        return self.last_motion
+
+    def begin_square_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_square=self.bot.cognitive_core.begin_square_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_square
+
+    def finish_square_research(self,study,evidence):
+        if study is not self.last_square:raise ValueError("Native current square receipt required")
+        self.last_square=self.bot.cognitive_core.finish_square_research(study,evidence)
+        return self.last_square
+
+    def begin_moving_square_research(self,evidence,limits,*,deadline:float,forward_only:bool=False):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_moving_square=self.bot.cognitive_core.begin_moving_square_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline,forward_only=forward_only)
+        return self.last_moving_square
+
+    def finish_moving_square_research(self,study,evidence):
+        if study is not self.last_moving_square:raise ValueError("Native current moving square receipt required")
+        self.last_moving_square=self.bot.cognitive_core.finish_moving_square_research(study,evidence)
+        return self.last_moving_square
+
+    def begin_fill_square_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_fill_square=self.bot.cognitive_core.begin_fill_square_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_fill_square
+
+    def begin_stable_fill_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_stable_fill=self.bot.cognitive_core.begin_stable_fill_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_stable_fill
+
+    def finish_stable_fill_research(self,study,evidence):
+        if study is not self.last_stable_fill:raise ValueError("Native current stable fill receipt required")
+        self.last_stable_fill=self.bot.cognitive_core.finish_stable_fill_research(study,evidence)
+        return self.last_stable_fill
+
+    def begin_color_square_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_color_square=self.bot.cognitive_core.begin_color_square_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_color_square
+
+    def begin_continuing_overview_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_continuing_overview=self.bot.cognitive_core.begin_continuing_overview_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline,study_limits=self.continuing_overview_limits)
+        return self.last_continuing_overview
+
+    def finish_continuing_overview_research(self,study,evidence):
+        if study is not self.last_continuing_overview:raise ValueError("Native current continuation receipt required")
+        self.last_continuing_overview=self.bot.cognitive_core.finish_continuing_overview_research(study,evidence)
+        return self.last_continuing_overview
+
+    def begin_adaptive_overview_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_adaptive_overview=self.bot.cognitive_core.begin_adaptive_overview_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_adaptive_overview
+
+    def begin_boundary_choice_research(self,evidence,limits,*,deadline:float):
+        if not hasattr(self,"bot") or self.last_visual_receipt is None or self.last_visual_scope is None:
+            return None
+        self.last_boundary_choice=self.bot.cognitive_core.begin_boundary_choice_research(
+            self.last_visual_scope,evidence,self.last_visual_receipt,limits,deadline=deadline)
+        return self.last_boundary_choice
+
+    def finish_boundary_choice_research(self,study,evidence):
+        if study is not self.last_boundary_choice:raise ValueError("Native current boundary choice receipt required")
+        self.last_boundary_choice=self.bot.cognitive_core.finish_boundary_choice_research(study,evidence)
+        return self.last_boundary_choice
+
+    async def video_window(self,name:str,*,start_index:int=0,limits=None,source_sha256:str|None=None):
+        """Explicitly request neutral decoder-sequence observations under the
+        same file custody and deadline; not an automatic choice of an object,
+        landmark, frame meaning, or outcome. The caller may bind a continuation
+        to the previous observation's exact compressed-source digest.
+        """
+        from scripts.offline.console_files import inspect_file
+        return await inspect_file(self,name,video_start=start_index,video_limits=limits,
+                                  expected_video_sha=source_sha256,video_only=True)
 
     async def __aenter__(self):
         from debilgi.discord.reply_workflow import ReplyWorkflow
@@ -251,7 +422,8 @@ class OfflineChat:
         return True
 
 
-async def chat(path: Path, *, in_place: bool, person: int) -> None:
+async def chat(path: Path, *, in_place: bool, person: int, visual_research_mode: str = "default",
+               structure_partition: str = "global", relative_engine: str = "original") -> None:
     from scripts.offline import console_files
 
     target = path
@@ -262,7 +434,8 @@ async def chat(path: Path, *, in_place: bool, person: int) -> None:
             source.backup(copy)
     print(f"DEBiLGI offline, database {target}. /wait N - N minutes pass, /who N - another "
           "person, /like и /dislike - реакция на последний ответ, /quit - exit.", flush=True)
-    async with OfflineChat(target, person=person) as session:
+    async with OfflineChat(target, person=person, visual_research_mode=visual_research_mode,
+                              structure_partition=structure_partition,relative_engine=relative_engine) as session:
         loop = asyncio.get_running_loop()
         while True:
             line = await loop.run_in_executor(None, lambda: input("> "))
@@ -310,6 +483,13 @@ def main() -> None:
     talking.add_argument("--in-place", action="store_true",
                          help="write into this database instead of a fresh copy")
     talking.add_argument("--person", type=int, default=0)
+    from scripts.offline.console_files import VISUAL_RESEARCH_MODES
+    talking.add_argument("--visual-research-mode", choices=VISUAL_RESEARCH_MODES, default="default",
+                         help="offline experiment: default=scalar video, structural still; explicit scalar, structure, motion, square, moving_square, forward_square, fill_square, stable_fill, color_square, boundary_choice, adaptive_overview or continuing_overview")
+    talking.add_argument("--structure-partition", choices=("global","relative"), default="global",
+                         help="provided structural partition family; relative is an experimental ablation")
+    talking.add_argument("--relative-engine", choices=("original","incremental"), default="original",
+                         help="equivalent relative algorithm implementation, no changed pass cap")
     tasks = commands.add_parser("tasks", help="independent questions with optional TSV answers")
     tasks.add_argument("path", type=Path)
     tasks.add_argument("--jobs", type=int, help="limit the number of worker processes")
@@ -331,7 +511,9 @@ def main() -> None:
         print(json.dumps(asyncio.run(seed(args.database, args.jsonl, args.limit)), indent=2))
     else:
         with suppress(EOFError, KeyboardInterrupt):
-            asyncio.run(chat(args.database, in_place=args.in_place, person=args.person))
+            asyncio.run(chat(args.database, in_place=args.in_place, person=args.person,
+                             visual_research_mode=args.visual_research_mode,structure_partition=args.structure_partition,
+                             relative_engine=args.relative_engine))
 
 
 if __name__ == "__main__":
