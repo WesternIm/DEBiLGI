@@ -1278,11 +1278,16 @@ class PropositionMemory:
             await self._observe_told(event, text)
 
     async def _observe_told(self, event: Event, text: str) -> None:
+        from debilgi.language.turn_scope import preceding_span
+
+        prefix = preceding_span(event)
+        read_event = prefix.text_view(event) if prefix is not None else event
+        read_text = _written(read_event) if prefix is not None else text
         await self._observe_relations(event, text)
         await self._observe_dialogue(event)
-        await self._observe_meanings(event, text)
+        await self._observe_meanings(read_event, read_text)
         await self._project_claims(event)
-        await self._observe_rules(event, text)
+        await self._observe_rules(read_event, read_text)
         if source_kind(event) != "corpus_form":
             from debilgi.language.lexicon import LexiconService
 
@@ -1297,9 +1302,9 @@ class PropositionMemory:
         if retained:
             return
         reports = []
-        for sentence in proposition_sentences(text):
+        for sentence in proposition_sentences(read_text):
             thought = statement_thought(
-                event.meaning if sentence.casefold() == event.meaning.text else sentence,
+                read_event.meaning if sentence.casefold() == read_event.meaning.text else sentence,
                 speaker="user",
             )
             if thought is None:
@@ -1722,6 +1727,14 @@ class PropositionMemory:
         )
         from debilgi.language.semantic_graph import as_written
 
+        from debilgi.language.turn_scope import preceding_span
+
+        prefix = preceding_span(event)
+        if prefix is not None:
+            # Read only the earlier statement span through the unchanged
+            # statement projector.  The journal still has the actual whole
+            # message under this ID, with no fabricated intermediate turn.
+            event = prefix.text_view(event)
         structure = event.meaning
         thoughts = self._told_in(event)
         if thought_parts_enabled() and not structure.corrections:
@@ -1751,7 +1764,7 @@ class PropositionMemory:
         dialogue = await self._database.fetchone(
             "SELECT * FROM language_dialogue_reports WHERE answer_event_id = ?", (event.event_id,)
         )
-        if dialogue:
+        if dialogue and prefix is None:
             thoughts.append(thought_from_data(json.loads(dialogue["thought_json"])))
         if _after_no(_written(event) or structure.text) and thoughts and (
                 last := await self._last_answer(event)) is not None and any(
@@ -1766,8 +1779,10 @@ class PropositionMemory:
             (event.event_id,),
         )
         if not thoughts:
-            thoughts.extend(_concluded(
-                meaning_from_data(json.loads(row["record_json"])) for row in legacy))
+            records = (extract_meanings(_written(event), event.event_id, structure=structure)
+                       if prefix is not None else
+                       (meaning_from_data(json.loads(row["record_json"])) for row in legacy))
+            thoughts.extend(_concluded(r for r in records if r.kind == "fact"))
         if thought_parts_enabled() and thoughts:
             thoughts = await self._of_whom_before(event, thoughts)
         from debilgi.language.lexicon import LexiconService
@@ -1825,6 +1840,7 @@ class PropositionMemory:
                 dependencies=tuple(dependencies),
                 semantic_time=time,
                 source_event_id=event.event_id,
+                evidence=thought.evidence + ((prefix.receipt,) if prefix is not None else ()),
             )
             key = meaning_key(thought, canon)
             unique[key, thought.negated] = thought
@@ -1971,7 +1987,7 @@ class PropositionMemory:
                     ),
                 )
                 sources = tuple(dict.fromkeys((event.event_id, *thought.evidence)))
-                if dialogue:
+                if dialogue and prefix is None:
                     sources = tuple(dict.fromkeys((*sources, dialogue["question_event_id"])))
                 # Only a message the store holds is a source: a thought's evidence can also hold
                 # marks of how it was said («guess», «hedge:наверное») or a message that was never
@@ -2614,6 +2630,7 @@ class PropositionMemory:
         *,
         hypotheses=(),
         reconcile=True,
+        current_prefix=None,
     ) -> Known | Unknown:
         query = query_from_event(event, text, timezone=self._timezone, hypotheses=hypotheses)
         if query.requested_attribute and query.predicate is None:
@@ -2638,7 +2655,7 @@ class PropositionMemory:
                     )
         if reconcile and self_query(query):
             await self.project_agent_sources(event)
-        result = await self.query_claims(query, reconcile=reconcile)
+        result = await self.query_claims(query, reconcile=reconcile, current_prefix=current_prefix)
         from debilgi.config import thought_scales_enabled
 
         if thought_scales_enabled() and isinstance(result, Known):
@@ -2757,7 +2774,8 @@ class PropositionMemory:
                 holding[key] = spans[len(spans) // 2]
         return holding
 
-    async def query_claims(self, query: ClaimQuery, *, reconcile=True) -> Known | Unknown:
+    async def query_claims(self, query: ClaimQuery, *, reconcile=True,
+                           current_prefix=None) -> Known | Unknown:
         """A scoped structural query. Empty results are never negative assertions."""
         if reconcile and not getattr(self._database, "_meaning_evidence_ready", False):
             await self.reindex_evidence()
@@ -2797,6 +2815,17 @@ class PropositionMemory:
             query.snapshot_at,
             query.exclude_event_id,
         ]
+        if self_query(query):
+            current_prefix = None
+        if current_prefix is not None:
+            # A scope receipt is accepted only for the real current event;
+            # exact raw source custody is checked on each admitted row below.
+            if current_prefix.source_event_id != query.exclude_event_id:
+                current_prefix = None
+            else:
+                clauses[-2] = "(c.source_time < ? OR c.source_time = ?)"
+                clauses[-1] = "(c.source_event_id != ? OR c.source_time = ?)"
+                params.append(query.snapshot_at)
         if self_query(query):
             clauses.append("c.source_kind = 'agent_observed'")
         from debilgi.language.lexicon import LexiconService
@@ -2871,6 +2900,14 @@ class PropositionMemory:
             + " ORDER BY c.source_time DESC, c.claim_id",
             params,
         )
+        if current_prefix is not None:
+            from debilgi.language.turn_scope import preceding_span
+
+            row = await self._database.fetchone("SELECT * FROM events WHERE event_id=?",
+                                                (query.exclude_event_id,))
+            if row is None or preceding_span(EventRepository._from_row(row)) != current_prefix:
+                # Invalid receipt must never relax the normal current-event cutoff.
+                return await self.query_claims(query, reconcile=reconcile)
         claims = []
         reports = []
         seen_meanings = set()
@@ -2884,6 +2921,16 @@ class PropositionMemory:
             ).predicate_children(query)
         for row in rows:
             thought = thought_from_data(json.loads(row["thought_json"]))
+            if current_prefix is not None and row["source_event_id"] == query.exclude_event_id:
+                if (row["source_time"] != query.snapshot_at
+                        or row["speaker_id"] != query.speaker_id
+                        or row["channel_id"] != query.channel_id
+                        or row["source_kind"] not in {"self_report", "other_report"}
+                        or thought.clause_kind != "statement"
+                        or current_prefix.receipt not in thought.evidence):
+                    continue
+            elif current_prefix is not None and row["source_time"] >= query.snapshot_at:
+                continue
             if row["subject_ref"].startswith("discord:user:") and row["subject_ref"] != (
                 f"discord:user:{query.speaker_id}"
             ):
@@ -3107,7 +3154,8 @@ class PropositionMemory:
 
     async def learned_meanings(self, event: Event, *,
                                claim_receipts: list[CanonicalClaim] | None = None,
-                               reconcile: bool = True
+                               reconcile: bool = True,
+                               current_prefix=None
                                ) -> tuple[MeaningRecord, ...]:
         if event.channel_id is None or event.actor_id is None:
             return ()
@@ -3165,7 +3213,8 @@ class PropositionMemory:
                 row["predicate"],
                 calendar_zone=getattr(self._timezone, "key", None),
             )
-            for claim in (await self.query_claims(query, reconcile=reconcile)).claims:
+            for claim in (await self.query_claims(query, reconcile=reconcile,
+                                                  current_prefix=current_prefix)).claims:
                 if claim_receipts is not None:
                     captured.append(claim)
                 result.append(
@@ -3243,7 +3292,8 @@ class PropositionMemory:
                          if r["event_id"].startswith(prefix))
 
     async def relevant_reports(
-        self, event: Event, query: str, *, current_only: bool = False, reconcile: bool = True
+        self, event: Event, query: str, *, current_only: bool = False, reconcile: bool = True,
+        current_prefix=None,
     ) -> tuple[tuple[str, str], ...]:
         """Legacy historical evidence, or active graph facts for the surface gate."""
         request = replace(
@@ -3252,7 +3302,8 @@ class PropositionMemory:
             include_history=not current_only,
             requested_role=None,
         )
-        result = await self.query_claims(request, reconcile=reconcile)
+        result = await self.query_claims(request, reconcile=reconcile,
+                                         current_prefix=current_prefix)
         reports = []
         for claim in result.claims:
             if current_only:
@@ -3271,7 +3322,21 @@ class PropositionMemory:
                 reports.append((claim.source_event_id, row["text"]))
         return tuple(dict.fromkeys(reports))
 
-    async def own_lines(self, event: Event) -> tuple[tuple[str, str], ...]:
+    @staticmethod
+    def _with_preceding_span(rows, event: Event, prefix, limit):
+        if prefix is None:
+            return rows
+        from debilgi.language.turn_scope import preceding_span
+
+        if preceding_span(event) != prefix:
+            return rows
+        # The exact span is an earlier observation within the same source,
+        # represented in the same row shape only for this read. No row is written.
+        payload = prefix.text_view(event).payload
+        return ({"event_id": event.event_id,
+                 "payload_json": json.dumps(dict(payload), ensure_ascii=False)}, *rows[:limit-1])
+
+    async def own_lines(self, event: Event, *, current_prefix=None) -> tuple[tuple[str, str], ...]:
         """(``DEBILGI_THOUGHT_NUMBERS``) The last turns of the person in this channel, oldest
         first: the same ones ``learned_meanings`` holds the records of."""
         if event.channel_id is None or event.actor_id is None:
@@ -3284,6 +3349,7 @@ class PropositionMemory:
             (event.guild_id, event.channel_id, event.actor_id, event.event_id,
              event.utc_timestamp.isoformat(), EventType.MESSAGE_CREATED.value,
              EventType.MESSAGE_REPLIED.value))
+        rows = self._with_preceding_span(rows, event, current_prefix, 256)
         return tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
             payload.get("content") or ""))) for row in reversed(rows)
             if reading_budget.readable(payload := json.loads(row["payload_json"])))
@@ -3588,6 +3654,7 @@ class PropositionMemory:
         query: str,
         *,
         speaker_only: bool = False,
+        current_prefix=None,
     ) -> tuple[tuple[str, str], ...]:
         """Use the event database as a durable corpus, including unparsed chat.
 
@@ -3614,6 +3681,7 @@ class PropositionMemory:
                 event.actor_id,
             ),
         )
+        rows = self._with_preceding_span(rows, event, current_prefix, 512)
         query_terms = set(content_lemmas(query))
         ranked = []
         for index, row in enumerate(rows):

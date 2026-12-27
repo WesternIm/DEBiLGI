@@ -1563,7 +1563,28 @@ class SafeMentionReplyService:
     ) -> ReplyContext:
         """One evidence-reading path for day and replay; the latter performs no reconciliation."""
         from debilgi.config import thought_asking_enabled, thought_intent_enabled
+        from debilgi.language.turn_scope import preceding_span
 
+        prefix = preceding_span(event)
+        if prefix is not None:
+            question_view = prefix.text_view(event, question=True)
+            question = self._clean_content(question_view)
+            presented = self._clean_content(event)
+            # Do not overwrite another focused task or a correction. A
+            # current-turn question may only be the actual question suffix.
+            shaped = {question.casefold(), presented.casefold()}
+            if (context.prompt.casefold() not in shaped
+                    and context.turn_prompt.casefold() not in shaped):
+                prefix = None
+            elif context.focus_reason in {"own_delivered_turn_repair",
+                    "repair_previous_answer_request", "active_repair_task"}:
+                prefix = None
+            else:
+                context = replace(context, prompt=question, turn_prompt=question,
+                                  input_meaning=question_view.meaning,
+                                  dialogue_state=None,
+                                  focus_reason="current_question_span")
+        prefix_read = {"current_prefix": prefix} if prefix is not None else {}
         if thought_asking_enabled() and self._proposition_memory is not None:
             context = await self._heard_as_asked(event, context)
         if thought_intent_enabled() and context.asked is None:
@@ -1584,15 +1605,15 @@ class SafeMentionReplyService:
             read_only = {} if reconcile else {"reconcile": False}
             gathered = await asyncio.gather(
                 self._proposition_memory.retrieve_claims(
-                    event, context.prompt, hypotheses=partner_hypotheses, **read_only
+                    event, context.prompt, hypotheses=partner_hypotheses, **read_only, **prefix_read
                 ),
-                self._proposition_memory.relevant_utterances(event, query),
+                self._proposition_memory.relevant_utterances(event, query, **prefix_read),
                 self._proposition_memory.learned_word_relations(event),
                 self._proposition_memory.relevant_dialogue_reports(event, query, **read_only),
                 self._proposition_memory.learned_meanings(
-                    event, claim_receipts=hole_claims, **read_only),
+                    event, claim_receipts=hole_claims, **read_only, **prefix_read),
                 self._proposition_memory.relevant_reports(
-                    event, query, current_only=True, **read_only),
+                    event, query, current_only=True, **read_only, **prefix_read),
             )
             claims, corpus, relations, dialogue_reports, meanings, reports = gathered
             context = replace(
@@ -1619,6 +1640,7 @@ class SafeMentionReplyService:
                     written_prompt=(
                         context.asked and context.asked.question and context.prompt
                         ) or _WHITESPACE_RE.sub(" ", render_message_content(
+                            prefix.question if prefix is not None else
                             str(event.payload.get("content") or ""), event.payload)).strip(),
                     word_vectors=distributional.for_guild(event.guild_id),
                     word_weights=word_weight.for_guild(event.guild_id),
@@ -1633,8 +1655,8 @@ class SafeMentionReplyService:
                 from debilgi.language.left_out import WHO_BEFORE
 
                 if thought_numbers_enabled() and "?" in context.written_prompt:
-                    context = replace(
-                        context, own_lines=await self._proposition_memory.own_lines(event))
+                    context = replace(context, own_lines=await self._proposition_memory.own_lines(
+                        event, **prefix_read))
                     if own_word_enabled():
                         from debilgi.language.semantic_graph import NAMES_HERE, names_told
 
@@ -1664,6 +1686,14 @@ class SafeMentionReplyService:
             from debilgi.language.generative_planner import as_it_stands
 
             context = as_it_stands(context)
+            if prefix is not None and reconcile:
+                await self._trace_step(
+                    event.event_id, stage="input", component="current_question_span",
+                    status="observed", summary="same-event statement span precedes question",
+                    details={"source_event": event.event_id, "receipt": prefix.receipt,
+                             "admitted_current_claims": [c.meaning_id for c in meanings
+                                if c.source_event_id == event.event_id]},
+                )
         return context
 
     async def _canonical_pass(

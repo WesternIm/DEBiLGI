@@ -208,13 +208,21 @@ def direct_hole(context, goal) -> EventHole | None:
         from debilgi.language.canonical_claims import _said_to_asker
         q = _said_to_asker(q, None)
 
+    from debilgi.config import thought_turn_scope_enabled
+
+    same_turn = thought_turn_scope_enabled() and any(
+        c.source_event_id == context.source_event_id and
+        any(e.startswith("turn-prefix:") for e in c.thought.evidence)
+        for c in context.event_hole_claims)
     prior = {source: text for source, text in context.own_lines
-             if source != context.source_event_id}
+             if source != context.source_event_id or same_turn}
     active = {c.claim_id: c for c in context.event_hole_claims
               if c.source_event_id in prior and c.source_kind in {"self_report", "other_report"}
               and query is not None and c.speaker_id == query.speaker_id
               and c.epistemic_status in {"fact", "hypothesis"} and not c.proof.rule_ids
-              and c.source_event_id in c.proof.source_event_ids}
+              and c.source_event_id in c.proof.source_event_ids
+              and (c.source_event_id != context.source_event_id or
+                   same_turn and any(e.startswith("turn-prefix:") for e in c.thought.evidence))}
     # A same-person hypothesis is usable only as an attributed report;
     # disputed claims are not admitted and independent world truth is not inferred.
     if not active:
@@ -317,7 +325,12 @@ def direct_hole(context, goal) -> EventHole | None:
                              "source_time": claim.source_time, "speaker_id": claim.speaker_id,
                              "proof_source_events": claim.proof.source_event_ids,
                              "active_claim": True, "claim_conclusion_index": i,
-                             "source_scope": "prior_report", "identity": claim.subject_ref,
+                             "source_scope": ("same_event_preceding_span" if
+                                 record.source_event_id == context.source_event_id else
+                                 "prior_report"), "identity": claim.subject_ref,
+                             **({"preceding_span_receipt": next(e for e in claim.thought.evidence
+                                 if e.startswith("turn-prefix:"))}
+                                if record.source_event_id == context.source_event_id else {}),
                              "epistemic_status": claim.epistemic_status,
                              "independent_world_proof": False})
             represented_claims = sum(c.source_event_id == record.source_event_id for c in active.values())

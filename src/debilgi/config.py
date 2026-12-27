@@ -457,6 +457,11 @@ def thought_frames_enabled() -> bool:
         "DEBILGI_THOUGHT_FRAMES", "").strip().lower() in _ON
 
 
+def thought_turn_scope_enabled() -> bool:
+    """Opt-in exact preceding statement spans inside one real message."""
+    return os.environ.get("DEBILGI_THOUGHT_TURN_SCOPE", "").strip().lower() in _ON
+
+
 def event_hole_enabled() -> bool:
     """Opt-in reported-event field binding; not implied by thought=all."""
     return os.environ.get("DEBILGI_THOUGHT_EVENT_HOLE", "").strip().lower() in _ON
