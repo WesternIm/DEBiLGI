@@ -1541,12 +1541,14 @@ class SafeMentionReplyService:
         curiosity = DEBILGI_GENOME.traits()["curiosity"]
         return lambda text: curiosity * sum(drawn(t) for t in set(content_lemmas(text)))
 
-    async def _heard_as_asked(self, event: Event, context):
+    async def _heard_as_asked(self, event: Event, context, *, current_prefix=None):
         """(``DEBILGI_THOUGHT_ASKING``) «Укажи столицу Кубы.» is heard as «какая столица Кубы?»."""
         from debilgi.language import asking, taught
 
-        lines = [text for _, text in await self._proposition_memory.own_lines(event)]
+        lines = [text for _, text in await self._proposition_memory.own_lines(
+            event, current_prefix=current_prefix)]
         asked = asking.heard(re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", render_message_content(
+            current_prefix.question if current_prefix is not None else
             str(event.payload.get("content") or ""), event.payload)).strip(),
             (*(taught.lines() if taught.enabled() else ()), *lines))
         if asked is None:
@@ -1565,37 +1567,55 @@ class SafeMentionReplyService:
         from debilgi.config import thought_asking_enabled, thought_intent_enabled
         from debilgi.language.turn_scope import preceding_span
 
-        prefix = preceding_span(event)
+        rejected = []
+        original_context = context
+        prefix = preceding_span(event, rejected=rejected)
         if prefix is not None:
             question_view = prefix.text_view(event, question=True)
             question = self._clean_content(question_view)
             presented = self._clean_content(event)
-            # Do not overwrite another focused task or a correction. A
-            # current-turn question may only be the actual question suffix.
+            # The *actual focused prompt*, not just the outer presentation,
+            # must refer to this source. Never replace a recovered task.
             shaped = {question.casefold(), presented.casefold()}
-            if (context.prompt.casefold() not in shaped
-                    and context.turn_prompt.casefold() not in shaped):
+            if context.prompt.casefold() not in shaped:
+                rejected.append("focused_request_is_not_current_span")
                 prefix = None
             elif context.focus_reason in {"own_delivered_turn_repair",
                     "repair_previous_answer_request", "active_repair_task"}:
+                rejected.append("repair_scope")
                 prefix = None
             else:
                 context = replace(context, prompt=question, turn_prompt=question,
                                   input_meaning=question_view.meaning,
+                                  turn_form=question_view.turn_form,
                                   dialogue_state=None,
                                   focus_reason="current_question_span")
-        prefix_read = {"current_prefix": prefix} if prefix is not None else {}
-        if thought_asking_enabled() and self._proposition_memory is not None:
-            context = await self._heard_as_asked(event, context)
-        if thought_intent_enabled() and context.asked is None:
-            from debilgi.language.semantic_graph import embedded_question
 
-            inner = embedded_question(context.prompt)
-            if inner is not None:
-                # (intent) «Ты помнишь, где я живу?» checks the agent on the held question:
-                # it is that question that is answered
-                context = replace(context, prompt=inner, turn_prompt=inner, input_meaning=None,
-                                  focus_reason="embedded_question")
+        async def interpret_request(current, span):
+            if thought_asking_enabled() and self._proposition_memory is not None:
+                current = await self._heard_as_asked(event, current, current_prefix=span)
+            if thought_intent_enabled() and current.asked is None:
+                from debilgi.language.semantic_graph import embedded_question
+
+                inner = embedded_question(current.prompt)
+                if inner is not None:
+                    current = replace(current, prompt=inner, turn_prompt=inner, input_meaning=None,
+                                      focus_reason="embedded_question")
+            return current
+
+        context = await interpret_request(context, prefix)
+        if prefix is not None and context.prompt.casefold() != question.casefold():
+            # A learned or embedded request may be something else. It may
+            # still use the ordinary reader, but cannot carry this receipt.
+            rejected.append("interpreted_request_differs_from_actual_span")
+            prefix = None
+            context = await interpret_request(original_context, None)
+        prefix_read = {"current_prefix": prefix} if prefix is not None else {}
+        if rejected and reconcile:
+            await self._trace_step(
+                event.event_id, stage="input", component="current_question_span",
+                status="rejected", summary="preceding source span not admitted",
+                details={"source_event": event.event_id, "reasons": rejected})
         if self._proposition_memory is not None:
             query = (
                 context.dialogue_state.retrieval_query if context.dialogue_state else context.prompt

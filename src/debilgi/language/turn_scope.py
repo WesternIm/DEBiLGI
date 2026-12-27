@@ -33,8 +33,9 @@ class PrecedingSpan:
             self.question if question else self.prefix)})
 
 
-def preceding_span(event) -> PrecedingSpan | None:
+def preceding_span(event, *, rejected=None) -> PrecedingSpan | None:
     from debilgi.config import thought_turn_scope_enabled
+    from debilgi.language import reading_budget
     from debilgi.language.generative_planner import proposition_sentences
     from debilgi.language.structured_utterance import _QUOTE_TOKENS, analyze_structured_utterance
 
@@ -43,35 +44,38 @@ def preceding_span(event) -> PrecedingSpan | None:
     raw = event.payload.get("content")
     if not isinstance(raw, str):
         return None
-    # Use the existing sentence-boundary operation and locate its final part
-    # in the unchanged original text (not a re-rendered/paraphrased sentence).
     parts = proposition_sentences(raw)
     if len(parts) < 2 or not parts[-1].endswith("?"):
         return None
+
+    def refuse(reason):
+        if rejected is not None:
+            rejected.append(reason)
+        return None
+
+    if event.payload.get("unread_fragments") or not reading_budget.readable(event.payload):
+        return refuse("source_unread_or_admission_rejected")
+    # The last sentence must occur literally at the source's end.
     question = parts[-1]
     start = len(raw.rstrip()) - len(question)
     if raw[start:start+len(question)] != question:
-        return None
+        return refuse("not_exact_question_span")
     end = len(raw[:start].rstrip())
     prefix = raw[:end]
-    if (not prefix or "?" in prefix or not prefix.endswith((".", "!", "…"))
-            or sum(ch in _QUOTE_TOKENS for ch in prefix) % 2):
-        return None
-    # A final question inside an unclosed group is not an unambiguous
-    # subsequent request.  The whole line remains with the native reader.
-    stack = []
-    pairs = {")": "(", "]": "[", "}": "{"}
-    for character in prefix:
-        if character in pairs.values():
-            stack.append(character)
-        elif character in pairs:
-            if not stack or stack.pop() != pairs[character]:
-                return None
-    if stack:
-        return None
+    if not prefix or "?" in prefix or not prefix.endswith((".", "!", "…")):
+        return refuse("preceding_question_or_uncertain_boundary")
+    # Native sentence readers can discard delimiters on isolation, making
+    # quoted/nested content appear as a standalone assertion. Until their
+    # per-clause scope has a certificate, do not open the current-event
+    # cutoff on any such source. The original whole input remains native.
+    if any(ch in _QUOTE_TOKENS or ch in "()[]{}`" for ch in raw):
+        return refuse("unproved_quoted_or_group_scope")
+    if not reading_budget.readable({**event.payload, "content": prefix}):
+        return refuse("prefix_admission_rejected")
     rendered = render_message_content(question, event.payload).strip()
     structure = analyze_structured_utterance(rendered)
-    if not structure.clauses or not all(c.clause_kind == "question" for c in structure.clauses):
-        return None
+    if (not structure.clauses
+            or not all(c.clause_kind == "question" for c in structure.clauses)):
+        return refuse("question_span_not_read_as_question")
     return PrecedingSpan(event.event_id, sha256(raw.encode()).hexdigest(),
                          end, start, prefix, question)
