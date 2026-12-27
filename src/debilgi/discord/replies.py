@@ -2986,7 +2986,21 @@ class SafeMentionReplyService:
             near_token = NEAR.set(None)
             try:
                 with canonical_meanings(canon), knowing(await self._told_before(event)):
-                    return await self._replay_sleep_episode(event, variation=variation)
+                    try:
+                        return await self._replay_sleep_episode(event, variation=variation)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        # A formerly unseen native-reader/solver failure
+                        # should describe the residual, not fabricate an
+                        # answer or stop all the other gaps tonight.
+                        await self._trace_step(event.event_id, stage="sleep_replay",
+                            component="native_planner", status="failed",
+                            summary="native replay raised an exception",
+                            details={"rejection": "native_replay_exception",
+                                     "exception_type": type(exc).__name__,
+                                     "exception": str(exc)})
+                        return ()
             finally:
                 NAMES_HERE.reset(names_token)
                 NEAR.reset(near_token)
@@ -3041,7 +3055,7 @@ class SafeMentionReplyService:
                     summary="original source not fully readable",
                     details={"rejection": "incomplete_source"})
                 return ()
-            context = replace(context, night_replay=True,
+            context = replace(context, night_replay=True, night_receipts=[],
                 dialogue_messages=messages,
                 dialogue_state=replace(
                     analyze_dialogue_state(prompt, messages, structure=event.meaning),
@@ -3229,7 +3243,8 @@ class SafeMentionReplyService:
             event.event_id, stage="sleep_replay", component="meaning_reader", status="completed",
             summary="candidate meanings checked against the original hole",
             details={"candidates": checked, "composition": composer.records if checked else [],
-                     **({"native_plans": native_checks, "native_unresolved": planning.unresolved,
+                     **({"native_plans": native_checks, "native_attempts": context.night_receipts,
+                        "native_unresolved": planning.unresolved,
                         "native_source": event.event_id, "visit": variation.get("visit", 0)}
                         if native else {})})
         return tuple(result[:3])

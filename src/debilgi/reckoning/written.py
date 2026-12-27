@@ -167,9 +167,9 @@ def answered(text: str, *, receipt=None) -> str | None:
             receipt["status"] = "extrapolated" if row else "missing"
         return row or None
     text, names = _named_by_letters(text, known)
-    said = _worked_out(text, known)
-    if receipt is not None:
-        receipt["status"] = "ready" if said and "?" not in said else "missing"
+    said = _worked_out(text, known, receipt=receipt)
+    if receipt is not None and not said:
+        receipt["status"] = "missing"
     return said and "".join(names.get(sign, sign) for sign in said)
 
 
@@ -307,7 +307,7 @@ def _names_in(text: str) -> set[str]:
     return {w if len(w) == 1 else _lemma(w) for w in re.findall(r"[^\W\d]\w*", text)}
 
 
-def _worked_out(text: str, known: Signs) -> str | None:
+def _worked_out(text: str, known: Signs, *, receipt=None) -> str | None:
     try:
         lines = lines_of_signs(text, known)
         for _, (start, stop) in lines if len(lines) > 1 else ():
@@ -321,7 +321,12 @@ def _worked_out(text: str, known: Signs) -> str | None:
     told = {p for line, _ in lines for p in line.split() if p.isalpha()}
     try:
         if told:
-            return _of_letters(known, [line for line, _ in lines], told, around)
+            result = _of_letters(known, [line for line, _ in lines], told, around)
+            if receipt is not None:
+                # A symbolic rearrangement does not yet certify admissibility
+                # of its domain, inverse uniqueness or missing guards.
+                receipt["status"] = "symbolic_transform" if result else "missing"
+            return result
         if len(lines) != 1 or re.search(r"\d", around):
             return None
         line, (start, stop) = lines[0]
@@ -338,6 +343,8 @@ def _worked_out(text: str, known: Signs) -> str | None:
     if found is None:
         return None
     said = said.removesuffix(known.same).strip().replace("( ", "(").replace(" )", ")")
+    if receipt is not None:
+        receipt.update(status="ready", expression=said, value=str(found))
     return f"{said} {known.same} {found}"
 
 

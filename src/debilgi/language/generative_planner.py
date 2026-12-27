@@ -2854,11 +2854,17 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     own = [text for _, text in context.own_lines]
     from debilgi.config import temporal_coordinate_enabled, thought_time_enabled
 
-    receipt = {"attempts": []} if context.night_replay else None
+    receipt = {"attempts": [], "source_event": context.source_event_id,
+               "request": asked} if context.night_replay else None
+    if receipt is not None and context.night_receipts is not None:
+        context.night_receipts.append(receipt)
     temporal=None
     if temporal_coordinate_enabled() and thought_time_enabled():
         from debilgi.reckoning.time_ingress import project
         temporal=project(asked,own,clock_at=context.source_timestamp,calendar_zone=context.calendar_zone)
+    if receipt is not None:
+        receipt["attempts"].append({"route": "temporal_coordinate",
+                                    "returned": temporal is not None})
     if temporal is not None:
         said=temporal.answer
         if receipt is not None:
@@ -2867,8 +2873,10 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                            projection=temporal.projection, kernel=temporal.kernel)
     else:
         said = own_trials.answered(asked, _in_signs)
-        if receipt is not None and said:
-            receipt.update(route="own_trials", status="reported_trial", source_only=False)
+        if receipt is not None:
+            receipt["attempts"].append({"route": "own_trials", "returned": bool(said)})
+            if said:
+                receipt.update(route="own_trials", status="reported_trial", source_only=False)
     if not said:
         if temporal_coordinate_enabled():
             said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
@@ -2878,6 +2886,8 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
                              receipt=receipt)
     if said is None:
+        if receipt is not None:
+            receipt.update(status="no_native_result", source_only=False)
         return ()
     claim = as_answer(said)
     if temporal is not None:
@@ -2926,9 +2936,11 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
                 alone = {}
                 only = call(asked, (), receipt=alone, **kw)
                 source_only = only == result and alone.get("status") == "ready"
+                receipt["history_free_check"] = {
+                    "returned": only, "status": alone.get("status"), "grounds": alone}
             receipt.update(route=name, status="ready" if ready else
                            proof.get("status", "unverified"), source_only=source_only and ready,
-                           grounds=proof)
+                           grounds=alone if ready and check_without_history and source_only else proof)
         return result
 
     if anchored_clock and not temporal_checked:

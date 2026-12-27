@@ -122,6 +122,9 @@ class ReplyContext:
     event_hole_claims: tuple[CanonicalClaim, ...] = ()  # optional active source proofs
     # Night planning asks for the native solver receipt, not a new solver.
     night_replay: bool = False
+    # Diagnostic sink for this replay, including native routes with no result.
+    # It is not a semantic input or a fact.
+    night_receipts: list[dict] | None = None
 
     @property
     def structure(self) -> StructuredUtterance:
