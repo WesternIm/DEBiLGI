@@ -62,6 +62,15 @@ class VisualFrameRef:
     def timestamp(self) -> Fraction | None:
         return self.pts*self.time_base if self.pts is not None and self.time_base is not None else None
 
+    @property
+    def temporal_reference(self):
+        from debilgi.reckoning.temporal_coordinate import Instant
+        from debilgi.reckoning.temporal_reference import ClockReference, TemporalReference
+        clock=None
+        if self.pts is not None and self.time_base is not None:
+            clock=ClockReference(("media",str(self.scope.guild_id),str(self.scope.channel_id),str(self.scope.actor_id),self.source_sha256,str(self.stream_index),self.decoder),self.time_base)
+        return TemporalReference(self.ref_id,clock,self.pts if clock is not None else None,Instant.from_datetime(self.observed_at))
+
     def on_radix(self,radix:MixedRadix) -> Coordinate | None:
         """Optional existing mathematical tool for *supplied* tick radices.
 

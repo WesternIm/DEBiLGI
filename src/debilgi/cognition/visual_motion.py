@@ -209,9 +209,16 @@ def _arrays(memory,scope,refs,limits):
 
 def _pair_times(first,second):
     t1,t2=first.timestamp,second.timestamp
-    delta=None if t1 is None or t2 is None or t2<=t1 else t2-t1
+    from debilgi.config import temporal_coordinate_enabled
+    compatible=True
+    if temporal_coordinate_enabled():
+        measured=first.temporal_reference.difference(second.temporal_reference)
+        compatible=measured is not None
+        delta=measured if compatible and measured>0 else None
+    else:
+        delta=None if t1 is None or t2 is None or t2<=t1 else t2-t1
     radix=c1=c2=dticks=None
-    if (first.pts is not None and second.pts is not None and first.time_base is not None and
+    if (compatible and first.pts is not None and second.pts is not None and first.time_base is not None and
             first.time_base==second.time_base):
         # Native supplied tick-coordinate representation, not a learned cycle.
         spiral=MixedRadix((first.time_base.denominator,))

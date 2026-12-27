@@ -2777,30 +2777,49 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     asked = context.written_prompt or context.prompt
     # (with what the person, or the developers, wrote before, where the turn asks for that)
     own = [text for _, text in context.own_lines]
-    from debilgi.config import temporal_coordinate_enabled
+    from debilgi.config import temporal_coordinate_enabled, thought_time_enabled
 
-    said = own_trials.answered(asked, _in_signs)
+    temporal=None
+    if temporal_coordinate_enabled() and thought_time_enabled():
+        from debilgi.reckoning.time_ingress import project
+        temporal=project(asked,own,clock_at=context.source_timestamp,calendar_zone=context.calendar_zone)
+    if temporal is not None:
+        said=temporal.answer
+    else:
+        said = own_trials.answered(asked, _in_signs)
     if not said:
         if temporal_coordinate_enabled():
             said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
                              clock_at=context.source_timestamp, calendar_zone=context.calendar_zone,
-                             anchored_clock=True)
+                             anchored_clock=True, temporal_checked=True)
         else:
             said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context))
     if said is None:
         return ()
     claim = as_answer(said)
+    if temporal is not None:
+        provenance=f"temporal:{temporal.status}:{temporal.projection}:{temporal.kernel}:{temporal.source}"
+        if temporal.source=="event_clock":
+            provenance+=f":{context.source_timestamp}:{context.calendar_zone}"
+        claim=replace(claim,evidence=(*claim.evidence,provenance),
+                      confidence=1.0 if temporal.status=="ready" else 0.7)
     return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
 
 
 def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное", *,
-              clock_at=None, calendar_zone=None, anchored_clock=False) -> str | None:
+              clock_at=None, calendar_zone=None, anchored_clock=False, temporal_checked=False) -> str | None:
     """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
     from debilgi.language import taught
     from debilgi.reckoning import abilities, ledgers, listed, on_table
     from debilgi.reckoning.written import answered, recalled
 
+    if anchored_clock and not temporal_checked:
+        from debilgi.config import temporal_coordinate_enabled, thought_time_enabled
+        if temporal_coordinate_enabled() and thought_time_enabled():
+            from debilgi.reckoning.time_ingress import project
+            projected=project(asked,own,clock_at=clock_at,calendar_zone=calendar_zone)
+            if projected is not None:return projected.answer
     if result := on_table.answered(asked, own):
         return result
     return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
