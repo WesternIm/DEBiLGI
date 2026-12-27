@@ -795,11 +795,21 @@ class ContinuousCognitionService:
                  "AND signature LIKE 'sleep:%' AND occurrence_count>visited_occurrences "
                  "AND question_kind{} 'weak_answer' "
                  "ORDER BY occurrence_count DESC,last_seen_at DESC,gap_id LIMIT 1")
+        from debilgi.config import night_gap_repair_enabled
+
+        # Older nights recorded the planner's expressly typed "limit" plans as
+        # hypotheses. Leave their historical records intact, but do not count
+        # them as findings when scheduling another attempt.
+        finding = (
+            "AND COALESCE(json_extract(h.roles_json,"
+            "'$.candidate.metadata.communicative_status'),'')!='express_limit' "
+            if night_gap_repair_enabled() else ""
+        )
         revisit = ("SELECT * FROM continuous_cognition_gaps g WHERE g.status='open' "
                    "AND g.signature LIKE 'sleep:%' AND g.occurrence_count<=g.visited_occurrences "
                    "AND g.visit_cycle<? AND g.exhausted_at IS NULL AND g.question_kind{} "
                    "'weak_answer' AND NOT EXISTS (SELECT 1 FROM continuous_cognition_hypotheses h "
-                   "WHERE h.sleep_gap_id=g.gap_id AND h.status!='rejected') "
+                   f"WHERE h.sleep_gap_id=g.gap_id AND h.status!='rejected' {finding}) "
                    "ORDER BY g.occurrence_count DESC,g.replayed_count,g.last_seen_at DESC,"
                    "g.gap_id LIMIT 1")
         cycle = runtime["sleep_cycles"]
@@ -834,8 +844,13 @@ class ContinuousCognitionService:
         from debilgi.language.dialogue_state import analyze_dialogue_state
         from debilgi.language.structured_utterance import analyze_structured_utterance
 
+        from debilgi.config import night_gap_repair_enabled
+
         metadata = candidate.get("metadata", {})
         text = candidate["text"]
+        if (night_gap_repair_enabled()
+                and metadata.get("communicative_status") == "express_limit"):
+            return "epistemic_limit_not_finding"
         previous = metadata.get("sleep_previous_text", "")
         if previous and text.casefold().strip() == previous.casefold().strip():
             return "same_failure"
@@ -946,12 +961,20 @@ class ContinuousCognitionService:
             # An elliptical turn continues the request it was resolved to; the
             # hypotheses made for that meaning are its competitors too.
             signatures.append((await self.sleep_gap_identity(event, prompt))[1])
+        from debilgi.config import night_gap_repair_enabled
+
+        finding = (
+            "AND COALESCE(json_extract(h.roles_json,"
+            "'$.candidate.metadata.communicative_status'),'')!='express_limit' "
+            if night_gap_repair_enabled() else ""
+        )
         rows = await self._database.fetchall(
             "SELECT h.hypothesis_id,h.confidence,h.roles_json FROM continuous_cognition_gaps g "
             "JOIN continuous_cognition_hypotheses h ON h.sleep_gap_id=g.gap_id "
             f"WHERE g.guild_id=? AND g.signature IN ({','.join('?' * len(signatures))}) "
             "AND h.predicate_key='sleep_response' "
-            "AND h.status!='rejected' ORDER BY h.confidence DESC,h.last_reviewed_at DESC LIMIT 3",
+            f"AND h.status!='rejected' {finding}"
+            "ORDER BY h.confidence DESC,h.last_reviewed_at DESC LIMIT 3",
             (event.guild_id, *signatures),
         )
         result = []
