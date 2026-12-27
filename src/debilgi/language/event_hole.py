@@ -255,7 +255,9 @@ def direct_hole(context, goal) -> EventHole | None:
     for record in context.meaning_records:
         if not thinking.goes_on():
             return EventHole("exhausted", q)
-        if (record.kind != "fact" or record.source_event_id not in prior
+        if ((record.kind != "fact" and not (same_turn and record.kind == "attributed_report"
+                                             and record.source_event_id == context.source_event_id))
+                or record.source_event_id not in prior
                 or len(record.claim_ids) != 1 or record.claim_ids[0] not in active):
             continue
         claim = active[record.claim_ids[0]]
@@ -356,7 +358,13 @@ def direct_hole(context, goal) -> EventHole | None:
     if len(positive) == 1 and not opposite:
         record, fact, filled, role, position, location = positive[0]
         if context.claim_result is not None and (
-                context.claim_result.reports or context.claim_result.status == "Known" and any(
+                any(not (same_turn and record.kind == "attributed_report"
+                         and c.claim_id in record.claim_ids
+                         and c.source_event_id == context.source_event_id
+                         and c.epistemic_status == "hypothesis"
+                         and c.polarity == (-1 if fact.negated else 1))
+                    for c in context.claim_result.reports)
+                or context.claim_result.status == "Known" and any(
                     c.source_event_id != record.source_event_id
                     or c.polarity != (-1 if fact.negated else 1)
                     for c in context.claim_result.claims)):

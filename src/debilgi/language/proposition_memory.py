@@ -2957,7 +2957,9 @@ class PropositionMemory:
                 continue
             if not world and row["speaker_id"] != query.speaker_id and not self_query(query):
                 continue
-            epistemic = "fact"
+            local_report = current_prefix is not None and (
+                row["source_event_id"] == query.exclude_event_id)
+            epistemic = "hypothesis" if local_report else "fact"
             evidence_weight = 1.0
             if world:
                 support = await self.support(
@@ -2975,6 +2977,18 @@ class PropositionMemory:
                     epistemic = "disputed"
                 elif support.people < 2:
                     epistemic = "hypothesis"
+                if local_report:
+                    # The current source is one attributed premise, not an
+                    # independent world observation proving its own question.
+                    # Prior-only support must also agree in polarity, rather
+                    # than promote a contradictory current report by count.
+                    if support.people and support.prevailing_polarity != row["polarity"]:
+                        epistemic = "disputed"
+                    elif epistemic != "disputed":
+                        epistemic = "hypothesis"
+                    # Confidence in what the speaker reported is distinct
+                    # from the independent-world witness support.
+                    evidence_weight = 1.0
                 if epistemic == "disputed" or (
                     row["speaker_id"] != query.speaker_id and epistemic != "fact"
                 ):
@@ -3142,7 +3156,7 @@ class PropositionMemory:
         for claim in claims:
             if claim.epistemic_status == "disputed" or (
                 claim.epistemic_status == "hypothesis" and claim.speaker_id != query.speaker_id
-            ):
+            ) or (current_prefix is not None and claim.source_event_id == query.exclude_event_id):
                 reports.append(claim)
             else:
                 facts.append(claim)
@@ -3213,8 +3227,12 @@ class PropositionMemory:
                 row["predicate"],
                 calendar_zone=getattr(self._timezone, "key", None),
             )
-            for claim in (await self.query_claims(query, reconcile=reconcile,
-                                                  current_prefix=current_prefix)).claims:
+            found = await self.query_claims(query, reconcile=reconcile,
+                                            current_prefix=current_prefix)
+            local_reports = tuple(c for c in found.reports
+                if current_prefix is not None and c.source_event_id == event.event_id
+                and c.epistemic_status == "hypothesis")
+            for claim in (*found.claims, *local_reports):
                 if claim_receipts is not None:
                     captured.append(claim)
                 result.append(
@@ -3222,7 +3240,7 @@ class PropositionMemory:
                         claim.claim_id,
                         claim.source_event_id,
                         "",
-                        "fact",
+                        "attributed_report" if claim in local_reports else "fact",
                         (),
                         (answer_thought(claim, query),),
                         (claim.claim_id,),
