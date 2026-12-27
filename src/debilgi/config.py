@@ -62,6 +62,12 @@ def night_gap_repair_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def night_known_dir_enabled() -> bool:
+    """Create the developers' known-facts directory before night maintenance writes."""
+    return os.environ.get("DEBILGI_NIGHT_KNOWN_DIR", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def late_inhibition_enabled() -> bool:
     """``DEBILGI_LATE_INHIBITION=1``: a reaction that cannot be said this turn (a question right
     after the agent's own question) no longer suppresses the other reactions it competes with.

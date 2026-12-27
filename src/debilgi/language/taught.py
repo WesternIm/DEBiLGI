@@ -191,8 +191,11 @@ def stale(guild_id: int, today: str) -> bool:
 def note(guild_id: int, told: Iterable[tuple[str, int | str, ClauseThought]], today: str) -> int:
     """Hold what was told ((day, person, thought)) against what is known; returns how many
     different clashes are on the list."""
+    from debilgi.config import night_known_dir_enabled
     from debilgi.language.productive_nlg import realize_thought
 
+    if night_known_dir_enabled():
+        _list_path().parent.mkdir(parents=True, exist_ok=True)
     state, seen = _state(), {}
     for day, person, thought in told:
         key = repr((thought.predicate.lemma, thought.negated, thought.dependencies))
