@@ -59,7 +59,15 @@ def lemma(word: str) -> tuple[str, str]:
 def number(token: str) -> Fraction | None:
     from debilgi.reckoning.shares import _counted
 
+    if not token:return None
     if token[0].isdigit():
+        # Exact arithmetic tokens only. A digit-leading clock literal is
+        # a coordinate, not a scalar Fraction or a crashing conversion.
+        if len(token)>128 or not re.fullmatch(r"\d+(?:[.,]\d*)?(?:[eE][+-]?\d+)?|\d+/\d+",token):
+            return None
+        if "/" in token and int(token.split("/")[-1])==0:return None
+        exponent=re.search(r"[eE]([+-]?\d+)$",token)
+        if exponent and abs(int(exponent[1]))>1000:return None
         return Fraction(token.replace(",", "."))
     return _counted(token) if len(token) > 2 and token[0].isalpha() and lemma(
         token)[1] != "noun" else None

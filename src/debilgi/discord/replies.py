@@ -1643,6 +1643,8 @@ class SafeMentionReplyService:
             query = (
                 context.dialogue_state.retrieval_query if context.dialogue_state else context.prompt
             )
+            from debilgi.config import event_hole_enabled
+            hole_claims = [] if event_hole_enabled() and "?" in context.prompt else None
             gathered = await asyncio.gather(
                 self._proposition_memory.retrieve_claims(
                     event, context.prompt, hypotheses=partner_hypotheses
@@ -1650,7 +1652,7 @@ class SafeMentionReplyService:
                 self._proposition_memory.relevant_utterances(event, query),
                 self._proposition_memory.learned_word_relations(event),
                 self._proposition_memory.relevant_dialogue_reports(event, query),
-                self._proposition_memory.learned_meanings(event),
+                self._proposition_memory.learned_meanings(event, claim_receipts=hole_claims),
                 self._proposition_memory.relevant_reports(event, query, current_only=True),
             )
             claims, corpus, relations, dialogue_reports, meanings, reports = gathered
@@ -1662,6 +1664,7 @@ class SafeMentionReplyService:
                 word_relations=relations,
                 dialogue_reports=dialogue_reports,
                 meaning_records=meanings,
+                event_hole_claims=tuple(hole_claims or ()),
             )
             from debilgi.config import thought_answer_enabled
 
@@ -2194,6 +2197,7 @@ class SafeMentionReplyService:
                 "query": context.claim_result.query if context.claim_result is not None else None,
                 "requested_response_options": requested_options,
                 "internal_requests": planning.unresolved,
+                **({"event_hole": planning.event_hole} if planning.event_hole is not None else {}),
                 "max_inference_depth": 1,
                 "activation_graph": {
                     "decay": 0.78,

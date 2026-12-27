@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 from debilgi.cognition.dialogue_tasks import DialogueSituation
 from debilgi.cognition.models import ActionIntent, ActionType
 from debilgi.language.assertion_memory import AssertionMemory, ContinuationPlan
-from debilgi.language.canonical_claims import Known, Unknown
+from debilgi.language.canonical_claims import CanonicalClaim, Known, Unknown
 from debilgi.language.construction_nlg import ConstructionSpec
 from debilgi.language.dialogue_acts import TurnForm
 from debilgi.language.dialogue_obligations import BoundDialogueReport
@@ -119,6 +119,7 @@ class ReplyContext:
     # Thinking (flag): what the person has just said about a thing the agent could not judge,
     # read as further ground for its own view of that thing (never as a fact about itself).
     thinking_topics: tuple[str, ...] = ()
+    event_hole_claims: tuple[CanonicalClaim, ...] = ()  # optional active source proofs
 
     @property
     def structure(self) -> StructuredUtterance:

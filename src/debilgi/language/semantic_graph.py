@@ -2869,17 +2869,29 @@ def _asks_the_number(question: ClauseThought, held: dict) -> ClauseThought:
         for d in question.dependencies))
 
 
+def _asks_bare_amount(question: ClauseThought) -> bool:
+    return question.focus_role in {None, "manner"} and any(
+        d.role == "manner" and d.argument.head.lemma == "сколько"
+        for d in question.dependencies)
+
+
 def _asks_how_many(question: ClauseThought, held: dict) -> ClauseThought:
     """«Сколько заплатил», «сколько стоит» ask for the amount a record holds, wherever it is."""
-    if question.focus_role not in {None, "manner"} or not any(
-            d.role == "manner" and d.argument.head.lemma == "сколько"
-            for d in question.dependencies):
+    if not _asks_bare_amount(question):
         return question
     price = any(d.argument.head.lemma == "сколько" and d.argument.preposition == "за"
                 for d in question.dependencies)  # («За сколько купил?» — «за 5000 тенге»)
     where = next((r for r in ("direct_object", "unread", "predicate_complement")
                   if r in held and (re.match(r"за \d", held[r].head.surface) if price
                                     else _amounts_to(held[r]))), None)
+    from debilgi.config import event_hole_enabled
+    if event_hole_enabled() and not price:
+        from debilgi.language.event_hole import exact_amount
+        extra = [r for r, arg in held.items() if exact_amount(arg) is not None and r != where]
+        # Only extend on an exact previously unconsidered measured field;
+        # preserve the ordinary quantity role if no such field is present.
+        if extra:
+            where = extra[0] if where is None and len(extra) == 1 else None
     return question if where is None else replace(
         question, focus_role=where, dependencies=tuple(
             replace(d, role=where) if d.argument.head.lemma == "сколько" else d
@@ -2891,8 +2903,19 @@ _BECAUSE = frozenset({"из-за", "благодаря", "вследствие"}
 
 def _asked_of(question: ClauseThought, held: dict) -> ClauseThought:
     """The question with its asked place where this record holds what it asks for."""
-    question = _asks_when(question, held[TIME]) if TIME in held else (
-        _asks_how_many(question, held))
+    from debilgi.config import event_hole_enabled
+    if event_hole_enabled():
+        if TIME in held:
+            question = _asks_when(question, held[TIME])
+            if _asks_bare_amount(question):
+                from debilgi.language.event_hole import exact_amount
+                if any(exact_amount(arg) is not None for arg in held.values()):
+                    question = _asks_how_many(question, held)
+        else:
+            question = _asks_how_many(question, held)
+    else:
+        question = _asks_when(question, held[TIME]) if TIME in held else (
+            _asks_how_many(question, held))
     question = _asks_the_number(question, held)
     place = None
     if question.focus_role == "cause" and "direct_object" in held and any(

@@ -137,6 +137,7 @@ class PlanningResult:
     proposals: tuple[DerivedPlan, ...]
     evidence: tuple[SemanticEvidence, ...]
     unresolved: tuple[str, ...]
+    event_hole: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2039,6 +2040,9 @@ def _thought_through(
     explore_meanings: bool = False,
 ) -> PlanningResult:
     planned = _plan_from_evidence(context, analyses, explore_meanings=explore_meanings)
+    from debilgi.config import event_hole_enabled
+    if event_hole_enabled() and any(u.startswith("event_hole:") for u in planned.unresolved):
+        return planned
     if context.asked is not None:
         planned = _as_asked(context, planned)
     from debilgi.config import thought_asking_enabled
@@ -2201,6 +2205,77 @@ def _plan_from_evidence(
         if objective.kind == "content" and not objective.topics and "topic" in bindings:
             objective = replace(objective, topics=(bindings["topic"],))
             goal = replace(goal, topics=objective.topics)
+    from debilgi.config import event_hole_enabled, thought_answer_enabled
+    hole = None
+    if event_hole_enabled() and thought_answer_enabled():
+        from debilgi.language.event_hole import direct_hole, field_value
+
+        hole = direct_hole(context, goal)
+        if hole is not None and hole.status == "ready":
+            # The ordinary direct event matcher filled the actual requested
+            # role. Use that scoped report before the free scalar recognizers.
+            assert hole.record is not None and hole.fact is not None and hole.filled is not None
+            r, fact, filled = hole.record, hole.fact, hole.filled
+            # The answer keeps the original report's full qualifiers, not a
+            # shortened restatement with other event fields silently lost.
+            position = hole.occurrence
+            assert position is not None
+            claim = replace(fact, evidence=(*filled.evidence, *fact.evidence,
+                          f"answer_on:{proposition_key(fact)!r}",
+                          f"event_hole:{r.source_event_id}:{hole.role}:{position}"))
+            source_text = next(text for source, text in context.own_lines
+                               if source == r.source_event_id)
+            reported_hypothesis = hole.source_receipt is not None and hole.source_receipt.get(
+                "epistemic_status") == "hypothesis"
+            premise = SemanticEvidence(r.meaning_id,
+                "attributed_report" if reported_hypothesis else "learned_fact",
+                source_text, replace(fact, evidence=(r.source_event_id, *fact.evidence)))
+            shape = select_answer_shape(objective, claim)
+            receipt = {
+                "status": hole.status, "source_event": r.source_event_id,
+                "meaning_id": r.meaning_id, "claim_ids": r.claim_ids,
+                "requested_role": hole.role, "occurrence": hole.occurrence,
+                "value": field_value(fact.dependencies[position].argument), "predicate": fact.predicate.lemma,
+                "polarity": not fact.negated, "source": hole.source_receipt,
+                "canonical_requested_role": context.claim_result.query.requested_role
+                if context.claim_result is not None else None,
+                "alternatives": hole.alternatives, "residual": hole.residual,
+                "operation": "native_direct_match", "refill_consistent": True,
+            }
+            # The field is determined in the human's report, not independently
+            # established as world truth. Use the existing attributed-content
+            # realization for a reported hypothesis rather than bare assertion.
+            if reported_hypothesis:
+                receipt["surface_mode"] = "attributed_prior_report"
+                carrier = _user_report_frame(claim.evidence)
+                plan = DerivedPlan(MessagePlan(goal, carrier, recalled=claim,
+                    deliberation={"event_hole": receipt}), "tell_held_thought",
+                    (premise,), goal.question_word)
+            else:
+                receipt["surface_mode"] = "supported_report"
+                plan = DerivedPlan(MessagePlan(goal, claim, answer_shape=shape.mode,
+                    focus_role=shape.focus_role, deliberation={"event_hole": receipt}),
+                    "infer_on_records", (premise,), goal.question_word)
+            return PlanningResult(objective, (plan,), (premise,), (), receipt)
+        if hole is not None and hole.status in {"opposite_only", "ambiguous"}:
+            # Do not let a looser arithmetic/text route turn a competing or
+            # expressly negative event into a positive numeric observation.
+            limit = knowledge_limit_plan(context)
+            receipt = {"status": hole.status, "alternatives": hole.alternatives,
+                       "source": hole.source_receipt,
+                       "operation": "native_direct_match", "refill_consistent": False}
+            if limit is None and context.claim_result is not None:
+                from debilgi.language.productive_nlg import unresolved_answer_thought
+                assertion = unresolved_answer_thought(confidence=0.95)
+                limit = DerivedPlan(MessagePlan(goal, assertion,
+                    knowledge_limit=KnowledgeLimit(context.claim_result.query,
+                                                   hole.question, goal.question_word)),
+                    "express_query_unknown", (), goal.question_word)
+            if limit is not None:
+                limit = replace(limit, plan=replace(limit.plan, deliberation={"event_hole": receipt}))
+                return PlanningResult(objective, (limit,), limit.premises,
+                                      (f"event_hole:{hole.status}",), receipt)
+            return PlanningResult(objective, (), (), (f"event_hole:{hole.status}",), receipt)
     if written := _plan_on_who_saw(context, goal) or _plan_in_signs(
             context, goal) or _plan_whose(context, goal):
         # («Чему равно F?»: whatever its words look like, an amount is asked)
@@ -3297,6 +3372,17 @@ def _both_said(known, theirs, held, goal) -> DerivedPlan:
         "tell_held_thought", premises, goal.question_word)
 
 
+def _user_report_frame(evidence: tuple[str, ...]) -> ClauseThought:
+    """Existing human attribution frame, whose content is a separate recalled thought."""
+    return ClauseThought(
+        ConceptLexeme("говорить", "говоришь", "verb", (
+            ("number", "singular"), ("person", "second"), ("tense", "present"))),
+        (SemanticDependency("subject", ConceptArgument(ConceptLexeme("ты", "ты", "pronoun", (
+            ("case", "nominative"), ("number", "singular"), ("person", "second"))),
+            grammatical_case="nominative")),),
+        confidence=0.86, clause_kind="statement", evidence=("told_as_theirs", *evidence))
+
+
 def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
     """«Ты говоришь, что Рекс не зверь. Все волки звери.»"""
     from debilgi.language.semantic_graph import proposition_key
@@ -3308,14 +3394,7 @@ def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
         d.argument.head.lemma for d in t.dependencies if d.role == "subject"}), None)
     if general is None:
         return ()
-    says = ClauseThought(
-        ConceptLexeme("говорить", "говоришь", "verb", (
-            ("number", "singular"), ("person", "second"), ("tense", "present"))),
-        (SemanticDependency("subject", ConceptArgument(ConceptLexeme("ты", "ты", "pronoun", (
-            ("case", "nominative"), ("number", "singular"), ("person", "second"))),
-            grammatical_case="nominative")),),
-        confidence=0.86, clause_kind="statement", evidence=(
-            "told_as_theirs", "answer_on:" + repr(proposition_key(denied))))
+    says = _user_report_frame(("answer_on:" + repr(proposition_key(denied)),))
     return (DerivedPlan(
         MessagePlan(goal, says, recalled=replace(denied, clause_kind="statement", evidence=()),
                     follow_up=replace(general, clause_kind="statement")),

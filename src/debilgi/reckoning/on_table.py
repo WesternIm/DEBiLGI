@@ -179,10 +179,10 @@ def _read(text: str, known: Lesson, aliases):
     if ":" in text:
         if role != "interval" or not (clock := hours.lesson()):
             raise Unclear
-        stamp = hours.heard(text, clock[1])
+        stamp = hours.heard(text,clock[1],exact_literals=config.temporal_coordinate_enabled())
         interval = stamp.points
         if (
-            len(interval) != 2
+            stamp.literal_errors or len(interval) != 2
             or any(k != "clock" for k, _ in interval)
             or interval[0][1] > interval[1][1]
         ):

@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from debilgi.reckoning import rounds, hours, measures
 from debilgi.reckoning.temporal_coordinate import Instant, MixedRadix, NamedCycle
+from debilgi.reckoning.time_literal import phase_ticks, format_phase
 
 
 @dataclass(frozen=True,slots=True)
@@ -85,9 +86,9 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
     # A fully stated Gregorian date is a different source from event clock.
     # Reuse the existing hours date reader and the same civil projection.
     if fields in {"weekday","day_of_month","month","year"} and ht is not None and not inside and any(w in rounds._ASKS for w in words):
-        stated=hours.heard(asked,ht[1])
+        stated=hours.heard(asked,ht[1],exact_literals=True)
         if (len(stated.points)==1 and stated.points[0][0]=="date" and stated.points[0][2] is not None and
-                not stated.lengths and stated.things<=_UNITS):
+                not stated.lengths and not stated.literal_errors and stated.things<=_UNITS):
             _,ordinal,year=stated.points[0]
             nums=re.findall(r"\d+",asked)
             if re.search(r"\d[.,:]\d",asked) or len(nums)!=2 or not 1<=int(nums[0])<=31 or int(nums[1])!=year:
@@ -109,7 +110,7 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
         # Existing hour lesson supplies the question-role vocabulary, and
         # rounds wall-clock source already exposes the exact current clock.
         clock_words=frozenset(w for line in rounds.by_the_clock(clock_at,zone=calendar_zone)
-                              if ht is not None and hours.heard(line,ht[1]).points for w in _words(line)) if clock_at is not None and calendar_zone else frozenset()
+                              if ht is not None and hours.heard(line,ht[1],exact_literals=True).points for w in _words(line)) if clock_at is not None and calendar_zone else frozenset()
         clock_goal=fields=="clock" and bool(rest&clock_words) and rest<=clock_words|rounds._ASKS
         if (fields!="clock" and step is not None) or (clock_goal and step in (None,0)):
             # A previous actual premise naming a relative temporal anchor
@@ -122,7 +123,7 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
                     if observed and len(observed.things)==1 and observed.many is None and observed.words and knows.moved(observed.words,None) is not None:
                         return _unknown(fields,"prior_and_event_clock","есть другая временная опора")
                     if fields=="clock" and ht is not None:
-                        point=hours.heard(line,ht[1])
+                        point=hours.heard(line,ht[1],exact_literals=True)
                         if point.points and not point.things:
                             return _unknown(fields,"prior_and_event_clock","есть другая временная опора")
             if clock_at is None or calendar_zone is None:
@@ -167,13 +168,14 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
     teacher,times=ht
     # Explicit two date labels and a measured day count; date ordinals are
     # calendar coordinates, not UTC elapsed seconds. Different years allowed.
-    request=hours.heard(asked,times)
-    # Old hour tokenizer splits fractional decimal operands and admits hour
-    # 24 with a nonzero minute. Do not certify those misread operands.
-    if (request.points or request.lengths or fields=="clock" or
-            any(hours.heard(line,times).points for line in inside)):
-        if re.search(r"\d[.,]\d",text) or any(int(h)>=24 or int(m)>=60 for h,m in re.findall(r"(\d{1,2}):(\d{2})",text)):
-            return _unknown("clock_or_date","stated_operands","не установлены допустимые координаты")
+    request=hours.heard(asked,times,exact_literals=True)
+    narrative=[hours.heard(line,times,exact_literals=True) for line in inside]
+    # Full malformed clock token is never split into ordinary integers.
+    # Refuse only an actually time-directed request, not unrelated math.
+    if any(line.literal_errors for line in (*narrative,request)) and (
+            request.points or request.lengths or request.unit is not None or fields=="clock" or
+            any(line.points for line in narrative)):
+        return _unknown("clock_literal","stated_operands","не установлены допустимые координаты")
     if len(request.points)==2 and request.unit is not None and not request.lengths:
         a,b=request.points
         interval_goal=teacher.way(request,frozenset(),{"apart":Fraction(1)})=="apart"
@@ -187,17 +189,31 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
             except (ValueError,OverflowError):return _unknown("calendar_interval","stated_dates","не определены даты")
             if last<first:return _unknown("calendar_interval","stated_dates","не определён порядок")
             return Projection("ready","calendar_interval",measures.so_many(Fraction((last-first).days),request.unit)+".","civil_date_difference","stated_dates")
-        if interval_goal and a[0]==b[0]=="clock" and b[1]<a[1] and all(v.denominator==1 for v in (a[1],b[1])):
-            # An unanchored phase interval has many possible elapsed values.
-            # Give only the nearest forward value with its explicit condition.
-            if times.minutes(request.unit):
-                day=times.minutes("сутки") or times.minutes("день")
-                if day is not None and day.denominator==1 and day>0 and a[1]<day and b[1]<day:
-                    radix=MixedRadix((int(day),))
-                    delta=radix.difference(radix.unflatten(int(a[1])),radix.unflatten(int(b[1]+day)))
-                    v=measures.so_many(Fraction(delta)/times.minutes(request.unit),request.unit)
+        if interval_goal and a[0]==b[0]=="clock" and b[1]<a[1]:
+            # Unanchored phase interval: nearest forward only, explicitly
+            # conditional, with exact rational tick scale from actual operands.
+            unit=times.minutes(request.unit);day=times.minutes("сутки") or times.minutes("день")
+            if unit and day is not None and day>0 and a[1]<day and b[1]<day:
+                scale=phase_ticks(day*60,a[1]*60,b[1]*60)
+                if scale is not None:
+                    period,den,(x,y)=scale;radix=MixedRadix((period,))
+                    delta=radix.difference(radix.unflatten(x),radix.unflatten(y+period))
+                    v=measures.so_many(Fraction(delta,den*60)/unit,request.unit)
                     return Projection("conditional","clock_interval","Если до ближайшего следующего времени, "+v+".","MixedRadix","stated_clock_phases")
-            return _unknown("clock_interval","stated_clock_phases","не определены дни")
+            return _unknown("clock_interval","stated_clock_phases","не определены дни или точная шкала")
+        if interval_goal and a[0]==b[0]=="clock" and b[1]>=a[1]:
+            # Same-cycle claimed distance is conditional if actual days not
+            # supplied. Preserve old ordinary-minute scope unless seconds or
+            # fractions require a more exact representation.
+            if any(v.seconds_explicit for v in request.clock_literals):
+                unit=times.minutes(request.unit);day=times.minutes("сутки") or times.minutes("день")
+                if unit and day is not None and a[1]<day and b[1]<day:
+                    scale=phase_ticks(day*60,a[1]*60,b[1]*60)
+                    if scale is not None:
+                        period,den,(x,y)=scale;radix=MixedRadix((period,))
+                        delta=radix.difference(radix.unflatten(x),radix.unflatten(y))
+                        v=measures.so_many(Fraction(delta,den*60)/unit,request.unit)
+                        return Projection("conditional","clock_interval","Если в пределах одного цикла, "+v+".","MixedRadix","stated_clock_phases")
     # Existing ladder detects exact incompatible local and shipped day rates.
     # Never silently use a 24-hour civil cycle after conflicting supplied unit.
     if inside:
@@ -217,16 +233,18 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
             explicit is not None and known is not None and times.minutes("час") is not None and explicit*times.minutes("час")!=known)
         if conflict and (fields=="clock" or request.points or request.lengths):
             return _unknown("clock_cycle","stated_units","длина цикла противоречит опорным часам")
-        narrative=[hours.heard(line,times) for line in inside]
         found=hours._shape(request,hours._ways(request,narrative))
         way=teacher.way(request,frozenset(w for line in narrative for w in line.words),found)
         points=[p for line in (*narrative,request) for p in line.points]
         lengths=[n for line in (*narrative,request) for n in line.lengths]
         if way in ("on","back") and len(points)==1 and points[0][0]=="clock" and len(lengths)==1:
             day=times.minutes("сутки") or times.minutes("день")
-            if day is not None and day.denominator==1 and day>0 and points[0][1].denominator==1 and lengths[0].denominator==1:
-                radix=MixedRadix((int(day),));start=radix.unflatten(int(points[0][1]))
-                end=radix.shift(start,int(lengths[0])*(1 if way=="on" else -1))
-                value=hours._spelled(way,Fraction(end.phase[0]),request,times)
-                return Projection("ready","clock_phase",value+".","MixedRadix","stated_clock_and_duration")
+            if day is not None and day>0 and points[0][1]<day:
+                scale=phase_ticks(day*60,points[0][1]*60,lengths[0]*60)
+                if scale is not None:
+                    period,den,(x,delta)=scale;radix=MixedRadix((period,))
+                    end=radix.shift(radix.unflatten(x),delta*(1 if way=="on" else -1))
+                    include=any(v.seconds_explicit for line in (*narrative,request) for v in line.clock_literals)
+                    value=format_phase(Fraction(end.phase[0],den),include_seconds=include)
+                    return Projection("ready","clock_phase",value+".","MixedRadix","stated_clock_and_duration")
     return None

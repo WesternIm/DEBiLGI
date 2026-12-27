@@ -427,6 +427,11 @@ def thought_frames_enabled() -> bool:
         "DEBILGI_THOUGHT_FRAMES", "").strip().lower() in _ON
 
 
+def event_hole_enabled() -> bool:
+    """Opt-in reported-event field binding; not implied by thought=all."""
+    return os.environ.get("DEBILGI_THOUGHT_EVENT_HOLE", "").strip().lower() in _ON
+
+
 def temporal_coordinate_enabled() -> bool:
     """Opt-in research wiring of an explicit zone/source event clock; off even in thought=all."""
     return os.environ.get("DEBILGI_TEMPORAL_COORDINATE", "").strip().lower() in _ON

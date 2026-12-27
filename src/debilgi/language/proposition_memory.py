@@ -3105,7 +3105,9 @@ class PropositionMemory:
             else Unknown(query, reports=tuple(reports))
         )
 
-    async def learned_meanings(self, event: Event) -> tuple[MeaningRecord, ...]:
+    async def learned_meanings(self, event: Event, *,
+                               claim_receipts: list[CanonicalClaim] | None = None
+                               ) -> tuple[MeaningRecord, ...]:
         if event.channel_id is None or event.actor_id is None:
             return ()
         from debilgi.config import thought_beliefs_enabled, thought_parts_enabled
@@ -3131,6 +3133,7 @@ class PropositionMemory:
             ),
         )
         result, times = [], {}
+        captured = []
         for row in rows:
             record = meaning_from_data(json.loads(row["record_json"]))
             if record.kind == "cause" and thought_parts_enabled():
@@ -3162,6 +3165,8 @@ class PropositionMemory:
                 calendar_zone=getattr(self._timezone, "key", None),
             )
             for claim in (await self.query_claims(query)).claims:
+                if claim_receipts is not None:
+                    captured.append(claim)
                 result.append(
                     MeaningRecord(
                         claim.claim_id,
@@ -3194,10 +3199,14 @@ class PropositionMemory:
                    ORDER BY source_time DESC LIMIT 512""",
                 (event.guild_id, event.channel_id, event.actor_id,
                  event.utc_timestamp.isoformat()))
-            return standing_records(
+            result = standing_records(
                 tuple(result), times, deleted,
                 tuple((r["source_time"], thought_from_data(json.loads(r["thought_json"])),
                        r["source_event_id"]) for r in said), event.actor_id)
+        if claim_receipts is not None:
+            # The same active proofs that survived standing/revision, not a second memory search.
+            active = {i for r in result for i in r.claim_ids}
+            claim_receipts.extend(c for c in captured if c.claim_id in active)
         return tuple(result)
 
     async def _where_told(self, event: Event, records: list) -> list:

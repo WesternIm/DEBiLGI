@@ -40,6 +40,8 @@ class Line:
     things: frozenset[str]  # every name in it
     words: frozenset[str]
     unit: str | None = None  # «сколько |минут|»
+    literal_errors: tuple[str,...] = ()
+    clock_literals: tuple = ()
 
 
 class Times:
@@ -82,8 +84,13 @@ class Times:
             year is not None and calendar.isleap(year) and month == "февраль")
 
 
-def heard(sentence: str, times: Times) -> Line:
-    tokens = _TOKEN.findall(sentence)
+def heard(sentence: str,times: Times,*,exact_literals:bool=False) -> Line:
+    if exact_literals:
+        from debilgi.reckoning.time_literal import TOKEN,literal
+        spans=tuple(TOKEN.finditer(sentence));tokens=[m.group() for m in spans]
+    else:
+        tokens=_TOKEN.findall(sentence)
+    literal_errors=[];clock_literals=[]
     points, lengths, things, words = [], [], [], set()
     who = unit = None
     doing = any(lemma(t)[1] == "verb" for t in tokens if t[0].isalpha())
@@ -92,20 +99,43 @@ def heard(sentence: str, times: Times) -> Line:
         token, last = tokens[i], tokens[i - 1].casefold() if i else ""
         after = tokens[i + 1] if i + 1 < len(tokens) else ""
         if ":" in token:
-            hour, minute = map(int, token.split(":"))
-            if hour < 25 and minute < 60:
-                points.append(("clock", Fraction(hour * 60 + minute)))
+            if exact_literals:
+                found=literal(token,spans[i].start())
+                left=sentence[spans[i].start()-1] if spans[i].start() else ""
+                right=sentence[spans[i].end()] if spans[i].end()<len(sentence) else ""
+                if found is None or any(c and (c.isalnum() or c in "_+-") for c in (left,right)):
+                    literal_errors.append(token)
+                else:
+                    clock_literals.append(found)
+                    points.append(("clock",found.seconds/60))
+            else:
+                hour, minute = map(int, token.split(":"))
+                if hour < 25 and minute < 60:
+                    points.append(("clock", Fraction(hour * 60 + minute)))
             i += 1
             continue
+        if exact_literals and token[:1] in ("+","-") and len(token)>1 and token[1].isdigit():
+            literal_errors.append(token);i+=1;continue
         many = number(token)
+        if exact_literals and token[0].isdigit() and many is None:
+            literal_errors.append(token);i+=1;continue
         if many is not None and after and after[0].isalpha():
             year = tokens[i + 2] if i + 2 < len(tokens) else ""
             year = int(year) if re.fullmatch(r"\d{4}", year) else None
-            if (day := times.day_of(int(many), after, year)) is not None and lemma(after)[
+            if (not exact_literals or many.denominator==1) and (day := times.day_of(int(many), after, year)) is not None and lemma(after)[
                     0] != "день":
                 points.append(("date", day, year))
                 i += 2 + (year is not None)
                 continue
+            if exact_literals:
+                # A named calendar month after a number denotes a date
+                # candidate, not that many copies of the month's duration.
+                # Preserve an unresolved/invalid date instead of coercion.
+                month=times.rows.one(after)
+                if month is not None and times._long(month,year) is not None:
+                    literal_errors.append(f"{token} {after}" + (f" {year}" if year is not None else ""))
+                    i+=2+(year is not None)
+                    continue
             if (one := times.minutes(after)) is not None:
                 here = many * one
                 at = last in _AT and last != "за" or not doing and "?" not in sentence
@@ -134,7 +164,7 @@ def heard(sentence: str, times: Times) -> Line:
             else:
                 words.add(word)
         i += 1
-    return Line(tuple(points), tuple(lengths), who, frozenset(things), frozenset(words), unit)
+    return Line(tuple(points), tuple(lengths), who, frozenset(things), frozenset(words), unit,tuple(literal_errors),tuple(clock_literals))
 
 
 # --- what may be done with them --------------------------------------------------------------
@@ -220,9 +250,9 @@ def _spelled(way: str, got, asked: Line, times: Times) -> str:
     return f"{int(got) // 60}:{int(got) % 60:02d}"
 
 
-def _story(text: str, times: Times) -> tuple[list[Line], Line]:
-    before, asked = rounds._split(text)
-    return [heard(s, times) for s in before], heard(asked, times)
+def _story(text: str,times: Times,*,exact_literals:bool=False) -> tuple[list[Line],Line]:
+    before,asked=rounds._split(text)
+    return [heard(s,times,exact_literals=exact_literals) for s in before],heard(asked,times,exact_literals=exact_literals)
 
 
 def learn(cases: Iterable[tuple[str, str]], times: Times) -> Lesson:
@@ -267,11 +297,18 @@ def answered(asked: str, before: Sequence[str] = ()) -> str | None:
     knows, times = held
     if "?" not in rounds._split(asked)[1]:
         return None
-    story, request = _story(" ".join((*(rounds_closed(b) for b in before[-_BACK:]), asked)), times)
+    from debilgi.config import temporal_coordinate_enabled
+    exact=temporal_coordinate_enabled()
+    story,request=_story(" ".join((*(rounds_closed(b) for b in before[-_BACK:]),asked)),times,exact_literals=exact)
+    if exact and any(line.literal_errors for line in (*story,request)):return None
     found = _shape(request, _ways(request, story))
     told = frozenset(w for s in story for w in s.words)
     if (way := knows.way(request, told, found)) is None:
         return None
+    if exact and way not in _WHO|_LONG:
+        from debilgi.reckoning.time_literal import format_phase
+        include=any(v.seconds_explicit for line in (*story,request) for v in line.clock_literals)
+        return format_phase(found[way]*60,include_seconds=include)+"."
     return f"{_spelled(way, found[way], request, times)}."
 
 
