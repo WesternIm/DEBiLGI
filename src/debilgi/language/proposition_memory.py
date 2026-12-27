@@ -2982,7 +2982,7 @@ class PropositionMemory:
                     # independent world observation proving its own question.
                     # Prior-only support must also agree in polarity, rather
                     # than promote a contradictory current report by count.
-                    if support.people and support.prevailing_polarity != row["polarity"]:
+                    if (support.contradicts if row["polarity"] == 1 else support.supports):
                         epistemic = "disputed"
                     elif epistemic != "disputed":
                         epistemic = "hypothesis"
