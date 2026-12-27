@@ -74,6 +74,12 @@ def night_native_replay_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def night_material_revision_enabled() -> bool:
+    """Revisit exhausted native sleep gaps when their available knowledge changes."""
+    return os.environ.get("DEBILGI_NIGHT_MATERIAL_REVISION", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def late_inhibition_enabled() -> bool:
     """``DEBILGI_LATE_INHIBITION=1``: a reaction that cannot be said this turn (a question right
     after the agent's own question) no longer suppresses the other reactions it competes with.

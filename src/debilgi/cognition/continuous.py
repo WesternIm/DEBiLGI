@@ -94,6 +94,7 @@ class ContinuousCognitionService:
         self._maintenance = maintenance
         self._sleep_guilds = {}
         self._trial_candidates = set()
+        self._sleep_material = None
 
     @property
     def running(self) -> bool:
@@ -652,6 +653,7 @@ class ContinuousCognitionService:
         until a hypothesis is found or no untried plan remains. An exhausted
         hole waits for new human material. Every executed unit is counted.
         """
+        from debilgi.config import night_material_revision_enabled, night_native_replay_enabled
         from debilgi.events.repository import EventRepository
 
         async with self._sleep_lock:
@@ -670,6 +672,11 @@ class ContinuousCognitionService:
                         "SELECT experiment_units,maintenance_at,sleep_cycles FROM "
                         "continuous_cognition_runtime WHERE runtime_id=1"
                     )
+                    material = (await self._current_sleep_material()
+                                if night_material_revision_enabled() or night_native_replay_enabled()
+                                else None)
+                    if material is not None and night_material_revision_enabled():
+                        await self._reopen_sleep_material(material)
                     await self._release_exhausted_gaps()
                     gap, revisit, experiment = await self._next_sleep_gap(runtime)
                     if gap is not None:
@@ -678,7 +685,12 @@ class ContinuousCognitionService:
                         tried = list(details.get("tried", ()))
                         occurrences = list(details.get("occurrences", ())) or [
                             gap["source_event_id"]]
-                        visit = int(gap["replayed_count"]) if revisit else 0
+                        if material is not None and night_material_revision_enabled():
+                            details.setdefault("material_revision", material)
+                            visits = int(details.get("generation_visits", 0))
+                        else:
+                            visits = int(gap["replayed_count"])
+                        visit = visits if revisit else 0
                         # The first replay reads the latest occurrence; revisits
                         # rotate back through earlier wordings of the same meaning.
                         source = (occurrences[-1 - visit % len(occurrences)] if revisit
@@ -696,23 +708,42 @@ class ContinuousCognitionService:
                         for candidate in candidates[:1 if experiment else 3]:
                             if not self.sleep_surface_allowed(event, candidate):
                                 continue
-                            data = {**details, "candidate": candidate}
-                            data.pop("tried", None)
-                            # A rejected derivation stays rejected. Merely sleeping
-                            # or asking again cannot supply a new confirming donor.
-                            signature = "sleep:" + hashlib.sha256(json.dumps(
-                                [gap["gap_id"], candidate["renderer"],
-                                 candidate.get("metadata", {}).get("message_plan_key")
-                                 or candidate["text"]],
-                                sort_keys=True,
-                                ensure_ascii=False).encode()).hexdigest()[:32]
-                            from debilgi.config import night_native_replay_enabled
-
-                            # A checked native arithmetic inference is not a
-                            # vote-learned answer or a new external fact. Keep
-                            # its actual proof on the original sleep gap.
                             inference = (night_native_replay_enabled() and
                                 candidate.get("metadata", {}).get("sleep_native_basis"))
+                            if inference and material is None:
+                                logger.info("sleep=native_material_unavailable gap=%s", gap["gap_id"])
+                                continue
+                            data = {**details, "candidate": candidate}
+                            data.pop("tried", None)
+                            identity = [gap["gap_id"], candidate["renderer"],
+                                        candidate.get("metadata", {}).get("message_plan_key")
+                                        or candidate["text"]]
+                            if inference:
+                                # New software is not new independent evidence
+                                # that a previously rejected answer is true.
+                                # A genuinely different derivation may compete;
+                                # the same explicitly rejected plan or surface
+                                # may not be resurrected by version alone.
+                                rejected = await self._database.fetchone(
+                                    "SELECT 1 FROM continuous_cognition_hypotheses h "
+                                    "WHERE h.sleep_gap_id=? AND h.status='rejected' AND ("
+                                    "json_extract(h.roles_json,'$.candidate.text')=? OR "
+                                    "json_extract(h.roles_json,"
+                                    "'$.candidate.metadata.message_plan_key')=?) LIMIT 1",
+                                    (gap["gap_id"], candidate["text"],
+                                     candidate.get("metadata", {}).get("message_plan_key")))
+                                if rejected is not None:
+                                    logger.info("sleep=native_rejected_before gap=%s", gap["gap_id"])
+                                    continue
+                                # Preserve the previous receipt; a new skill
+                                # revision may justify the same answer anew.
+                                data["material_revision"] = material
+                                identity.append(material)
+                            # A rejected conjecture stays rejected; revision
+                            # is not additional evidence about the world.
+                            signature = "sleep:" + hashlib.sha256(json.dumps(
+                                identity, sort_keys=True,
+                                ensure_ascii=False).encode()).hexdigest()[:32]
                             epistemic = "inference" if inference else "hypothesis"
                             confidence = float(candidate["source_confidence"]) if inference else .5
                             cursor = await self._database.execute(
@@ -743,6 +774,9 @@ class ContinuousCognitionService:
                                 "UPDATE continuous_cognition_runtime SET "
                                 "experiment_units=experiment_units+1 WHERE runtime_id=1")
                         details["tried"] = list(dict.fromkeys([*tried, *fresh]))[-64:]
+                        if material is not None and night_material_revision_enabled():
+                            details["material_revision"] = material
+                            details["generation_visits"] = visits + 1
                         await self._database.execute(
                             "UPDATE continuous_cognition_gaps SET replayed_count=replayed_count+1,"
                             "visited_occurrences=?,visit_cycle=?,details_json=?,"
@@ -793,6 +827,55 @@ class ContinuousCognitionService:
         return "variation" in parameters or any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
+    async def _current_sleep_material(self) -> str | None:
+        from debilgi.cognition.sleep_material import SleepMaterial
+
+        if self._sleep_material is None:
+            self._sleep_material = SleepMaterial()
+        try:
+            return await asyncio.to_thread(self._sleep_material.revision)
+        except (OSError, ValueError):
+            logger.exception("sleep=material_revision_unavailable")
+            return None
+
+    async def _reopen_sleep_material(self, revision: str) -> int:
+        """A different repertoire warrants a fresh attempt, not a new observation.
+
+        Keep original source identity, occurrences, failed/rejected hypotheses
+        and every previously retained attempted plan key. Reset only the
+        scheduling/visited cursor in the changed material generation.
+        """
+        changed = 0
+        async with self._database.transaction() as connection:
+            cursor = await connection.execute(
+                "SELECT g.gap_id,g.details_json,g.replayed_count "
+                "FROM continuous_cognition_gaps g WHERE g.signature LIKE 'sleep:%' "
+                "AND g.status='open' AND g.replayed_count>0 "
+                "AND COALESCE(json_extract(g.details_json,'$.material_revision'),'')!=? "
+                "AND (g.exhausted_at IS NOT NULL OR NOT EXISTS ("
+                "SELECT 1 FROM continuous_cognition_hypotheses h "
+                "WHERE h.sleep_gap_id=g.gap_id AND h.status!='rejected' "
+                "AND COALESCE(json_extract(h.roles_json,"
+                "'$.candidate.metadata.communicative_status'),'')!='express_limit' "
+                "AND json_extract(h.roles_json,'$.candidate.metadata.sleep_native_basis') "
+                "IS NULL))",
+                (revision,))
+            for row in await cursor.fetchall():
+                details = dict(_json_mapping(row["details_json"]))
+                previous = {"revision": details.get("material_revision"),
+                            "tried": list(details.get("tried", ())),
+                            "visits": int(details.get("generation_visits", row["replayed_count"]))}
+                details["tried_generations"] = [*details.get("tried_generations", ()), previous]
+                details.update(material_revision=revision, tried=[], generation_visits=0)
+                await connection.execute(
+                    "UPDATE continuous_cognition_gaps SET details_json=?,"
+                    "visited_occurrences=0,visit_cycle=0,exhausted_at=NULL WHERE gap_id=?",
+                    (json.dumps(details, ensure_ascii=False), row["gap_id"]))
+                changed += 1
+        if changed:
+            logger.info("sleep=material_reopened gaps=%d revision=%s", changed, revision)
+        return changed
+
     async def _release_exhausted_gaps(self) -> None:
         """New human messages or exchanges are new material for exhausted holes."""
         await self._database.execute(
@@ -811,16 +894,25 @@ class ContinuousCognitionService:
                  "AND signature LIKE 'sleep:%' AND occurrence_count>visited_occurrences "
                  "AND question_kind{} 'weak_answer' "
                  "ORDER BY occurrence_count DESC,last_seen_at DESC,gap_id LIMIT 1")
-        from debilgi.config import night_gap_repair_enabled
+        from debilgi.config import (
+            night_gap_repair_enabled, night_material_revision_enabled, night_native_replay_enabled,
+        )
 
-        # Older nights recorded the planner's expressly typed "limit" plans as
-        # hypotheses. Leave their historical records intact, but do not count
-        # them as findings when scheduling another attempt.
+        # Older typed limits are historical observations, and a native receipt
+        # from an obsolete repertoire cannot suppress investigation.
         finding = (
             "AND COALESCE(json_extract(h.roles_json,"
             "'$.candidate.metadata.communicative_status'),'')!='express_limit' "
             if night_gap_repair_enabled() else ""
         )
+        if not night_native_replay_enabled():
+            finding += ("AND json_extract(h.roles_json,"
+                        "'$.candidate.metadata.sleep_native_basis') IS NULL ")
+        elif night_material_revision_enabled():
+            finding += ("AND (json_extract(h.roles_json,"
+                        "'$.candidate.metadata.sleep_native_basis') IS NULL OR "
+                        "json_extract(h.roles_json,'$.material_revision')="
+                        "json_extract(g.details_json,'$.material_revision')) ")
         revisit = ("SELECT * FROM continuous_cognition_gaps g WHERE g.status='open' "
                    "AND g.signature LIKE 'sleep:%' AND g.occurrence_count<=g.visited_occurrences "
                    "AND g.visit_cycle<? AND g.exhausted_at IS NULL AND g.question_kind{} "
@@ -994,13 +1086,24 @@ class ContinuousCognitionService:
             # An elliptical turn continues the request it was resolved to; the
             # hypotheses made for that meaning are its competitors too.
             signatures.append((await self.sleep_gap_identity(event, prompt))[1])
-        from debilgi.config import night_gap_repair_enabled
+        from debilgi.config import night_gap_repair_enabled, night_native_replay_enabled
 
         finding = (
             "AND COALESCE(json_extract(h.roles_json,"
             "'$.candidate.metadata.communicative_status'),'')!='express_limit' "
             if night_gap_repair_enabled() else ""
         )
+        material = (await self._current_sleep_material()
+                    if night_native_replay_enabled() else None)
+        parameters = (event.guild_id, *signatures)
+        if material is None:
+            finding += ("AND json_extract(h.roles_json,"
+                        "'$.candidate.metadata.sleep_native_basis') IS NULL ")
+        else:
+            finding += ("AND (json_extract(h.roles_json,"
+                        "'$.candidate.metadata.sleep_native_basis') IS NULL OR "
+                        "json_extract(h.roles_json,'$.material_revision')=?) ")
+            parameters = (*parameters, material)
         rows = await self._database.fetchall(
             "SELECT h.hypothesis_id,h.confidence,h.roles_json FROM continuous_cognition_gaps g "
             "JOIN continuous_cognition_hypotheses h ON h.sleep_gap_id=g.gap_id "
@@ -1008,7 +1111,7 @@ class ContinuousCognitionService:
             "AND h.predicate_key='sleep_response' "
             f"AND h.status!='rejected' {finding}"
             "ORDER BY h.confidence DESC,h.last_reviewed_at DESC LIMIT 3",
-            (event.guild_id, *signatures),
+            parameters,
         )
         result = []
         for row in rows:
@@ -1019,8 +1122,6 @@ class ContinuousCognitionService:
                 continue
             candidate = data["candidate"]
             metadata = candidate.get("metadata", {})
-            from debilgi.config import night_native_replay_enabled
-
             inference = (night_native_replay_enabled() and metadata.get("sleep_native_basis"))
             if inference and (context is None or
                     context.prompt != inference.get("request_prompt") or
