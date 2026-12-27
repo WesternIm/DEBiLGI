@@ -2846,25 +2846,37 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
 
     if not thought_numbers_enabled():
         return ()
-    from debilgi.language import own_trials
+    from debilgi.language import own_trials, thinking
     from debilgi.reckoning.written import as_answer
 
     asked = context.written_prompt or context.prompt
     # (with what the person, or the developers, wrote before, where the turn asks for that)
     own = [text for _, text in context.own_lines]
-    from debilgi.config import temporal_coordinate_enabled, thought_time_enabled
+    from debilgi.config import (
+        night_native_continue_enabled, temporal_coordinate_enabled, thought_time_enabled,
+    )
 
     receipt = {"attempts": [], "source_event": context.source_event_id,
                "request": asked} if context.night_replay else None
     if receipt is not None and context.night_receipts is not None:
         context.night_receipts.append(receipt)
+    continuing = receipt is not None and night_native_continue_enabled()
     temporal=None
-    if temporal_coordinate_enabled() and thought_time_enabled():
+    if (temporal_coordinate_enabled() and thought_time_enabled()
+            and (not continuing or thinking.goes_on())):
         from debilgi.reckoning.time_ingress import project
         temporal=project(asked,own,clock_at=context.source_timestamp,calendar_zone=context.calendar_zone)
     if receipt is not None:
         receipt["attempts"].append({"route": "temporal_coordinate",
                                     "returned": temporal is not None})
+    if continuing and temporal is not None and temporal.status != "ready":
+        receipt.setdefault("nonfindings", []).append({
+            "route": "temporal_coordinate", "status": temporal.status,
+            "result": temporal.answer, "source": temporal.source,
+            "projection": temporal.projection, "kernel": temporal.kernel,
+            "reason": "not_ready",
+        })
+        temporal = None
     if temporal is not None:
         said=temporal.answer
         if receipt is not None:
@@ -2872,11 +2884,18 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
                            source_only=False, source=temporal.source,
                            projection=temporal.projection, kernel=temporal.kernel)
     else:
-        said = own_trials.answered(asked, _in_signs)
+        said = (own_trials.answered(asked, _in_signs)
+                if not continuing or thinking.goes_on() else None)
         if receipt is not None:
             receipt["attempts"].append({"route": "own_trials", "returned": bool(said)})
             if said:
                 receipt.update(route="own_trials", status="reported_trial", source_only=False)
+        if continuing and said:
+            receipt.setdefault("nonfindings", []).append({
+                "route": "own_trials", "status": "reported_trial", "result": said,
+                "reason": "no_static_calculation_receipt",
+            })
+            said = None
     if not said:
         if temporal_coordinate_enabled():
             said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
@@ -2912,14 +2931,21 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
     The optional receipt identifies the native route and its own grounds. It
     does not change the search order or admit another result after a guard.
     """
-    from debilgi.language import taught
+    from debilgi.config import night_native_continue_enabled
+    from debilgi.language import taught, thinking
     from debilgi.reckoning import abilities, ledgers, listed, on_table
     from debilgi.reckoning.written import answered, recalled
+
+    continuing = receipt is not None and night_native_continue_enabled()
 
     def tried(name, call, *args, typed=False, source_only=False, check_without_history=False,
               **kw):
         if receipt is None:
             return call(*args, **kw)
+        if continuing and not thinking.goes_on():
+            receipt["attempts"].append({"route": name, "returned": False,
+                                       "status": "budget_exhausted"})
+            return None
         proof = {}
         result = call(*args, receipt=proof, **kw) if typed else call(*args, **kw)
         receipt["attempts"].append({"route": name, "returned": bool(result),
@@ -2929,18 +2955,36 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
             if "?" in result:
                 ready = False
                 proof["status"] = "missing"
-            if ready and check_without_history:
+            if ready and check_without_history and (
+                    not continuing or thinking.goes_on()):
                 # Only a replay of this same native operation on the literal
                 # question, without episode history, licenses static recall.
                 # A matching conditional or unknown is not a checked result.
                 alone = {}
                 only = call(asked, (), receipt=alone, **kw)
-                source_only = only == result and alone.get("status") == "ready"
+                source_only = (only == result and alone.get("status") == "ready"
+                               and (not continuing or thinking.goes_on()))
                 receipt["history_free_check"] = {
                     "returned": only, "status": alone.get("status"), "grounds": alone}
-            receipt.update(route=name, status="ready" if ready else
-                           proof.get("status", "unverified"), source_only=source_only and ready,
-                           grounds=alone if ready and check_without_history and source_only else proof)
+            grounds = alone if ready and check_without_history and source_only else proof
+            status = "ready" if ready else proof.get("status", "unverified")
+            if continuing:
+                # A remaining calculation may be well-formed in its own
+                # narrower representation and still ignore a premise that
+                # an earlier native route could not reconcile. Retain all
+                # such competing results, rather than turn them into facts.
+                previous = receipt.setdefault("nonfindings", [])
+                if not (ready and source_only) or previous:
+                    previous.append({
+                        "route": name, "status": status, "result": result,
+                        "grounds": grounds, "source_only": source_only and ready,
+                        "reason": ("prior_native_nonfinding" if ready and source_only else
+                                   "not_ready_or_not_static"),
+                        "earlier_routes": [item["route"] for item in previous],
+                    })
+                    return None
+            receipt.update(route=name, status=status,
+                           source_only=source_only and ready, grounds=grounds)
         return result
 
     if anchored_clock and not temporal_checked:

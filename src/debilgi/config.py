@@ -80,6 +80,12 @@ def night_material_revision_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def night_native_continue_enabled() -> bool:
+    """A nonfinding is not a reason to stop exploring the remaining native tools."""
+    return os.environ.get("DEBILGI_NIGHT_NATIVE_CONTINUE", "0").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def late_inhibition_enabled() -> bool:
     """``DEBILGI_LATE_INHIBITION=1``: a reaction that cannot be said this turn (a question right
     after the agent's own question) no longer suppresses the other reactions it competes with.
