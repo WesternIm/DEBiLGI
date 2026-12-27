@@ -124,3 +124,98 @@ def test_turned_from_the_way_it_went():
 def test_ways_and_sides(told, asked, answer):
     said = grid.answered(asked, told)
     assert said is None if answer is None else said.endswith(answer) or answer in said
+
+
+@pytest.mark.parametrize("line", [
+    "Мяч не лежит восточнее Даши.",
+    "Если мяч лежит восточнее Даши, Даша увидит его.",
+    "Мяч лежал бы восточнее Даши.",
+    "Мяч лежит восточнее Даши, если светит солнце.",
+    "Мяч будет лежать восточнее Даши.",
+    "Мяч лежит восточнее Даши?",
+])
+def test_nonasserted_position_is_not_a_positive_observation(line):
+    from debilgi.language.generative_planner import _on_the_grid
+
+    told = ["Даша смотрит на юг.", line]
+    for question in ("Мяч слева от Даши?", "Что слева от Даши?"):
+        assert grid.answered(question, told) is None
+        assert _on_the_grid(question, told) is None
+
+
+@pytest.mark.parametrize("line", [
+    "Даша не повернулась направо.",
+    "Если Даша повернулась направо, она увидела мяч.",
+    "Даша повернулась бы направо.",
+    "Даша хочет повернуться направо.",
+    "Даша повернётся направо.",
+    "Даша повернулась направо, если она увидела мяч.",
+])
+def test_nonactual_turn_leaves_observed_facing_unchanged(line):
+    from debilgi.language.generative_planner import _on_the_grid
+
+    told = ["Даша смотрит на север.", line]
+    assert grid.answered("Куда смотрит Даша?", told) == "Даша смотрит на север."
+    assert _on_the_grid("Куда смотрит Даша?", told) == "Даша смотрит на север."
+
+
+def test_denied_facing_and_position_do_not_revive_positive_records():
+    assert grid.answered("Куда смотрит Даша?", ["Даша не смотрит на юг."]) is None
+    assert grid.answered("Куда смотрит Даша?", ["Даша смотрит на юг.",
+                                                "Даша не смотрит на юг."]) is None
+    told = ["Даша смотрит на юг.", "Мяч лежит восточнее Даши.",
+            "Мяч не лежит восточнее Даши."]
+    assert grid.answered("Что слева от Даши?", told) is None
+    assert grid.answered("Мяч слева от Даши?", told) is None
+
+
+def test_whole_conditional_does_not_leak_step_after_split():
+    told = ["Робот прошёл 5 шагов на север.",
+            "Если робот прошёл 3 шага на юг, потом прошёл 2 шага на запад."]
+    assert grid.answered("Где робот?", told) == "Робот дальше начала: 5 шагов на север."
+
+
+def test_affirmative_scene_reaches_planner():
+    from debilgi.language.generative_planner import _on_the_grid
+
+    told = ["Даша смотрит на юг.", "Мяч лежит восточнее Даши."]
+    assert _on_the_grid("Мяч слева от Даши?", told) == "Да, мяч слева."
+    assert _on_the_grid("Что слева от Даши?", told) == "Слева мяч."
+
+
+def test_unresolved_mixed_scope_is_conservative_but_independent_steps_survive():
+    # This legacy intake cannot map an unrelated embedded infinitive back to its own
+    # clause. Abstain instead of treating it as evidence either for or against a place.
+    told = ["Даша смотрит на юг.", "Мяч лежит восточнее Даши, которая любит читать."]
+    assert grid.answered("Что слева от Даши?", told) is None
+    # A separately recognized coordinated negative motion does not erase an actual walk.
+    told = ["Робот прошёл 5 шагов на север, потом не прошёл 3 шага на юг."]
+    assert grid.answered("Где робот?", told) == "Робот дальше начала: 5 шагов на север."
+
+
+def test_negative_different_coordinate_does_not_erase_supported_position():
+    told = ["Даша смотрит на юг.", "Мяч лежит восточнее Даши.",
+            "Мяч не лежит западнее Даши."]
+    assert grid.answered("Что слева от Даши?", told) == "Слева мяч."
+    assert grid.answered("Мяч слева от Даши?", told) == "Да, мяч слева."
+    # Negation alone does not imply the opposite coordinate.
+    assert grid.answered("Мяч слева от Даши?", [told[0], told[-1]]) is None
+
+
+@pytest.mark.parametrize("line", [
+    "Возможно, лампа висит севернее Марка.",
+    "Вера думает, что лампа висит севернее Марка.",
+    "Вера представила, что лампа висит севернее Марка.",
+    "Вера сказала, что лампа висит севернее Марка.",
+    "Вера сказала: «Лампа висит севернее Марка».",
+])
+def test_held_and_uncertain_positions_are_not_observations(line):
+    from debilgi.language.generative_planner import _on_the_grid
+
+    told = ["Марк смотрит на восток.", line]
+    for question in ("Лампа слева от Марка?", "Что слева от Марка?"):
+        assert grid.answered(question, told) is None
+        assert _on_the_grid(question, told) is None
+    control = [told[0], "Лампа висит севернее Марка."]
+    assert _on_the_grid("Лампа слева от Марка?", control) == "Да, лампа слева."
+    assert _on_the_grid("Что слева от Марка?", control) == "Слева лампа."

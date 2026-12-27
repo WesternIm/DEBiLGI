@@ -30,7 +30,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.language import thinking
-from debilgi.reckoning import measures
+from debilgi.reckoning import measures, polynomial
 from debilgi.reckoning.heaps import SMALL, WAYS, Tree, Turns, Way, trees
 
 _LESSONS = Path(__file__).resolve().parents[3] / "scripts" / "offline" / "lessons"
@@ -44,7 +44,6 @@ _OPEN, _SHUT, _SAME = "(", ")", "="
 _STOPS = frozenset(".,;:?!…«»\"\n")
 _FAR = 100  # a sign that always has the same other number: up to this it is looked for
 _HUGE = 10 ** 15
-_ODD = tuple(Fraction(n, 7) for n in (1, 10, 24, 40, 66, -12, -31))  # nobody's root
 _SURE = 3.0  # so many times likelier than that something else is asked
 _MAY = 0.2
 NOTHING = "-"
@@ -79,16 +78,42 @@ def _power(a, b):
 
 
 def _root(a, b):
-    """What gives ``a`` when done with itself b times; only one that comes out."""
-    if b != int(b) or not 0 < b <= 64 or a < 0:
+    """Exact rational root; principal nonnegative even root, signed odd root.
+
+    A root is defined only when both integer components are perfect powers.
+    The explicit bit bound is a resource limit, not a numerical approximation.
+    It covers every integer base/exponent admitted by _power.
+    """
+    if b != int(b) or not 0 < b <= 64:
+        return None
+    degree, value = int(b), Fraction(a)
+    if value < 0 and degree % 2 == 0:
         return None
 
     def whole(n: int) -> int | None:
-        near = round(n ** (1 / int(b))) if n < _HUGE ** 2 else 0
-        return next((k for k in (near - 1, near, near + 1) if k >= 0 and k ** int(b) == n), None)
+        if n < 2 or degree == 1:
+            return n
+        if n.bit_length() > 4096:
+            return None
+        if degree == 2:
+            candidate = math.isqrt(n)
+            return candidate if candidate * candidate == n else None
+        if degree >= n.bit_length():
+            return None
+        low, high = 1, 1 << ((n.bit_length() + degree - 1) // degree)
+        while low <= high:
+            middle = (low + high) // 2
+            raised = middle ** degree
+            if raised == n:
+                return middle
+            if raised < n:
+                low = middle + 1
+            else:
+                high = middle - 1
+        return None
 
-    up, down = whole(Fraction(a).numerator), whole(Fraction(a).denominator)
-    return None if up is None or down is None else Fraction(up, down)
+    up, down = whole(abs(value.numerator)), whole(value.denominator)
+    return None if up is None or down is None else Fraction(-up if value < 0 else up, down)
 
 
 # movements the machine has ready for parts; which deed each does is found by practice (``heaps``)
@@ -543,13 +568,58 @@ class Signs:
             one, two = self.worth(left, {letter: x}), self.worth(right, {letter: x})
             return None if one is None or two is None else one - two
 
-        found = _evens_out(part)
+        # The exact native signs select operations, not their spellings. A
+        # finite set of equal differences cannot certify that a function is
+        # affine, or that a candidate list contains every root.
+        a, b = self._equation_poly(left, letter), self._equation_poly(right, letter)
+        found = (polynomial.roots(difference) if a is not None and b is not None and
+                 (difference := polynomial.add(a, b, subtract=True)) is not None else None)
         if found is None and len(left.letters) + len(right.letters) == 1:
             tree, end = (left, right) if left.letters else (right, left)
             found = None if (end := self.worth(end)) is None else self._gone_back(tree, {end})
-        if found is None:
-            found = _tried(part)
-        return None if found is None else sorted({x for x in found if part(x) == 0})
+        # A missing/unrepresentable native verification may be a partial
+        # operation or its resource bound; do not silently discard a root and
+        # claim the remaining subset is complete.
+        return sorted(found) if found is not None and all(part(x) == 0 for x in found) else None
+
+    def _equation_poly(self, node: Node, letter: str):
+        """Exact normal form of the supported native affine/quadratic subset."""
+        nodes = 0
+
+        def visit(n):
+            nonlocal nodes
+            nodes += 1
+            if nodes > 256 or not thinking.goes_on():
+                return None
+            if n.letter:
+                return polynomial.VARIABLE if n.letter == letter else None
+            if not n.letters:
+                return polynomial.constant(self.worth(n))
+            sign = self.known.get((n.sign, n.place))
+            if sign is None or sign.way not in SIGN_WAYS:
+                return None
+            if n.place == _BETWEEN:
+                if not self._shown_so(n):
+                    return None
+                a, b = visit(n.left), visit(n.right)
+            else:
+                a, b = visit(n.left), polynomial.constant(sign.other)
+                if sign.on_left:
+                    a, b = b, a
+            if a is None or b is None:
+                return None
+            i = SIGN_WAYS.index(sign.way)
+            if i < 2:
+                return polynomial.add(a, b, subtract=i == 1)
+            if i == 2:
+                return polynomial.multiply(a, b)
+            if i == 3:
+                return polynomial.divide(a, b)
+            if i == 4:
+                return polynomial.power(a, b)
+            return None  # variable-dependent root isn't a general polynomial
+
+        return visit(node)
 
     def _gone_back(self, node: Node, ends: set[Fraction]) -> set[Fraction] | None:
         while not node.letter:
@@ -560,53 +630,41 @@ class Signs:
                     node.left if left else node.right)
             else:
                 left, other, after = not sign.on_left, sign.other, node.left
+            if sign.way not in SIGN_WAYS or other is None or not thinking.goes_on():
+                return None
+            i = SIGN_WAYS.index(sign.way)
+            # Establish a finite complete preimage *shape* from the registered
+            # math operation, independent of the sampled inverse candidate.
+            # +,- injective in either operand; * and / need nonzero fixed
+            # other operand. Nonzero integral powers of the base have one or
+            # the two opposite preimages; fixed-degree principal roots are
+            # injective on their real domain. Variable exponent/degree and
+            # degenerate zero cases are not certified here.
+            symmetric = False
+            if i in (2, 3) and not other:
+                return None
+            if i == 4:
+                if not left or other != int(other) or not 0 < abs(other) <= 64:
+                    return None
+                symmetric = int(other) % 2 == 0
+            if i == 5 and (not left or other != int(other) or not 0 < other <= 64):
+                return None
             back = self.turns.back(sign.way, left)
-            if back is None or other is None:
+            if back is None:
                 return None
-            before = {back({"out": end, "other": other}) for end in ends}
-            if None in before:
-                return None
-            # («x² = 9»: minus three does as well)
-            ends = before | {-x for x in before if (sign.way(-x, other) if left else sign.way(
-                other, -x)) in ends}
+            before = set()
+            for end in ends:
+                one = back({"out": end, "other": other})
+                if one is None:
+                    return None
+                possible = {one, -one} if symmetric else {one}
+                valid = {x for x in possible if (sign.way(x, other) if left else sign.way(other, x)) == end}
+                if not valid:
+                    return None  # a failed branch cannot certify a partial list
+                before.update(valid)
+            ends = before
             node = after
         return ends
-
-
-def _evens_out(part) -> set[Fraction] | None:
-    """Where the sides part by as much with each step, the place where they meet is found from any
-    two places."""
-    seen = [(x, part(x)) for x in _ODD]
-    if any(y is None for _, y in seen):
-        return None
-    (a, at_a), (b, at_b), *rest = seen
-    step = (at_b - at_a) / (b - a)
-    if any(y != at_a + step * (x - a) for x, y in rest):
-        return None
-    return {a - at_a / step} if step else set() if at_a else None
-
-
-def _tried(part, deep: int = 3) -> set[Fraction] | None:
-    """One found by trying; what is left when it is taken out is looked at the same way."""
-    seen = {part(x) for x in _ODD}
-    if None in seen:
-        return None
-    if len(seen) == 1:
-        return set() if seen != {0} else None
-    if (found := _evens_out(part)) is not None:
-        return found
-    if not deep:
-        return None
-    for down in (1, 2, 3, 4, 5):
-        for up in range(_FAR + 1):
-            for x in {Fraction(up, down), Fraction(-up, down)}:
-                if x.denominator == down and part(x) == 0:
-                    def left(y, x=x):
-                        return None if y == x or (at := part(y)) is None else at / (y - x)
-
-                    more = _tried(left, deep - 1)
-                    return None if more is None else {x, *more}
-    return None
 
 
 # --- how a number is written ---------------------------------------------------------------------
@@ -616,14 +674,12 @@ def told(value: Fraction, like: str = "") -> str:
     """As the turn writes its numbers: «4,25», «5/6»."""
     if value.denominator == 1:
         return str(value.numerator)
-    down = value.denominator
-    for prime in (2, 5):
-        while down % prime == 0:
-            down //= prime
-    if down == 1 and not re.search(r"\d\s*/\s*\d", like):
+    if not re.search(r"\d\s*/\s*\d", like):
         point = "." if re.search(r"\d\.\d", like) else ","
-        places = next(n for n in range(1, 60) if (value * 10 ** n).denominator == 1)
-        if places <= 6:
+        # The display policy allows at most six decimal places. There is no
+        # need to search for, or approximate, a longer exact expansion.
+        places = next((n for n in range(1, 7) if 10 ** n % value.denominator == 0), None)
+        if places is not None:
             whole, part = divmod(abs(value.numerator) * 10 ** places // value.denominator,
                                  10 ** places)
             return f"{'-' if value < 0 else ''}{whole}{point}{part:0{places}d}"

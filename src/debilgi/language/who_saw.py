@@ -670,4 +670,7 @@ def _learnt(path: Path, _changed: int) -> Lesson:
             continue
         lines = story([told])
         cases.append((lines, about, {"да": True, "нет": False}.get(so.casefold(), so.casefold())))
-    return learn(cases)
+    # This is one fixed shared developer lesson, not a cache of answers to
+    # stories. Its unchanged search can reuse exact intermediate inflections.
+    with aftermath._lesson_inflections():
+        return learn(cases)

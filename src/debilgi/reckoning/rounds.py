@@ -295,14 +295,31 @@ def answered(asked: str, before: Sequence[str] = ()) -> str | None:
     return f"{found[:1].upper()}{found[1:]}."
 
 
-def by_the_clock(now: datetime | None = None) -> tuple[str, ...]:
-    """What the clock on the wall tells, as lines like any other; whose wall it is on, a setting
-    says (``DEBILGI_TIMEZONE=Asia/Almaty``). Without it nobody knows what time it is here."""
+def configured_zone() -> ZoneInfo | None:
+    """Explicit native civil zone configuration, never the host's timezone."""
     zone = os.environ.get(ENV_ZONE, "").strip()
-    if not zone or (held := lesson()) is None:
+    try:
+        return ZoneInfo(zone) if zone else None
+    except (KeyError, ValueError, OSError):
+        return None
+
+
+def by_the_clock(now: datetime | None = None, *, zone: str | None = None) -> tuple[str, ...]:
+    """What the clock on the wall tells, as lines like any other; whose wall it is on, a setting
+    says (``DEBILGI_TIMEZONE=Asia/Almaty``). Without it nobody knows what time it is here.
+    Explicit zone+source now permit reproducible per-event replay."""
+    # A supplied replay anchor must identify an absolute instant; an unaware
+    # local datetime would otherwise borrow the host timezone.
+    if zone is not None and now is not None and (now.tzinfo is None or now.utcoffset() is None):
         return ()
     try:
-        now = (now or datetime.now(UTC)).astimezone(ZoneInfo(zone))
+        selected = configured_zone() if zone is None else ZoneInfo(zone)
+    except (KeyError, ValueError, OSError):
+        return ()
+    if selected is None or (held := lesson()) is None:
+        return ()
+    try:
+        now = (now or datetime.now(UTC)).astimezone(selected)
     except (KeyError, ValueError, OSError):
         return ()
     rows = Rows()

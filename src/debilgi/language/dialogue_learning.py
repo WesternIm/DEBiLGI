@@ -5404,7 +5404,7 @@ class DialogueStructureLearning:
         from debilgi.language.lexicon import LexiconService
 
         rows = await self._database.fetchall(
-            "SELECT x.*,p.content prompt,a.content answer,a.actor_id actor_id "
+            "SELECT x.*,p.content prompt,a.content answer,a.actor_id actor_id,ae.payload_json,ae.source observation_source "
             "FROM language_observed_exchanges x "
             "JOIN language_discourse_turns p ON p.source_id=x.prompt_event_id "
             "JOIN language_discourse_turns a ON a.source_id=x.answer_event_id "
@@ -5429,7 +5429,9 @@ class DialogueStructureLearning:
             ConceptLexeme,
             SemanticDependency,
         )
-        from debilgi.language.proposition_memory import count_meaning_evidence, meaning_key
+        from debilgi.language.proposition_memory import (
+            _human_observation_rows, count_meaning_evidence, meaning_key,
+        )
         from debilgi.language.request_focus import polarity_of
         from debilgi.language.semantic_graph import parse_proposition
 
@@ -5462,6 +5464,17 @@ class DialogueStructureLearning:
         if target is None:
             return ()
         target_key = meaning_key(target, canonical)
+        def witness(r):
+            return {
+                "actor_id": r["actor_id"], "observed_at": r["observed_at"], "polarity": 1,
+                "source_event_id": r["answer_event_id"],
+                # These votes license language use, not canonical knowledge.
+                "source": r.get("observation_source", "human_answer_operation"),
+                "payload_json": r.get("payload_json"),
+            }
+        admitted = {(r["source_event_id"], r["actor_id"])
+                    for r in _human_observation_rows(witness(r) for r in rows)[0]}
+        rows = [r for r in rows if (r["answer_event_id"], r["actor_id"]) in admitted]
         # The exchange may contain a greeting or a second question. Read the
         # actual clause boundaries instead of requiring a one-sentence message.
         expanded = []
@@ -5482,12 +5495,7 @@ class DialogueStructureLearning:
             return ()
 
         def support(items):
-            return count_meaning_evidence({
-                "actor_id": r["actor_id"], "observed_at": r["observed_at"], "polarity": 1,
-                "source_event_id": r["answer_event_id"],
-                # These votes license language use, not canonical knowledge.
-                "source": "human_answer_operation",
-            } for r in items)
+            return count_meaning_evidence(witness(r) for r in items)
 
         ranked_operators = sorted(operators.items(), key=lambda item: (
             support(item[1]).people, item[0]), reverse=True)

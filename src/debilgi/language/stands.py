@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -46,10 +46,21 @@ class Way:
 
 
 @dataclass(frozen=True, slots=True)
+class SceneName:
+    """An exact scene endpoint key, distinct from its lexical presentation."""
+
+    identity: tuple
+    words: tuple[str, ...] = field(compare=False, hash=False)
+
+
+Endpoint = str | SceneName
+
+
+@dataclass(frozen=True, slots=True)
 class Stand:
     way: Way
-    one: str
-    other: str
+    one: Endpoint
+    other: Endpoint
     so: bool = True
 
 
@@ -68,8 +79,32 @@ def enabled() -> bool:
     return thought_scene_enabled()
 
 
-def _name(argument: ConceptArgument) -> str:
-    return " ".join((*sorted(m.lemma for m in argument.modifiers), argument.head.lemma))
+def _name(argument: ConceptArgument) -> Endpoint:
+    # Case and preposition belong to the particular relation, not its node.
+    # The old one-word keys remain admissible, also for externally supplied
+    # Stand objects. Rich endpoints have a tagged, non-string key: joining
+    # their spellings with a delimiter would introduce new identity collisions.
+    modifiers = tuple(sorted(argument.modifiers, key=lambda w: (w.lemma, w.participant_ref or "")))
+    postmodifiers = argument.postmodifiers
+    words = tuple(w.lemma for w in (*modifiers, argument.head, *postmodifiers))
+    if argument.head.participant_ref is not None:
+        # The source already identified the whole participant. Another spelling
+        # cannot turn it into a different node, nor identify a different ref.
+        return SceneName(("ref", argument.head.participant_ref), words)
+    if not (modifiers or postmodifiers):
+        return argument.head.lemma
+
+    def token(word):
+        return (("ref", word.participant_ref) if word.participant_ref is not None
+                else ("lemma", word.lemma))
+
+    return SceneName(("described", argument.head.lemma, tuple(map(token, modifiers)),
+                      tuple(map(token, postmodifiers))), words)
+
+
+def name_words(name: Endpoint) -> tuple[str, ...]:
+    """Lexical presentation for questions about an endpoint, never its identity."""
+    return name.words if isinstance(name, SceneName) else tuple(name.split())
 
 
 def stand_of(thought: ClauseThought) -> tuple[Stand, ConceptArgument, ConceptArgument] | None:
@@ -224,7 +259,7 @@ def _learnt(path: Path, _changed: int) -> Lesson:
             continue
         for (stand, *_), (thought,) in zip(stands, read, strict=True):
             shapes.setdefault(stand.way, thought)
-        places: dict[str, int] = {}
+        places: dict[Endpoint, int] = {}
         *before, after = [
             (s.way, places.setdefault(s.one, len(places)),
              places.setdefault(s.other, len(places)), s.so) for s, *_ in stands]
@@ -398,4 +433,5 @@ def _told_so(shape: ClauseThought, one: ConceptArgument, other: ConceptArgument)
             "location", "comparison"} else d for d in shape.dependencies), source_event_id=None)
 
 
-__all__ = ["Lesson", "Scene", "Stand", "Way", "lesson", "seen_in", "so_no_more", "stand_of"]
+__all__ = ["Endpoint", "Lesson", "Scene", "SceneName", "Stand", "Way", "lesson", "name_words",
+           "seen_in", "so_no_more", "stand_of"]

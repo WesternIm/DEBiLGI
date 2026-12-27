@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -79,6 +80,9 @@ class ReplyContext:
     asked: object = None  # (asking) ``asking.Asked``: what a line that is no question asks
     lines_before: tuple[str, ...] = ()  # (parts) where who «она» is was said
     source_event_id: str = ""
+    # Research clock anchor from the actual source Event, not described time.
+    source_timestamp: datetime | None = None
+    calendar_zone: str | None = None
     affect_features: tuple[tuple[str, float], ...] = ()
     dialogue_situation: DialogueSituation | None = None
     # Raw human language remains useful when a proposition cannot be parsed.

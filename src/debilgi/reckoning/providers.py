@@ -48,8 +48,8 @@ def _from_source(goal, source):
             return Quantity(kind, goal.owner, base + suffix if unit else "")
 
         keys = tuple(map(key, link.kinds))
-        guard = (key(link.guard),) if link.guard else ()
-        yield from (r for r in link.rules(keys, guard) if r.gives == goal)
+        guards = tuple(key(k) for k in known.guard_kinds(link))
+        yield from (r for r in link.rules(keys, guards) if r.gives == goal)
 
 
 def plane(goal):

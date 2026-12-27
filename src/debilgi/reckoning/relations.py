@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.reckoning import measures, shares
-from debilgi.reckoning.quantities import Quantity, Rule
+from debilgi.reckoning.quantities import Quantity, Rule, guard_truth
 
 Operation = Callable[..., Fraction | None]
 
@@ -73,23 +73,44 @@ def _inverse(rows, index, forward):
 @dataclass(frozen=True)
 class Relation:
     kinds: tuple[str, ...]
-    guard: str
+    guard: str | tuple[str, ...]
     source: str
     directions: tuple[Operation, ...]
 
+    @property
+    def guard_kinds(self) -> tuple[str, ...]:
+        """The old single-string declaration and in-memory conjunctions."""
+        if isinstance(self.guard, str):
+            return (self.guard,) if self.guard else ()
+        if not isinstance(self.guard, tuple) or any(
+            not isinstance(k, str) or not k for k in self.guard
+        ):
+            raise ValueError("Relation guards must name declared kinds")
+        return tuple(dict.fromkeys(self.guard))
+
     def rules(self, keys, condition=()):
+        """Compile an already-bound relation, retaining each guard in its proof.
+
+        Lesson.bind and the on-demand providers bind *all* guard_kinds.
+        Empty conditions are also used intentionally for algebraic tests and
+        unguarded relations; this helper cannot resolve lesson units itself.
+        """
+        condition = tuple(dict.fromkeys(condition))
+        operands = len(keys) - 1
         for i, op in enumerate(self.directions):
             inputs = list(keys[:-1])
             if i < len(inputs):
                 inputs[i] = keys[-1]
 
             def run(*values, f=op):
-                if condition and not values[-1]:
+                if len(values) != operands + len(condition) or any(
+                    guard_truth(value) is not True for value in values[operands:]
+                ):
                     return None
-                result = f(*values[: len(keys) - 1])
+                result = f(*values[:operands])
                 return result if result is not None and result >= 0 else None
 
-            yield Rule((*inputs, *condition), keys[i], self.source, run)
+            yield Rule((*inputs, *condition), keys[i], self.source, run, guards=condition)
 
 
 def relation(kinds, rows, guard="", source="relation"):
@@ -122,6 +143,12 @@ class Lesson:
     def role(self, role):
         return next((k for k, v in self.kinds.items() if v.role == role), None)
 
+    def guard_kinds(self, link: Relation) -> tuple[str, ...]:
+        kinds = link.guard_kinds
+        if any(k not in self.kinds for k in kinds):
+            raise ValueError("Relation guards must name declared kinds")
+        return kinds
+
     def bind(self, table, owner, states, scopes):
         for link in self.relations:
             if any(k in scopes and scopes[k] not in link.kinds for k in link.kinds):
@@ -131,8 +158,8 @@ class Lesson:
                 return states.get(k, Quantity(k, owner, self.kinds[k].unit))
 
             keys = tuple(key(k) for k in link.kinds)
-            guard = (key(link.guard),) if link.guard else ()
-            for rule in link.rules(keys, guard):
+            guards = tuple(key(k) for k in self.guard_kinds(link))
+            for rule in link.rules(keys, guards):
                 table.offer(rule)
 
 
@@ -186,5 +213,6 @@ def load(path: Path, stamp: int):
             result.changes[name] = change
     for kinds, guard, source in links:
         if link := relation(kinds, examples[kinds[-1]], guard, source):
+            result.guard_kinds(link)
             result.relations.append(link)
     return result
