@@ -406,7 +406,13 @@ class ContinuousCognitionService:
         text = str(trace["final_text"] or "")
         if await self._is_play_turn(event):
             return 0  # make-believe leaves no hole for the night to repair
+        from debilgi.config import night_native_replay_enabled
+
         kinds = []
+        # The transport may successfully send the reader's budget notice
+        # while the requested work was never done. It remains an actual gap.
+        if night_native_replay_enabled() and trace["selected_route"] == "unread":
+            kinds.append("unread")
         if trace["status"] in {"withheld", "failed"}:
             kinds.append("withhold")
         if decision.get("act") == "express_limit" or text.casefold().startswith("я не знаю"):
@@ -700,15 +706,25 @@ class ContinuousCognitionService:
                                  or candidate["text"]],
                                 sort_keys=True,
                                 ensure_ascii=False).encode()).hexdigest()[:32]
+                            from debilgi.config import night_native_replay_enabled
+
+                            # A checked native arithmetic inference is not a
+                            # vote-learned answer or a new external fact. Keep
+                            # its actual proof on the original sleep gap.
+                            inference = (night_native_replay_enabled() and
+                                candidate.get("metadata", {}).get("sleep_native_basis"))
+                            epistemic = "inference" if inference else "hypothesis"
+                            confidence = float(candidate["source_confidence"]) if inference else .5
                             cursor = await self._database.execute(
                                 "INSERT OR IGNORE INTO continuous_cognition_hypotheses "
                                 "(hypothesis_id,guild_id,signature,predicate_key,roles_json,"
                                 "epistemic_status,confidence,first_seen_at,last_reviewed_at,"
                                 "sleep_gap_id,sleep_revision) VALUES (?,?,?,'sleep_response',?,"
-                                "'hypothesis',0.5,?,?,?,?)",
+                                "?,?,?,?,?,?)",
                                 (signature, gap["guild_id"], signature,
-                                 json.dumps(data, ensure_ascii=False), self._now().isoformat(),
-                                 self._now().isoformat(), gap["gap_id"], gap["occurrence_count"]),
+                                 json.dumps(data, ensure_ascii=False), epistemic, confidence,
+                                 self._now().isoformat(), self._now().isoformat(), gap["gap_id"],
+                                 gap["occurrence_count"]),
                             )
                             produced += int(cursor.rowcount == 1)
                             self._sleep_guilds[gap["guild_id"]] = True
@@ -844,7 +860,7 @@ class ContinuousCognitionService:
         from debilgi.language.dialogue_state import analyze_dialogue_state
         from debilgi.language.structured_utterance import analyze_structured_utterance
 
-        from debilgi.config import night_gap_repair_enabled
+        from debilgi.config import night_gap_repair_enabled, night_native_replay_enabled
 
         metadata = candidate.get("metadata", {})
         text = candidate["text"]
@@ -854,6 +870,23 @@ class ContinuousCognitionService:
         previous = metadata.get("sleep_previous_text", "")
         if previous and text.casefold().strip() == previous.casefold().strip():
             return "same_failure"
+        if basis := metadata.get("sleep_native_basis"):
+            # Do not interpret a mathematical rendering as an unrelated
+            # conversational predicate. Its typed native receipt licenses
+            # only the exact original, history-independent request.
+            if not night_native_replay_enabled():
+                return "native_replay_disabled"
+            proof = basis.get("grounds") or {}
+            if (basis.get("kind") != "calculated"
+                    or proof.get("status") != "ready" or not proof.get("source_only")
+                    or metadata.get("reader_checked") is not True
+                    or metadata.get("communicative_status") != "inform"
+                    or text != proof.get("result") or "?" in text
+                    or not basis.get("source_event")
+                    or basis.get("request_raw") != event.payload.get("content")
+                    or event.payload.get("unread_fragments")):
+                return "native_proof_scope_or_status"
+            return None
         if metadata.get("derivation") == "retrieve_delivered_act":
             return "quote_instead_of_explanation"
         query_goal = metadata.get("sleep_query_goal") or {}
@@ -986,6 +1019,13 @@ class ContinuousCognitionService:
                 continue
             candidate = data["candidate"]
             metadata = candidate.get("metadata", {})
+            from debilgi.config import night_native_replay_enabled
+
+            inference = (night_native_replay_enabled() and metadata.get("sleep_native_basis"))
+            if inference and (context is None or
+                    context.prompt != inference.get("request_prompt") or
+                    prompt != inference.get("request_prompt")):
+                continue
             if context is not None and metadata.get("sleep_opinion_request"):
                 from debilgi.language.dialogue_obligations import thought_from_data
                 from debilgi.language.proposition_memory import meaning_key
@@ -1008,7 +1048,8 @@ class ContinuousCognitionService:
                    if k not in {"metadata", "source_confidence"}},
                 source_confidence=min(float(candidate["source_confidence"]), float(row[1])),
                 metadata={**candidate.get("metadata", {}), "sleep_hypothesis_id": row[0],
-                          "epistemic_status": "hypothesis", "sleep_weight": row[1],
+                          "epistemic_status": "inference" if inference else "hypothesis",
+                          "sleep_weight": row[1],
                           "focused_request": prompt},
             ))
         self._trial_candidates.update(c.candidate_id for c in result[:3])

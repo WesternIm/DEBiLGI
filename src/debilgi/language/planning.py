@@ -120,6 +120,8 @@ class ReplyContext:
     # read as further ground for its own view of that thing (never as a fact about itself).
     thinking_topics: tuple[str, ...] = ()
     event_hole_claims: tuple[CanonicalClaim, ...] = ()  # optional active source proofs
+    # Night planning asks for the native solver receipt, not a new solver.
+    night_replay: bool = False
 
     @property
     def structure(self) -> StructuredUtterance:

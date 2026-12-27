@@ -1558,74 +1558,10 @@ class SafeMentionReplyService:
         return replace(context, prompt=text, turn_prompt=text, input_meaning=None,
                        dialogue_state=None, focus_reason="embedded_question")
 
-    async def _canonical_pass(
-        self, event: Event, utterance, *, remember: bool = True, repair: str | None = None,
-        may_repair: bool = False, may_think: bool = False, generalize: bool = False,
-    ) -> str:
-        """One pass of the evidence path (see ``_generate_canonical_reply``)."""
-        started = perf_counter()
-        context = utterance.context
-        if self._semantic_assimilation is not None:
-            context = replace(
-                context,
-                turn_form=await self._semantic_assimilation.dialogue_learning.turn_form_for(event),
-            )
-            context = replace(
-                context,
-                prior_bot_turn=await (
-                    self._semantic_assimilation.dialogue_learning.prior_response_for(event)
-                ),
-            )
-            from debilgi.config import thought_preferences_enabled
-
-            if thought_preferences_enabled():
-                # (preferences) what the agent took over what else it could have taken, and the
-                # verbs people here use for what they like
-                tastes, verbs = await (
-                    self._semantic_assimilation.dialogue_learning.own_tastes(event))
-                context = replace(context, own_tastes=tastes, liking_verbs=verbs)
-        elif context.turn_form is None:
-            context = replace(context, turn_form=event.turn_form)
-        await self._trace_step(
-            event.event_id,
-            stage="input",
-            component="turn_form",
-            status="observed",
-            summary="turn shape and address precede lexical evidence retrieval",
-            details={"form": context.turn_form},
-        )
-        context = resolve_evidence_context(context)
-        if (
-            context.turn_form
-            and context.turn_form.kind == "repair"
-            and context.prior_bot_turn
-            and (
-                context.focus_reason
-                not in {"answer_control_keeps_request", "open_request_continuation"}
-            )
-        ):
-            context = replace(
-                context,
-                prompt=self._clean_content(event),
-                input_meaning=event.meaning,
-                response_options=(),
-                focus_reason="own_delivered_turn_repair",
-            )
-        context = replace(
-            context,
-            source_event_id=event.event_id,
-            meaning_goals=await self._meaning_intents.learned_goals(event)
-            if self._meaning_intents is not None
-            else (),
-        )
-        partner_hypotheses = ()
-        partner_repair_allowed = True
-        partner_rejected_relations = frozenset()
-        if self._semantic_assimilation is not None:
-            partner = self._semantic_assimilation.dialogue_learning.interlocutor
-            partner_hypotheses = await partner.infer(event, context.prompt)
-            partner_repair_allowed = await partner.clarification_allowed(event)
-            partner_rejected_relations = await partner.rejected_relations(event)
+    async def _with_native_records(
+        self, event: Event, context: ReplyContext, *, partner_hypotheses=(), reconcile=True
+    ) -> ReplyContext:
+        """One evidence-reading path for day and replay; the latter performs no reconciliation."""
         from debilgi.config import thought_asking_enabled, thought_intent_enabled
 
         if thought_asking_enabled() and self._proposition_memory is not None:
@@ -1645,15 +1581,18 @@ class SafeMentionReplyService:
             )
             from debilgi.config import event_hole_enabled
             hole_claims = [] if event_hole_enabled() and "?" in context.prompt else None
+            read_only = {} if reconcile else {"reconcile": False}
             gathered = await asyncio.gather(
                 self._proposition_memory.retrieve_claims(
-                    event, context.prompt, hypotheses=partner_hypotheses
+                    event, context.prompt, hypotheses=partner_hypotheses, **read_only
                 ),
                 self._proposition_memory.relevant_utterances(event, query),
                 self._proposition_memory.learned_word_relations(event),
-                self._proposition_memory.relevant_dialogue_reports(event, query),
-                self._proposition_memory.learned_meanings(event, claim_receipts=hole_claims),
-                self._proposition_memory.relevant_reports(event, query, current_only=True),
+                self._proposition_memory.relevant_dialogue_reports(event, query, **read_only),
+                self._proposition_memory.learned_meanings(
+                    event, claim_receipts=hole_claims, **read_only),
+                self._proposition_memory.relevant_reports(
+                    event, query, current_only=True, **read_only),
             )
             claims, corpus, relations, dialogue_reports, meanings, reports = gathered
             context = replace(
@@ -1725,6 +1664,78 @@ class SafeMentionReplyService:
             from debilgi.language.generative_planner import as_it_stands
 
             context = as_it_stands(context)
+        return context
+
+    async def _canonical_pass(
+        self, event: Event, utterance, *, remember: bool = True, repair: str | None = None,
+        may_repair: bool = False, may_think: bool = False, generalize: bool = False,
+    ) -> str:
+        """One pass of the evidence path (see ``_generate_canonical_reply``)."""
+        started = perf_counter()
+        context = utterance.context
+        if self._semantic_assimilation is not None:
+            context = replace(
+                context,
+                turn_form=await self._semantic_assimilation.dialogue_learning.turn_form_for(event),
+            )
+            context = replace(
+                context,
+                prior_bot_turn=await (
+                    self._semantic_assimilation.dialogue_learning.prior_response_for(event)
+                ),
+            )
+            from debilgi.config import thought_preferences_enabled
+
+            if thought_preferences_enabled():
+                # (preferences) what the agent took over what else it could have taken, and the
+                # verbs people here use for what they like
+                tastes, verbs = await (
+                    self._semantic_assimilation.dialogue_learning.own_tastes(event))
+                context = replace(context, own_tastes=tastes, liking_verbs=verbs)
+        elif context.turn_form is None:
+            context = replace(context, turn_form=event.turn_form)
+        await self._trace_step(
+            event.event_id,
+            stage="input",
+            component="turn_form",
+            status="observed",
+            summary="turn shape and address precede lexical evidence retrieval",
+            details={"form": context.turn_form},
+        )
+        context = resolve_evidence_context(context)
+        if (
+            context.turn_form
+            and context.turn_form.kind == "repair"
+            and context.prior_bot_turn
+            and (
+                context.focus_reason
+                not in {"answer_control_keeps_request", "open_request_continuation"}
+            )
+        ):
+            context = replace(
+                context,
+                prompt=self._clean_content(event),
+                input_meaning=event.meaning,
+                response_options=(),
+                focus_reason="own_delivered_turn_repair",
+            )
+        context = replace(
+            context,
+            source_event_id=event.event_id,
+            meaning_goals=await self._meaning_intents.learned_goals(event)
+            if self._meaning_intents is not None
+            else (),
+        )
+        partner_hypotheses = ()
+        partner_repair_allowed = True
+        partner_rejected_relations = frozenset()
+        if self._semantic_assimilation is not None:
+            partner = self._semantic_assimilation.dialogue_learning.interlocutor
+            partner_hypotheses = await partner.infer(event, context.prompt)
+            partner_repair_allowed = await partner.clarification_allowed(event)
+            partner_rejected_relations = await partner.rejected_relations(event)
+        context = await self._with_native_records(
+            event, context, partner_hypotheses=partner_hypotheses)
         utterance = replace(utterance, context=context)
         analyses = await self._word_analyses(event, context.prompt)
         planning = plan_from_evidence(
@@ -2963,7 +2974,22 @@ class SafeMentionReplyService:
 
         token = await self._hearing(event)
         try:
-            return await self._replay_sleep_episode(event, variation=variation)
+            from debilgi.config import night_native_replay_enabled
+            if not night_native_replay_enabled():
+                return await self._replay_sleep_episode(event, variation=variation)
+            from debilgi.language.nuances import NEAR
+            from debilgi.language.own_talk import knowing
+            from debilgi.language.semantic_graph import NAMES_HERE, canonical_meanings
+
+            canon = await self._lexicon.canonical_lemmas(event.guild_id) if self._lexicon else {}
+            names_token = NAMES_HERE.set(frozenset())
+            near_token = NEAR.set(None)
+            try:
+                with canonical_meanings(canon), knowing(await self._told_before(event)):
+                    return await self._replay_sleep_episode(event, variation=variation)
+            finally:
+                NAMES_HERE.reset(names_token)
+                NEAR.reset(near_token)
         finally:
             HEARD_ISLANDS.reset(token)
 
@@ -2985,7 +3011,9 @@ class SafeMentionReplyService:
         tried = set(variation.get("tried", ()))
         from debilgi.language.dialogue_learning import own_turn_plan
         from debilgi.language.productive_nlg import unresolved_answer_thought
+        from debilgi.config import night_native_replay_enabled, temporal_coordinate_enabled
 
+        native = night_native_replay_enabled()
         if self._semantic_assimilation is None or self._proposition_memory is None:
             return ()
         learning = self._semantic_assimilation.dialogue_learning
@@ -2998,7 +3026,33 @@ class SafeMentionReplyService:
             claim_result=await self._proposition_memory.retrieve_claims(
                 event, prompt, reconcile=False),
         )
+        if native:
+            neighbours = await self._proposition_memory.recent_conversation(event)
+            addressed = tuple(t for t in neighbours if (
+                t.actor_id == event.actor_id and not t.payload.get("author_is_bot")) or (
+                t.payload.get("author_is_bot")
+                and t.actor_id == event.payload.get("bot_user_id")
+                and t.target_id == event.actor_id))
+            messages = tuple(self._clean_content(t) for t in addressed)
+            from debilgi.language.reading_budget import readable
+            if event.payload.get("unread_fragments") or not readable(event.payload):
+                await self._trace_step(event.event_id, stage="sleep_replay",
+                    component="native_planner", status="withheld",
+                    summary="original source not fully readable",
+                    details={"rejection": "incomplete_source"})
+                return ()
+            context = replace(context, night_replay=True,
+                dialogue_messages=messages,
+                dialogue_state=replace(
+                    analyze_dialogue_state(prompt, messages, structure=event.meaning),
+                    exchange=exchange_from_events(neighbours, event)),
+                assertion_memory=build_assertion_memory(neighbours, event),
+                source_timestamp=event.timestamp,
+                calendar_zone=(getattr(getattr(self._proposition_memory, "_timezone", None),
+                                       "key", None) if temporal_coordinate_enabled() else None))
         context = resolve_evidence_context(context)
+        if native:
+            context = await self._with_native_records(event, context, reconcile=False)
         forms = await learning.forms_for(event, context.prompt)
         # Adjacent human turns may lend a question move, while the current
         # scoped query supplies its arguments. They supply grammar, not facts.
@@ -3013,6 +3067,33 @@ class SafeMentionReplyService:
         for line in await learning.same_shape_lines(event, context.prompt, limit=2 * breadth):
             forms += tuple(f for f in await learning.forms_for(event, line) if f not in forms)
         planning = plan_from_evidence(context, ())
+        native_proposals, native_checks = [], []
+        if native:
+            from debilgi.language.own_word import RECKONED, TOLD, way_of
+
+            for proposal in planning.proposals:
+                plan = proposal.plan
+                grounds = plan.deliberation.get("sleep_native_basis")
+                basis = way_of(plan.claim.evidence, (p.kind for p in proposal.premises))
+                reason = ("not_an_answer" if plan.status != "inform" else
+                          "unresolved_native_plan" if planning.unresolved else
+                          "no_native_calculation_receipt" if not grounds else
+                          "native_not_ready" if grounds.get("status") != "ready" else
+                          "context_dependent_calculation" if not grounds.get("source_only") else
+                          "changed_focus" if context.prompt != prompt else None)
+                kind = ("calculated" if grounds and grounds.get("status") == "ready" else
+                        "recalled" if basis == TOLD else
+                        "unverified_computation" if basis == RECKONED else "hypothesis")
+                info = {"kind": kind, "operation": proposal.operation,
+                        "plan_key": plan.key, "premises": [p.evidence_id for p in proposal.premises],
+                        "grounds": grounds, "plan_status": plan.status,
+                        "proof_rejection": reason}
+                native_checks.append(info)
+                if reason is None:
+                    native_proposals.append((proposal, {"sleep_native_basis": {
+                        **info, "source_event": event.event_id,
+                        "request_raw": event.payload.get("content"),
+                        "request_prompt": prompt}, "answer_slot": True}))
         human_proposals = await learning.sleep_answer_plans(event, context,
                                                             breadth=3 * breadth)
         repair = await learning.sleep_repair_plan(event, context, neighbours)
@@ -3066,6 +3147,7 @@ class SafeMentionReplyService:
                 if proposal is not None:
                     proposals.append(proposal)
         if tried:
+            native_proposals = [(p, m) for p, m in native_proposals if p.plan.key not in tried]
             proposals = [p for p in proposals if p.plan.key not in tried]
             human_proposals = tuple(h for h in human_proposals if h[0].plan.key not in tried)
         proposals.sort(key=lambda p: p.plan.status == "express_limit")
@@ -3086,7 +3168,7 @@ class SafeMentionReplyService:
         checked = []
         accepted_plans = set()
         examined = variation.setdefault("examined", [])
-        for proposal, extra in (*human_proposals, *((p, {}) for p in bounded)):
+        for proposal, extra in (*native_proposals, *human_proposals, *((p, {}) for p in bounded)):
             if proposal.plan.key not in examined:
                 examined.append(proposal.plan.key)
             composer = ResponseComposer(context.structure)
@@ -3129,21 +3211,27 @@ class SafeMentionReplyService:
                 candidate = {"renderer": "sleep_replay:" + proposal.operation,
                                "text": surface.text, "speech_act": proposal.plan.speech_act
                                or "brief_statement",
-                               "source_confidence": min(
+                               "source_confidence": proposal.confidence if extra.get(
+                                   "sleep_native_basis") else min(
                                    0.6, extra.get("human_answer_match", surface.confidence)),
                                "key_points": list(planning.objective.topics),
                                "metadata": metadata}
                 from debilgi.cognition.continuous import ContinuousCognitionService
                 rejection = ContinuousCognitionService.sleep_rejection(event, candidate)
                 checked.append({"text": surface.text, "operation": proposal.operation,
-                                "rejection": rejection})
+                                "rejection": rejection,
+                                **({"basis": extra.get("sleep_native_basis") or "hypothesis",
+                                    "plan_status": proposal.plan.status} if native else {})})
                 if rejection is None and proposal.plan.key not in accepted_plans:
                     result.append(candidate)
                     accepted_plans.add(proposal.plan.key)
         await self._trace_step(
             event.event_id, stage="sleep_replay", component="meaning_reader", status="completed",
             summary="candidate meanings checked against the original hole",
-            details={"candidates": checked, "composition": composer.records if checked else []})
+            details={"candidates": checked, "composition": composer.records if checked else [],
+                     **({"native_plans": native_checks, "native_unresolved": planning.unresolved,
+                        "native_source": event.event_id, "visit": variation.get("visit", 0)}
+                        if native else {})})
         return tuple(result[:3])
 
     def _remember_arbitration(self, event_id: str, decision: ArbitrationDecision) -> None:

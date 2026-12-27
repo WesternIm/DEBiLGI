@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -496,7 +496,7 @@ def _preferred(result, goal, known):
     return choices.pop() if len(choices) == 1 else ""
 
 
-def _solve(readings, query, known, asked, before):
+def _solve(readings, query, known, asked, before, *, receipt=None):
     kind, label, names, wanted, unclear = query
     if unclear:
         raise Unclear
@@ -587,6 +587,17 @@ def _solve(readings, query, known, asked, before):
         owner = next(iter(explicit))
         goal = states.get(kind, Quantity(kind, owner, spec.unit))
     result = table.solve(goal)
+    if receipt is not None:
+        # Report the actual native proof, rather than interpreting a rendered
+        # string (which can also be an epistemic limit) as a successful solve.
+        receipt.update(status=("ready" if result.answer is not None else
+                       "exhausted" if result.exhausted else
+                       "conflict" if result.conflict else "missing"),
+                       goal=asdict(goal),
+                       facts=[{**asdict(f), "value": str(f.value)}
+                              for f in result.facts.values()],
+                       missing=[asdict(x) for x in result.missing],
+                       guard_blocks=[asdict(x) for x in result.guard_blocks])
     if not result.answer:
         if result.conflict:
             raise Unclear
@@ -624,7 +635,9 @@ def _solve(readings, query, known, asked, before):
     return f"{label.capitalize()} = {number}{' ' + unit if unit else ''}."
 
 
-def answered(asked, before=()):
+def answered(asked, before=(), *, receipt=None):
+    if receipt is not None:
+        receipt["status"] = "unresolved"
     if (
         not config.thought_numbers_enabled()
         or asked.count("?") != 1
@@ -675,6 +688,9 @@ def answered(asked, before=()):
             return None
     try:
         readings = list(_observations(lines, query, known, aliases))
-        return _solve(readings, query, known, asked, before)
+        answer = _solve(readings, query, known, asked, before, receipt=receipt)
+        return answer
     except Unclear:
+        if receipt is not None and receipt.get("status") == "ready":
+            receipt["status"] = "unresolved_surface"
         return _unknown()

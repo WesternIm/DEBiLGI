@@ -153,16 +153,23 @@ def _ends(text: str, at: int) -> bool:
         text[at - 1:at].isdecimal() and text[at + 1:at + 2].isdecimal())
 
 
-def answered(text: str) -> str | None:
+def answered(text: str, *, receipt=None) -> str | None:
     """What a line of signs in the turn leaves open, in signs."""
     text = same_marks(text)
     if "?" not in text or (known := signs()) is None or not known.same:
         return None
     text = _spelled(text)
     if (row := long_row(text, known)) is not None:
+        if receipt is not None:
+            # This result extrapolates an underlying sequence. Even where a
+            # sum was proved for that sequence, choosing the sequence itself
+            # is a hypothesis about the finite observed terms.
+            receipt["status"] = "extrapolated" if row else "missing"
         return row or None
     text, names = _named_by_letters(text, known)
     said = _worked_out(text, known)
+    if receipt is not None:
+        receipt["status"] = "ready" if said and "?" not in said else "missing"
     return said and "".join(names.get(sign, sign) for sign in said)
 
 

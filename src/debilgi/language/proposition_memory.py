@@ -3106,7 +3106,8 @@ class PropositionMemory:
         )
 
     async def learned_meanings(self, event: Event, *,
-                               claim_receipts: list[CanonicalClaim] | None = None
+                               claim_receipts: list[CanonicalClaim] | None = None,
+                               reconcile: bool = True
                                ) -> tuple[MeaningRecord, ...]:
         if event.channel_id is None or event.actor_id is None:
             return ()
@@ -3164,7 +3165,7 @@ class PropositionMemory:
                 row["predicate"],
                 calendar_zone=getattr(self._timezone, "key", None),
             )
-            for claim in (await self.query_claims(query)).claims:
+            for claim in (await self.query_claims(query, reconcile=reconcile)).claims:
                 if claim_receipts is not None:
                     captured.append(claim)
                 result.append(
@@ -3242,7 +3243,7 @@ class PropositionMemory:
                          if r["event_id"].startswith(prefix))
 
     async def relevant_reports(
-        self, event: Event, query: str, *, current_only: bool = False
+        self, event: Event, query: str, *, current_only: bool = False, reconcile: bool = True
     ) -> tuple[tuple[str, str], ...]:
         """Legacy historical evidence, or active graph facts for the surface gate."""
         request = replace(
@@ -3251,7 +3252,7 @@ class PropositionMemory:
             include_history=not current_only,
             requested_role=None,
         )
-        result = await self.query_claims(request)
+        result = await self.query_claims(request, reconcile=reconcile)
         reports = []
         for claim in result.claims:
             if current_only:
@@ -3561,9 +3562,9 @@ class PropositionMemory:
         )
 
     async def relevant_dialogue_reports(
-        self, event: Event, query: str
+        self, event: Event, query: str, *, reconcile: bool = True
     ) -> tuple[BoundDialogueReport, ...]:
-        result = await self.retrieve_claims(event, query)
+        result = await self.retrieve_claims(event, query, reconcile=reconcile)
         reports = []
         for claim in result.claims:
             row = await self._database.fetchone(

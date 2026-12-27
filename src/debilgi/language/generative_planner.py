@@ -2854,21 +2854,29 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     own = [text for _, text in context.own_lines]
     from debilgi.config import temporal_coordinate_enabled, thought_time_enabled
 
+    receipt = {"attempts": []} if context.night_replay else None
     temporal=None
     if temporal_coordinate_enabled() and thought_time_enabled():
         from debilgi.reckoning.time_ingress import project
         temporal=project(asked,own,clock_at=context.source_timestamp,calendar_zone=context.calendar_zone)
     if temporal is not None:
         said=temporal.answer
+        if receipt is not None:
+            receipt.update(route="temporal_coordinate", status=temporal.status,
+                           source_only=False, source=temporal.source,
+                           projection=temporal.projection, kernel=temporal.kernel)
     else:
         said = own_trials.answered(asked, _in_signs)
+        if receipt is not None and said:
+            receipt.update(route="own_trials", status="reported_trial", source_only=False)
     if not said:
         if temporal_coordinate_enabled():
             said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
                              clock_at=context.source_timestamp, calendar_zone=context.calendar_zone,
-                             anchored_clock=True, temporal_checked=True)
+                             anchored_clock=True, temporal_checked=True, receipt=receipt)
         else:
-            said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context))
+            said = _in_signs(asked, own, context.dialogue_messages, _unsure_word(context),
+                             receipt=receipt)
     if said is None:
         return ()
     claim = as_answer(said)
@@ -2878,16 +2886,50 @@ def _plan_in_signs(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
             provenance+=f":{context.source_timestamp}:{context.calendar_zone}"
         claim=replace(claim,evidence=(*claim.evidence,provenance),
                       confidence=1.0 if temporal.status=="ready" else 0.7)
-    return (DerivedPlan(MessagePlan(goal, claim), "infer_on_records", (SemanticEvidence(
+    if receipt is not None:
+        receipt.update(request=asked, result=said, source_event=context.source_event_id)
+    return (DerivedPlan(MessagePlan(goal, claim, deliberation={
+        "sleep_native_basis": receipt} if receipt is not None else {}),
+        "infer_on_records", (SemanticEvidence(
         context.source_event_id or "current_turn", "current_turn", asked, claim),)),)
 
 
 def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "наверное", *,
-              clock_at=None, calendar_zone=None, anchored_clock=False, temporal_checked=False) -> str | None:
-    """What signs leave open, or what an ability gives of the numbers shown, where that is asked."""
+              clock_at=None, calendar_zone=None, anchored_clock=False, temporal_checked=False,
+              receipt=None) -> str | None:
+    """What signs leave open, or what an ability gives of the numbers shown, where that is asked.
+
+    The optional receipt identifies the native route and its own grounds. It
+    does not change the search order or admit another result after a guard.
+    """
     from debilgi.language import taught
     from debilgi.reckoning import abilities, ledgers, listed, on_table
     from debilgi.reckoning.written import answered, recalled
+
+    def tried(name, call, *args, typed=False, source_only=False, check_without_history=False,
+              **kw):
+        if receipt is None:
+            return call(*args, **kw)
+        proof = {}
+        result = call(*args, receipt=proof, **kw) if typed else call(*args, **kw)
+        receipt["attempts"].append({"route": name, "returned": bool(result),
+                                    "status": proof.get("status")})
+        if result:
+            ready = proof.get("status") == "ready"
+            if "?" in result:
+                ready = False
+                proof["status"] = "missing"
+            if ready and check_without_history:
+                # Only a replay of this same native operation on the literal
+                # question, without episode history, licenses static recall.
+                # A matching conditional or unknown is not a checked result.
+                alone = {}
+                only = call(asked, (), receipt=alone, **kw)
+                source_only = only == result and alone.get("status") == "ready"
+            receipt.update(route=name, status="ready" if ready else
+                           proof.get("status", "unverified"), source_only=source_only and ready,
+                           grounds=proof)
+        return result
 
     if anchored_clock and not temporal_checked:
         from debilgi.config import temporal_coordinate_enabled, thought_time_enabled
@@ -2895,14 +2937,19 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
             from debilgi.reckoning.time_ingress import project
             projected=project(asked,own,clock_at=clock_at,calendar_zone=calendar_zone)
             if projected is not None:return projected.answer
-    if result := on_table.answered(asked, own):
+    if result := tried("quantity_table", on_table.answered, asked, own, typed=True,
+                       check_without_history=True):
         return result
-    return recalled(asked, (*(taught.lines() if taught.enabled() else ()), *own)) or answered(
-        asked) or abilities.answered(asked, dialogue) or (
-            _in_shares(asked, own) or listed.answered(asked, own)) or (
-                _on_the_grid(asked, own)) or (_in_time(asked, own, clock_at=clock_at,
-                    calendar_zone=calendar_zone, anchored_clock=True) if anchored_clock else _in_time(asked, own)) or _in_frames(
-                    asked, own) or ledgers.answered(asked, own, hedge)
+    return tried("recalled_signs", recalled, asked,
+                 (*(taught.lines() if taught.enabled() else ()), *own)) or tried(
+        "written_signs", answered, asked, typed=True, source_only=True) or tried(
+        "learned_ability", abilities.answered, asked, dialogue, typed=True,
+        check_without_history=True) or tried("shares", _in_shares, asked, own) or tried(
+        "listed", listed.answered, asked, own) or tried("spatial", _on_the_grid, asked, own) or (
+        tried("time", _in_time, asked, own, clock_at=clock_at, calendar_zone=calendar_zone,
+              anchored_clock=True) if anchored_clock else tried("time", _in_time, asked, own)
+    ) or tried("frames", _in_frames, asked, own) or tried("ledgers", ledgers.answered,
+                                                        asked, own, hedge)
 
 
 def _in_shares(asked: str, before: list[str]) -> str | None:

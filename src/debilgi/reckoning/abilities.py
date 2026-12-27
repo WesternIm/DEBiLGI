@@ -261,7 +261,7 @@ def lesson(so_far: Iterable[str] = ()) -> Lesson | None:
     return ready[0].also(shown) if shown else ready[0]
 
 
-def answered(text: str, so_far: Iterable[str] = ()) -> str | None:
+def answered(text: str, so_far: Iterable[str] = (), *, receipt=None) -> str | None:
     """What was asked of the numbers in the turn, in signs. Where it is clear what is asked and the
     ability finds nothing (a row with no law it can see), the place stays open: «1, 2, 4, 16, ?»."""
     if (request := heard(text)) is None or (known := lesson(so_far)) is None or (
@@ -270,5 +270,11 @@ def answered(text: str, so_far: Iterable[str] = ()) -> str | None:
     does, told = ABILITIES[ability]
     if (found := does(list(request.shown))) is None:
         found = _BLANK
+    if receipt is not None:
+        # A continuation is an extrapolation: the native search compares
+        # minimal laws, not a proof that the world must follow one of them.
+        receipt.update(status="missing" if found == _BLANK else
+                       "extrapolated" if does is _next else "ready",
+                       operation=ability, observed=request.shown, value=found)
     return told.format(shown=", ".join(map(str, request.shown)), found=found,
                        added=" + ".join(map(str, request.shown)))
