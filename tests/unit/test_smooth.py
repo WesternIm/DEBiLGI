@@ -16,6 +16,15 @@ from debilgi.reckoning import nearing, smooth
     ("∫ x*sin(x) dx = ?", "-x*cos(x) + sin(x) + C"),
     ("Чему равен sin 30°?", "1/2"),
     ("Чему равен ln(e^2)?", "2"),
+    ("Чему равен ∫_0^π sin x dx?", "2"),
+    ("∫_1^2 1/x dx = ?", "ln(2)"),
+    ("∫ от 0 до 1 e^(x^2) dx = ?", "примерно 1,4627"),
+    ("∫_0^∞ e^(-x) dx = ?", "1"),
+    ("f(x) = x^2. Чему равен ∫_0^3 f(x) dx?", "9"),
+    ("Найдите производную arctg x", "1/(x^2 + 1)"),
+    ("Вычислите: sin(arctg(3/4))", "3/5"),
+    ("∫ x*e^(x^2) dx = ?", "e^(x^2)/2 + C"),
+    ("lim(x→∞) arctg x = ?", "π/2"),
     ("Чему равно sin(π/4)?", "√2/2"),
     ("Чему равно число π?", "примерно 3,1416"),
     ("Чему равен sin(1)?", "примерно 0,84147"),
@@ -27,9 +36,17 @@ def test_asked(asked, said):
 @pytest.mark.parametrize("line", [
     "Там было пи человек", "Я люблю tg группу",
     "Чему равен lim(x→0) sin(1/x)?", "Чему равен ln(0)?",
+    "∫_(-1)^1 1/x dx = ?", "Чему равен arcsin 2?", "Он ехал от 0 до 3 часов",
     "∫ e^(x^2) dx = ?"])
 def test_nothing_is_made_up(line):
     assert nearing.answered(line) is None
+
+
+def test_area_is_found_to_be_the_last_less_the_first():
+    law = smooth.laws()["gathered"]
+    assert (law.left.name, law.right.name) == ("at the last", "at the first")
+    assert smooth._put(law, {"at the last": smooth.number(9), "at the first": smooth.number(
+        2)}) == smooth.number(7)
 
 
 def test_a_name_is_only_what_the_lines_show():

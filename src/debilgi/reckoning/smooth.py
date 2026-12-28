@@ -21,7 +21,7 @@ from pathlib import Path
 
 from debilgi.language import thinking
 from debilgi.reckoning import shares
-from debilgi.reckoning.heaps import Tree, trees
+from debilgi.reckoning.heaps import Tree
 from debilgi.reckoning.shares import NotKnown
 
 # a formula: a sum of (what is multiplied, how many times); what is multiplied: (base, power)s
@@ -31,9 +31,12 @@ X = ("x",)
 _E, _PI = "e", "π"
 _DEEDS: dict[str, Callable[[float], float]] = {
     "sine": math.sin, "cosine": math.cos, "tangent": math.tan,
-    "cotangent": lambda x: math.cos(x) / math.sin(x), "times raised": math.log}
+    "cotangent": lambda x: math.cos(x) / math.sin(x), "times raised": math.log,
+    "undone sine": math.asin, "undone cosine": math.acos, "undone tangent": math.atan,
+    "undone cotangent": lambda x: math.pi / 2 - math.atan(x)}
 _ADD, _SUB, _MUL, _DIV, _POW = shares.SIGN_WAYS[:5]
 _PLACES = (0.37, 0.83, 1.21, 1.43)
+_WITHIN, _BEYOND = (0.11, 0.23, 0.37, 0.47), (1.13, 1.27, 1.39, 1.51)
 _NEAR = 1e-7
 
 
@@ -92,6 +95,11 @@ def times(a: Sum, b: Sum) -> Sum:
                 continue
             if power:
                 kept[base] = power
+        roots = [b for b, p in kept.items() if b[0] == "n" and p == Fraction(1, 2)]
+        if len(roots) > 1:  # («√3√8» is 2√6)
+            under = math.prod(b[1] for b in roots)
+            kept = {b: p for b, p in kept.items() if b not in roots}
+            opened.append(raised(number(under), Fraction(1, 2)))
         one = _sum({tuple(sorted(kept.items(), key=repr)): much})
         for more in opened:
             one = times(one, more)
@@ -117,6 +125,14 @@ def raised(a: Sum, power: Fraction) -> Sum:
         out = number(exact if power > 0 else 1 / exact)
     elif c < 0:
         raise NotKnown("no such root")
+    elif power.denominator == 2 and c.numerator * c.denominator < 10 ** 8:
+        # («√(8/3)» is 2√6/3)
+        under, times_ = c.numerator * c.denominator, Fraction(1, c.denominator)
+        for n in range(2, math.isqrt(under) + 1):
+            while n * n <= under and not under % (n * n):
+                under, times_ = under // (n * n), times_ * n
+        whole = (power - Fraction(1, 2)).numerator
+        out = _sum({((("n", under), Fraction(1, 2)),): times_ * c ** whole})
     else:
         for n, by in ((c.numerator, power), (c.denominator, -power)):
             if n != 1:
@@ -184,6 +200,18 @@ def worth(a: Sum, x: float) -> float:
     return out
 
 
+def where(a: Sum) -> tuple[float, ...]:
+    """Places at which it is anything («arcsin x» is nothing beyond one)."""
+    for places in (_PLACES, _WITHIN, _BEYOND):
+        try:
+            for x in places:
+                worth(a, x)
+        except _WRONG:
+            continue
+        return places
+    raise NotKnown("nowhere")
+
+
 def put(a: Sum, place: Sum) -> Sum:
     """The formula with this in the letter's place."""
     out = ZERO
@@ -205,13 +233,16 @@ def recognised(value: float) -> Sum | None:
     if not math.isfinite(value) or abs(value) > 1e6:
         return None
     for by in (number(1), _alone(("k", _PI)), _alone(("a", _E), number(1)),
-               raised(number(2), Fraction(1, 2)), raised(number(3), Fraction(1, 2)),
                raised(_alone(("k", _PI)), Fraction(-1)),
                raised(_alone(("a", _E), number(1)), Fraction(-1))):
         much = value / worth(by, 0.0)
-        near = Fraction(much).limit_denominator(36)
-        if abs(float(near) - much) < 1e-8 * max(1.0, abs(much)) and (near or abs(value) < 1e-8):
-            return times(number(near), by)
+        for parts, off in ((36, 1e-8), (1000, 1e-12)):
+            near = Fraction(much).limit_denominator(parts)
+            if abs(float(near) - much) < off * max(1.0, abs(much)) and (near or abs(value) < 1e-8):
+                return times(number(near), by)
+    square = Fraction(value * value).limit_denominator(60)
+    if square.numerator < 10000 and abs(float(square) - value * value) < 1e-9 * value * value:
+        return times(number(-1 if value < 0 else 1), raised(number(square), Fraction(1, 2)))
     return None
 
 
@@ -273,24 +304,37 @@ _WAYS = (_ADD, _SUB, _MUL, _DIV)
 def _always(names: Mapping[str, list[float]], wanted: list[float], most: int,
             ways=_WAYS) -> Tree | None:
     """The shortest formula of these that gives what is wanted in every case."""
-    cases = [{n: v[i] for n, v in names.items()} for i in range(len(wanted))]
+    def fits(row) -> bool:
+        return all(abs(v - w) < 1e-6 * max(1.0, abs(w)) for v, w in zip(row, wanted, strict=True))
 
-    def gives(tree: Tree, case) -> float:
-        if tree.way is None:
-            return case[tree.name]
-        a, b = gives(tree.left, case), gives(tree.right, case)
-        return a + b if tree.way is _ADD else a - b if tree.way is _SUB else a * b if (
-            tree.way is _MUL) else a / b if tree.way is _DIV else a ** b
-
+    if None in wanted:
+        return None
+    seen: set = set()
+    made: list[list[tuple[Tree, list[float]]]] = [[]]
     for size in range(1, most + 1):
-        for tree in trees(names, size, ways):
-            try:
-                if all(abs(gives(tree, case) - out) < 1e-6 * max(1.0, abs(out))
-                       for case, out in zip(cases, wanted, strict=True)):
-                    return tree
-            except (*_WRONG, TypeError):
+        made.append([])
+        for tree, row in ([(Tree(name=n), v) for n, v in names.items()] if size == 1 else (
+                (Tree(way=way, left=a, right=b), _done_to(way, v, w))
+                for left in range(1, size) for (a, v), (b, w) in itertools.product(
+                    made[left], made[size - left]) for way in ways)):
+            if row is None:
                 continue
+            if fits(row):
+                return tree
+            # (what gives the same as a shorter one is no new thing)
+            if size < most and (key := tuple(f"{v:.9g}" for v in row)) not in seen:
+                seen.add(key)
+                made[size].append((tree, row))
     return None
+
+
+def _done_to(way, a: list[float], b: list[float]) -> list[float] | None:
+    try:
+        row = [x + y if way is _ADD else x - y if way is _SUB else x * y if way is _MUL else x / y
+               if way is _DIV else x ** y for x, y in zip(a, b, strict=True)]
+    except _WRONG:
+        return None
+    return None if any(isinstance(v, complex) or abs(v) > 1e9 for v in row) else row
 
 
 def _put(tree: Tree, given: Mapping[str, Sum]) -> Sum:
@@ -335,12 +379,81 @@ def laws() -> dict[str, Tree]:
                     fast(lambda y, a=a: a ** y, x) for x, a in zip(
                         _PLACES, (2, 3, 5, .5), strict=True)], 2)}
     for deed, do in _DEEDS.items():
-        hand = {"u": list(_PLACES), "1": [1.0] * 4, "-1": [-1.0] * 4, "2": [2.0] * 4,
-                **{name: [other(x) for x in _PLACES] for name, other in _DEEDS.items()}}
-        found[deed] = _always(hand, [fast(do, x) for x in _PLACES], 3, (*_WAYS, _POW))
+        places = _WITHIN if deed.startswith("undone") else _PLACES
+        wanted = [fast(do, x) for x in places]
+        plain = {"u": list(places), **{str(n): [float(n)] * 4 for n in (1, -1, 2)}}
+        if not deed.startswith("undone"):
+            found[deed] = _always(plain | {name: [other(x) for x in places] for name, other in (
+                _DEEDS.items()) if not name.startswith("undone")}, wanted, 3, (*_WAYS, _POW))
+            continue
+        found[deed] = _always(plain | {"-1/2": [-0.5] * 4}, wanted, 4, (*_WAYS, _POW)) or _always(
+            plain | {"-1/2": [-0.5] * 4}, wanted, 5, (*_WAYS, _POW))
+    # (how much is gathered between two ends, by what so grew at each of them)
+    ends = [(0.2, 0.9), (0.5, 1.4), (1.0, 2.0), (0.3, 0.7)]
+    grown = [(math.cos, math.sin), (math.exp, math.exp), (lambda x: 1 / x, math.log),
+             (lambda x: 3 * x * x, lambda x: x ** 3)]
+    found["gathered"] = _always(
+        {"at the first": [f(a) for (_, f), (a, _) in zip(grown, ends, strict=True)],
+         "at the last": [f(b) for (_, f), (_, b) in zip(grown, ends, strict=True)]},
+        [gathered(f, a, b) for (f, _), (a, b) in zip(grown, ends, strict=True)], 2)
     return found
 
 
+def gathered(of: Callable[[float], float], a: float, b: float) -> float | None:
+    """Cut into ever thinner strips, each as high as it is there: how much they come to together.
+
+    The strips lie the closer the nearer to an end, so that an end where it is nothing does no harm.
+    """
+    if a == b:
+        return 0.0
+    if math.isinf(a) and math.isinf(b):
+        halves = [gathered(of, a, 0.0), gathered(of, 0.0, b)] if a < b else [None]
+        return None if None in halves else sum(halves)
+    if math.isinf(a) or math.isinf(b):  # (the far end is brought near)
+        way, near = (1, a) if math.isinf(b) else (-1, b)
+        return gathered(lambda t: of(near + way * t / (1 - t)) / (1 - t) ** 2 if t < 1 else 0.0,
+                        0.0, 1.0) if (b > a) else None
+    half, last = (b - a) / 2, None
+    for thin in (1 / 8, 1 / 16, 1 / 32, 1 / 64):
+        so_far = 0.0
+        for n in range(-round(3.2 / thin), round(3.2 / thin) + 1):
+            far = math.pi / 2 * math.sinh(n * thin)
+            short = 1 / (math.exp(abs(far)) * math.cosh(far))  # (from the nearer end)
+            x = a + half * short if far < 0 else b - half * short
+            wide = thin * math.pi / 2 * math.cosh(n * thin) / math.cosh(far) ** 2
+            if x in {a, b}:
+                continue
+            try:
+                so_far += of(x) * wide
+            except _WRONG:
+                return None
+        so_far *= half
+        if last is not None and abs(so_far - last) < 1e-9 * max(1.0, abs(so_far)):
+            return so_far
+        last = so_far
+    return None
+
+
+def between(a: Sum, first, last) -> Sum | float | None:
+    """How much is gathered between two places: exactly, where what so grew is found."""
+    ends = [float(e.replace("∞", "inf")) if isinstance(e, str) else worth(e, 0.0)
+            for e in (first, last)]
+    much = gathered(lambda x: worth(a, x), *ends)
+    if much is None:
+        return None
+    if (known := recognised(much)) is not None:
+        return known
+    law, whole = laws().get("gathered"), had_grown(a)
+    if law is None or whole is None or any(map(math.isinf, ends)):
+        return much
+    try:
+        exact = _put(law, {"at the first": put(whole, first), "at the last": put(whole, last)})
+        return exact if abs(worth(exact, 0.0) - much) < 1e-7 * max(1.0, abs(much)) else much
+    except (*_WRONG, NotKnown):
+        return much
+
+
+@lru_cache(maxsize=2048)
 def grows(a: Sum) -> Sum:
     """How fast, by what was found."""
     known = laws()
@@ -365,7 +478,8 @@ def grows(a: Sum) -> Sum:
             outer = _put(need("power"), {"n": number(power), "u": u, "all": raised(u, power)})
         elif base[0] == "f":
             u = inner = base[2]
-            hand = {"u": u, "1": number(1), "-1": number(-1), "2": number(2)}
+            hand = {"u": u, "1": number(1), "-1": number(-1), "2": number(2),
+                    "-1/2": number(Fraction(-1, 2))}
             tree = need(base[1])
             hand |= {n: done(n, u) for n in tree.names if n in _DEEDS}
             outer = _put(tree, hand)
@@ -389,7 +503,7 @@ def grows(a: Sum) -> Sum:
 
 def alike(a: Sum, other: Callable[[float], float | None]) -> bool:
     seen = 0
-    for x in (*_PLACES, 2.3, 3.7, 5.1, -0.6, -1.7):
+    for x in (*_PLACES, *_WITHIN, *_BEYOND, 2.3, 3.7, 5.1, -0.6, -1.7):
         try:
             here, there = worth(a, x), other(x)
         except _WRONG:
@@ -402,7 +516,8 @@ def alike(a: Sum, other: Callable[[float], float | None]) -> bool:
     return seen > 2
 
 
-def had_grown(a: Sum) -> Sum | None:
+@lru_cache(maxsize=512)
+def had_grown(a: Sum, deep: int = 2) -> Sum | None:
     """Of what this is how fast it grows: looked for among what is made of the same parts."""
     parts = [number(1)]
     for base in _bases(a) | {X}:
@@ -416,18 +531,24 @@ def had_grown(a: Sum) -> Sum | None:
     for u in inner:
         parts += [raised(u, p + n) for p in powers for n in (0, 1) if p + n]
         parts.append(done("times raised", u))
+        shape = {m: c for m, c in u}
+        low, high = shape.get((), 0), shape.get(((X, Fraction(2)),), 0)
+        if len(shape) == 2 and low > 0 and high:  # («2 + 3x^2» is 2 times one and a square)
+            wide = times(_alone(X), raised(number(abs(high) / low), Fraction(1, 2)))
+            parts.append(done("undone tangent" if high > 0 else "undone sine", wide))
     for b, p in ((b, p) for m, _ in a for b, p in m if b[0] == "a"):
         log = number(1) if b[1] == _E else done("times raised", number(b[1]))
         parts.append(times(raised_to(b[1], p), raised(log, Fraction(-1))))
     parts += [times(_alone(X), p) for p in parts]
     parts = [p for p in dict.fromkeys(parts) if p and _has_letter(p)]
     out = ZERO
+    places = where(a)
     for term in a:  # (a sum grows as its parts do)
         best = None
         for part in parts:
             try:
                 quick = grows(part)
-                rates = [worth((term,), x) / worth(quick, x) for x in _PLACES]
+                rates = [worth((term,), x) / worth(quick, x) for x in places]
             except (*_WRONG, NotKnown):
                 continue
             if max(rates) - min(rates) < 1e-6 * max(1e-6, abs(rates[0])) and (
@@ -435,22 +556,98 @@ def had_grown(a: Sum) -> Sum | None:
                 best = times(much, part)
                 break
         if best is None:
-            best = _of_two(term, parts)
+            best = _of_two(term, parts, places)
+        if best is None and deep:
+            best = _upon((term,), deep - 1) or _in_turn((term,), deep - 1)
         if best is None:
             return None
         out = plus(out, best)
     return out if alike(a, lambda x: fast(lambda y: worth(out, y), x)) else None
 
 
-def _of_two(term, parts: list[Sum]) -> Sum | None:
+def _upon(a: Sum, deep: int) -> Sum | None:
+    """«2x·e^(x^2)»: what is done upon x^2, times how fast that grows. So first the outer one."""
+    for u in sorted(_inner(a), key=lambda u: (len(repr(u)), repr(u))):
+        try:
+            outer = _instead(times(a, raised(grows(u), Fraction(-1))), u)
+            whole = None if outer is None or outer == a else had_grown(outer, deep)
+        except (*_WRONG, NotKnown):
+            continue
+        if whole is not None:
+            return put(whole, u)
+    return None
+
+
+def _in_turn(a: Sum, deep: int) -> Sum | None:
+    """«x²·ln x»: a product grows by each of the two in turn, so one of them is done first."""
+    (m, c), = a
+    for base, power in m:
+        one = _alone(base, power) if base[0] != "a" else raised_to(base[1], power)
+        if base[0] not in "fx" or power < 1 or not _has_letter(one):
+            continue
+        try:
+            rest = times(a, raised(one, Fraction(-1)))
+            whole = had_grown(rest, 0) if rest else None
+            left = whole and had_grown(times(whole, grows(one)), deep)
+        except (*_WRONG, NotKnown):
+            continue
+        if left:
+            return plus(times(whole, one), left, -1)
+    return None
+
+
+def _inner(a: Sum) -> set[Sum]:
+    out = set()
+    for m, _ in a:
+        for base, power in m:
+            more = [p for p in (*base[1:], power) if isinstance(p, tuple)]
+            for u in more:
+                out |= {u, *_inner(u)}
+            if base[0] in "af":
+                out.add(raised_to(base[1], power) if base[0] == "a" else _alone(base))
+    return {u for u in out if _has_letter(u) and u != _alone(X)}
+
+
+def _instead(a: Sum, u: Sum) -> Sum | None:
+    """The same with a letter where u was, if nothing else of the old letter is left."""
+    if a == u:
+        return _alone(X)
+    if not _has_letter(a):
+        return a
+    single = u[0][0][0] if len(u) == 1 and u[0][1] == 1 and len(u[0][0]) == 1 else None
+    out = ZERO
+    for m, c in a:
+        one = number(c)
+        for base, power in m:
+            f = _alone(base, power) if base[0] != "a" else raised_to(base[1], power)
+            if not _has_letter(f):
+                put_ = f
+            elif f == u:
+                put_ = _alone(X)
+            elif single and base == single[0] and base[0] != "a":
+                put_ = raised(_alone(X), power / single[1])
+            elif base[0] == "x":
+                return None
+            else:
+                inner = _instead(power if base[0] == "a" else base[-1], u)
+                if inner is None:
+                    return None
+                put_ = raised_to(base[1], inner) if base[0] == "a" else raised(
+                    inner if base[0] == "s" else done(base[1], inner), power)
+            one = times(one, put_)
+        out = plus(out, one)
+    return out
+
+
+def _of_two(term, parts: list[Sum], places) -> Sum | None:
     """«x·e^x» is how fast x·e^x - e^x grows."""
     fits = []
     for part in parts:
         try:
-            fits.append((part, [worth(grows(part), x) for x in _PLACES]))
+            fits.append((part, [worth(grows(part), x) for x in places]))
         except (*_WRONG, NotKnown):
             continue
-    want = [worth((term,), x) for x in _PLACES]
+    want = [worth((term,), x) for x in places]
     for (one, a), (two, b) in itertools.combinations(fits, 2):
         by = a[0] * b[1] - a[1] * b[0]
         if abs(by) < 1e-9:
