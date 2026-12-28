@@ -54,6 +54,7 @@ from debilgi.language.semantic_graph import (
     hedge_words,
     induce_rules,
     meaning_from_data,
+    one_told_of,
     proposition_key,
     read_thoughts,
     unnamed_doer,
@@ -1753,6 +1754,7 @@ class PropositionMemory:
                 # («Все врачи умные. Олег врач.»: the rule beside its fact is told as much as alone)
                 for t in self._told_in(part) or _concluded(
                         r for r in extract_meanings(sentence, event.event_id) if r.kind == "fact"):
+                    t, = one_told_of((t,), sentence, thoughts)
                     if proposition_key(t) not in held:
                         held.add(proposition_key(t))
                         thoughts.append(t)

@@ -771,12 +771,20 @@ def read_thoughts(
     said = text.text if isinstance(text, StructuredUtterance) else text
     token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
     try:
-        return _one_told_of(_read_freely(text, **named), text, named.get("before") or ())
+        return one_told_of(_read_freely(text, **named), text, named.get("before") or ())
     finally:
         _TRIES.reset(token)
 
 
-def _one_told_of(thoughts, text, before) -> tuple[ClauseThought, ...]:
+def one_after_another(thoughts, text, before=()) -> tuple[ClauseThought, ...]:
+    """What the sentences of a line tell, each read with those told before it."""
+    told: list[ClauseThought] = []
+    for thought in thoughts:
+        told.extend(one_told_of((thought,), text, (*before, *told)))
+    return tuple(told)
+
+
+def one_told_of(thoughts, text, before) -> tuple[ClauseThought, ...]:
     """«Вася пришёл домой. Читает книгу»: one does it and is not named there, so it is the one
     told of last, where the form of the verb lets that one do it. With no such one it stays open."""
     def open_one(t) -> bool:
@@ -6318,7 +6326,7 @@ def extract_meanings(
         from debilgi.language.left_out import who_it_was, whose_it_was
 
         told = tuple(t for r in facts for t in r.conclusions)
-        if (whose := who_it_was(text, whose_it_was(text, told))) != told:
+        if (whose := one_after_another(who_it_was(text, whose_it_was(text, told)), text)) != told:
             left = iter(whose)
             results = [r if r.kind != "fact" else _record(
                 source_event_id, r.text, "fact", (), tuple(next(left) for _ in r.conclusions))
