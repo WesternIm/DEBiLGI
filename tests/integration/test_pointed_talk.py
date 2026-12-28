@@ -72,3 +72,14 @@ async def test_what_the_board_holds_is_said_when_time_ran_out(tmp_path, monkeypa
         monkeypatch.setattr(SafeMentionReplyService, "_prepare_guaranteed_reply", late)
         answer = await chat.say(asked, reply=False)
     assert told in answer if told else answer == "Не получилось прочитать сообщение."
+
+
+async def test_an_ability_that_lacks_something_leaves_the_turn_to_the_others(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_BOARD", "1")
+    line = ("После основания колонии Новый Южный Уэльс в 1788 году, Австралия была разделена на "
+            "восточную половину под названием Новый Южный Уэльс и на западную половину под "
+            "названием Новая Голландия.")
+    from debilgi.reckoning import on_table
+
+    monkeypatch.setattr(on_table, "answered", lambda *_given, **_named: on_table._unknown())
+    assert "в 1788 году" in (await said(tmp_path, line, "Когда была основана колония Новый Южный Уэльс?"))

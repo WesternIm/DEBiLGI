@@ -2070,8 +2070,14 @@ def _thought_through(
             p for p in planned.proposals if p.operation != "retrieve_proposition" or any(
                 who in {d.argument.head.lemma, d.argument.head.surface.casefold()}
                 for d in p.plan.claim.dependencies)))
-    if not any(p.plan.status == "inform" for p in planned.proposals) and (
-            shown := _plan_shown(context, goal)):
+    from debilgi.reckoning.on_table import is_unknown
+
+    # (an ability that found nothing to work with has not answered for the others, and what they
+    # agree on is said in its place)
+    informs = [p for p in planned.proposals if p.plan.status == "inform"]
+    lacking = [p for p in informs if is_unknown(p.plan.claim)]
+    if len(informs) == len(lacking) and (shown := _plan_shown(context, goal)) and (
+            not lacking or shown[0].plan.follow_up is not None):
         objective = planned.objective if planned.objective.kind in {"slot", "polar"} else replace(
             planned.objective, kind="slot")
         return PlanningResult(objective, shown, shown[0].premises, ())

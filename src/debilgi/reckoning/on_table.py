@@ -33,8 +33,18 @@ class Unclear(Exception):
     """Recognised question, but no safe interpretation of the premises."""
 
 
+_LACKS = "Я не знаю"
+
+
+def is_unknown(claim) -> bool:
+    """Whether an ability only says that it lacks something."""
+    from debilgi.reckoning.written import WRITTEN
+
+    return claim is not None and any(e.startswith(WRITTEN + _LACKS) for e in claim.evidence)
+
+
 def _unknown(lacks=()):
-    return "Я не знаю." if not lacks else "Я не знаю: " + ", ".join(dict.fromkeys(lacks)) + "."
+    return f"{_LACKS}." if not lacks else f"{_LACKS}: " + ", ".join(dict.fromkeys(lacks)) + "."
 
 
 @lru_cache
