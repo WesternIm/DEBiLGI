@@ -581,6 +581,9 @@ def _plain_worth(line: Sequence[Token]) -> str | None:
     return f"примерно {much:.5g}".replace(".", ",") if abs(much) < 1e4 else None
 
 
+_LOG_OF = r"ln\(((?:[^()]|\([^()]*\))*[a-z](?:[^()]|\([^()]*\))*)\)"
+
+
 def _by_frames(known: Lesson, signs: shares.Signs, line, called, text: str) -> str | None:
     comes = {}
     for frame, name in known.frames.items():
@@ -592,7 +595,7 @@ def _by_frames(known: Lesson, signs: shares.Signs, line, called, text: str) -> s
                     found, letter) if isinstance(found, Formula) else (
                         found if isinstance(found, str) else shares.told(found, text))
                 if name == "had grown":
-                    said = re.sub(r"ln\(((?:[^()]|\([^()]*\))*[a-z](?:[^()]|\([^()]*\))*)\)", r"ln|\1|", said) if (
+                    said = re.sub(_LOG_OF, r"ln|\1|", said) if (
                         "ln" not in text) else said
                     said += " + C"
                 comes[said] = None
