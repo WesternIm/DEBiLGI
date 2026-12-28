@@ -40,6 +40,9 @@ def doer(thought):
     ("Если Петя заболеет, пойду домой", "пойти", "ты"),
     ("Если Петя придёт, купит хлеб", "купить", "петя"),
     ("Дети пришли и съели торт", "съесть", "ребёнок"),
+    ("Вася пришёл домой. Читает книгу.", "читать", "вася"),
+    ("Когда Аня вернётся, позвонит маме", "позвонить", "аня"),
+    ("Удаляет элемент из списка.", "удалять", None),
     ("Соседи хвалят этот двор и не чистят его", "чистить", "сосед"),
 ])
 def test_a_doer_is_borrowed_only_where_the_form_allows(line, doing, who):
@@ -95,3 +98,15 @@ def test_what_was_said_is_no_request_to_say_it():
 
     assert asked("кто сказал правду?", "сказать") is None
     assert asked("скажи привет", "сказать") == "привет"
+
+
+@pytest.mark.parametrize(("line", "done_to"), [
+    ("Удаляет элемент из списка.", "элемент"),
+    ("Возвращает число элементов в массиве.", "число"),
+    ("Вставляет строку в указанную позицию.", "строка"),
+])
+def test_one_who_is_not_named_does_it_to_the_thing_named(line, done_to):
+    thought, = read_thoughts(line, perspective="user")
+    assert doer(thought) is None
+    assert [d.argument.head.lemma for d in thought.dependencies
+            if d.role == "direct_object"] == [done_to]

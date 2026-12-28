@@ -771,9 +771,38 @@ def read_thoughts(
     said = text.text if isinstance(text, StructuredUtterance) else text
     token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
     try:
-        return _read_freely(text, **named)
+        return _one_told_of(_read_freely(text, **named), text, named.get("before") or ())
     finally:
         _TRIES.reset(token)
+
+
+def _one_told_of(thoughts, text, before) -> tuple[ClauseThought, ...]:
+    """«Вася пришёл домой. Читает книгу»: one does it and is not named there, so it is the one
+    told of last, where the form of the verb lets that one do it. With no such one it stays open."""
+    def open_one(t) -> bool:
+        who = next((d.argument for d in t.dependencies if d.role == "subject"), None)
+        return unnamed_doer(who) and ("number", "singular") in who.head.features
+
+    if not any(map(open_one, thoughts)):
+        return thoughts
+    line = text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
+    told = [i for c in line.clauses for i in c.subject_indices
+            if line.tokens[i].part_of_speech in {"noun", "proper_noun"}]
+    earlier = [d.argument for t in before for d in t.dependencies if d.role == "subject"
+               and d.argument.head.part_of_speech in {"noun", "proper_noun"}]
+
+    def named(t):
+        verb = next((k for k in line.tokens if k.lemma == t.predicate.lemma), None)
+        if not open_one(t) or verb is None:
+            return t
+        near = [ConceptArgument(_lexeme(line.tokens[i], "user"), grammatical_case="nominative")
+                for i in told if i < verb.index]
+        who = next((w for w in reversed((*earlier, *near)) if may_do(w, verb)), None)
+        return t if who is None else replace(t, dependencies=tuple(
+            replace(d, argument=who) if d.role == "subject" else d for d in t.dependencies),
+            evidence=(*t.evidence, "same_doer"))
+
+    return tuple(map(named, thoughts))
 
 
 def _read_freely(
@@ -1966,7 +1995,11 @@ def _unnamed_doer(verb, clause, tokens) -> ConceptArgument | None:
     from debilgi.config import thought_parts_enabled
 
     features = dict(verb.grammatical_features) if verb is not None else {}
-    if not thought_parts_enabled() or features.get("number") != "plural" or features.get(
+    number = features.get("number")
+    # («Удаляет элемент из списка»: one does it, and what the talk is about tells which)
+    one = number == "singular" and features.get("person") == "third" and features.get(
+        "tense") in {"present", "future"}
+    if not thought_parts_enabled() or not (one or number == "plural") or features.get(
             "person") in {"first", "second"} or "impr" in verb.grammemes or (
                 verb.lemma == "звать"):  # («его зовут Коля»: that is his name)
         return None
@@ -1995,7 +2028,7 @@ def _unnamed_doer(verb, clause, tokens) -> ConceptArgument | None:
                 tokens[i].surface)} for i in places):
             return None  # «дом строили соседи»: that is who did it
     return ConceptArgument(ConceptLexeme(UNNAMED, "", "pronoun", (
-        ("case", "nominative"), ("elided", "true"), ("number", "plural"), ("person", "third"),
+        ("case", "nominative"), ("elided", "true"), ("number", number), ("person", "third"),
         ("unnamed", "true"))), grammatical_case="nominative")
 
 
@@ -5218,7 +5251,11 @@ def parse_proposition(
         # («Дочь Димы любит футбол?»)
         for promoted in (agreeing([t.index for t in tokens
                                    if t.semantic_role == "unassigned_content"]),
-                         agreeing(c.direct_object_indices)):
+                         # («Удаляет элемент»: told of a doing to something, the one thing there
+                         # is what it is done to; «Что любит дочь?» asks for that thing)
+                         () if thought_parts_enabled() and c.question_target_index is None
+                         and "tran" in person_source.grammemes
+                         else agreeing(c.direct_object_indices)):
             if len(promoted) == 1:
                 subjects = promoted
                 break
