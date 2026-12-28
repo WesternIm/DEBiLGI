@@ -384,6 +384,7 @@ def _analyze_structure(
     *,
     names: bool = False,
     whole: bool = False,
+    reading_choice: tuple[int, MorphologicalReading] | None = None,
 ) -> StructuredUtterance:
     sentence = DEFAULT_MORPHOLOGY.analyze_sentence(text, whole)
     written, opening = (_written_names(text, sentence.tokens) if names
@@ -472,6 +473,13 @@ def _analyze_structure(
                 continue
             readings[index] = next((a for a in sentence.alternatives[index] if {
                 "ADJS", "PRTS"} & set(a.grammemes) and "neut" in a.grammemes), how)
+    # Experimental native alternative: a single observed token's existing
+    # morphological reading. The ordinary clause/role analysis below still runs.
+    if reading_choice is not None:
+        at, choice = reading_choice
+        if not (0 <= at < len(readings) and choice in sentence.alternatives[at]):
+            raise ValueError("reading is not a native alternative")
+        readings[at] = choice
     address_indices = frozenset(
         index for span in addressing.addresses for index in range(span.token_start, span.token_end)
         # an address without a comma rests on a verb after it («Петя брат, кати!»); a word that

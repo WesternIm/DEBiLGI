@@ -61,6 +61,18 @@ class RoleReview:
     status: str = "unverified"
 
 
+@dataclass(frozen=True, slots=True)
+class AlternativeReview:
+    original: BoardCandidate
+    original_doubts: tuple[str, ...]
+    changed_token: int
+    proposed_reading: tuple
+    alternative: ClauseThought
+    source_addresses: tuple[SourceAddress, ...]
+    doubts: tuple[str, ...]
+    status: str = "unverified"
+
+
 @dataclass(eq=False)
 class ThoughtBoard:
     source_text: str
@@ -71,6 +83,11 @@ class ThoughtBoard:
     addressing: bool = False
     rebuilding: bool = False
     reviewing: bool = False
+    exploring: bool = False
+    alternative_reviews: list[AlternativeReview] = field(default_factory=list)
+    _alternative_queue: list = field(default_factory=list, repr=False)
+    alternative_attempts: int = 0
+    _explored: bool = False
     role_reviews: list[RoleReview] = field(default_factory=list)
     role_disputes: list[RoleDispute] = field(default_factory=list)
     _raw_frames: dict = field(default_factory=dict, repr=False)
@@ -293,3 +310,108 @@ class ThoughtBoard:
             for j, d in enumerate(thought.dependencies)))
         self.role_reviews.append(RoleReview(candidate, at, role, alternative_role,
                                             alternative, check(alternative, text, beside)))
+
+
+    def queue_alternatives(self, text, thought, reasons):
+        """Collect actual local doubts without changing guard decisions."""
+        if not (self.exploring and self.addressing and self.rebuilding and self.reviewing
+                and self.source_eligible) or self._explored:
+            return
+        raw, offset = self.raw_view()
+        if (text.strip() != raw or thought.clause_kind != "statement" or thought.negated
+                or thought.scopes or not any(r.startswith("form:") for r in reasons)):
+            return
+        from debilgi.language.semantic_graph import conditional
+        if conditional(thought):
+            return
+        candidate = BoardCandidate(thought, (), (offset, offset + len(raw)),
+                                   source_addresses=self.addresses(thought))
+        roles = {r.split(":", 1)[1] for r in reasons if r.startswith("form:")}
+        indices = tuple(i for i, d in enumerate(thought.dependencies) if d.role in roles)
+        addresses = tuple(a for a in candidate.source_addresses
+                          if a.address in {f"dependency:{i}" for i in indices})
+        if not addresses or len(self._alternative_queue) >= 16:
+            return
+        entry = (candidate, tuple(reasons), addresses)
+        if entry not in self._alternative_queue:
+            self._alternative_queue.append(entry)
+
+    def explore_alternatives(self, text, official):
+        """After ordinary reading, use remaining budget for native alternative frames.
+
+        The original result is not replaced. Every candidate remains non-assertive.
+        """
+        if self._explored or not self._alternative_queue:
+            return
+        raw, _ = self.raw_view()
+        if text.strip() != raw:
+            return
+        self._explored = True
+        from debilgi.config import thought_inference_enabled, thought_whole_line_enabled
+        from debilgi.language import reading_budget
+        from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+        from debilgi.language.structured_utterance import _analyze_structure, analyze_structured_utterance
+        from debilgi.language.semantic_graph import read_thought, conditional
+        from debilgi.language.soundness import doubts
+        budget = reading_budget._ACTIVE.get()
+        if budget is None or budget.rejected:
+            return
+        from time import monotonic
+        if budget.until - monotonic() < .1:
+            return
+        original_structure = analyze_structured_utterance(raw)
+        if (len(original_structure.clauses) != 1 or original_structure.clause_links
+                or original_structure.clauses[0].negated or original_structure.clauses[0].scopes
+                or original_structure.clauses[0].clause_kind != "statement"
+                or original_structure.corrections
+                or any(t.semantic_role == "quoted_content" for t in original_structure.tokens)):
+            return
+        whole = thought_whole_line_enabled()
+        morphology = DEFAULT_MORPHOLOGY.analyze_sentence(raw, whole)
+        raw_frames = self._raw_frames.copy()
+        tried = set()
+        def bindings(thought, addresses):
+            roles = {f"dependency:{i}": d.role for i, d in enumerate(thought.dependencies)}
+            return frozenset((roles[a.address], a.token_index) for a in addresses
+                             if a.address in roles)
+        try:
+            for original, reasons, addresses in self._alternative_queue:
+                # Consume the addressed disputed field, not a spelling search.
+                for source in addresses:
+                    index = source.token_index
+                    for choice in morphology.alternatives[index]:
+                        if budget.until - monotonic() < .1 or self.alternative_attempts >= 12:
+                            return
+                        if choice == morphology.readings[index] or (index, choice) in tried:
+                            continue
+                        tried.add((index, choice))
+                        self.alternative_attempts += 1
+                        structure = _analyze_structure(raw, names=thought_inference_enabled(),
+                                                       whole=whole, reading_choice=(index, choice))
+                        if (len(structure.clauses) != 1 or structure.clause_links
+                                or structure.clauses[0].negated or structure.clauses[0].scopes
+                                or structure.clauses[0].clause_kind != "statement"
+                                or structure.corrections or any(t.semantic_role == "quoted_content"
+                                                               for t in structure.tokens)):
+                            continue
+                        alternative = read_thought(structure)
+                        if (alternative is None or alternative.clause_kind != "statement"
+                                or alternative.negated or alternative.scopes or conditional(alternative)):
+                            continue
+                        alternative_addresses = self.addresses(alternative)
+                        before = bindings(original.interpretation, original.source_addresses)
+                        after = bindings(alternative, alternative_addresses)
+                        # Require an actual, source-addressed change in binding of the disputed
+                        # token; extra morphology-only variants are not a role proposal.
+                        if not any(j == index and (role, j) not in before for role, j in after):
+                            continue
+                        self.alternative_reviews.append(AlternativeReview(
+                            original, reasons, index, (choice.lemma, tuple(sorted(choice.features().items())),
+                                                       tuple(sorted(choice.grammemes))),
+                            alternative, alternative_addresses, doubts(alternative, raw)))
+        except reading_budget.Unread:
+            # Cooperative timeout cannot turn a completed official reading into a new fact.
+            return
+        finally:
+            self._raw_frames.clear()
+            self._raw_frames.update(raw_frames)

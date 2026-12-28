@@ -50,6 +50,8 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
             board.consider(text, said, tuple(_unknown_doings(said)))
         elif board is not None and board.reviewing:
             board.consider_role(text, said, reasons, doubts, faced)
+        if reasons and board is not None and board.exploring:
+            board.queue_alternatives(text, said, reasons)
     return tuple(kept)
 
 

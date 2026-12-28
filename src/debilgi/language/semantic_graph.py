@@ -780,7 +780,12 @@ def read_thoughts(
     said = text.text if isinstance(text, StructuredUtterance) else text
     token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
     try:
-        return _read_freely(text, **named)
+        result = _read_freely(text, **named)
+        from debilgi.language.reading_budget import current_board
+
+        if (board := current_board()) is not None and board.exploring:
+            board.explore_alternatives(said, result)
+        return result
     finally:
         _TRIES.reset(token)
 
