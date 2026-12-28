@@ -115,9 +115,19 @@ class EventPipeline:
         ):
             return None
         # A durable delivery may resume after restart without a live observer.
-        return self._readings.get(event.event_id) or self._reading_limit(
+        budget = self._readings.get(event.event_id) or self._reading_limit(
             str(event.payload.get("content", ""))
         )
+        if budget is not None and budget.board is not None:
+            board = budget.board
+            board.source_event_id = event.event_id
+            board.source_eligible = not bool(event.payload.get("original_content")) and not (
+                event.payload.get("author_is_bot"))
+            bot_id = event.payload.get("bot_user_id")
+            if isinstance(bot_id, int):
+                board.address_prefix = next((prefix for prefix in (f"<@{bot_id}>", f"<@!{bot_id}>")
+                                             if board.source_text.startswith(prefix)), "")
+        return budget
 
     async def publish(self, event: Event) -> bool:
         self._ready.pop(event.event_id, None)

@@ -35,8 +35,20 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
     thoughts = tuple(_whose_or_how_many(settled(t), text) for t in thoughts)
     faced = tuple(map(seen_from, thoughts)) if seen_from is not None else thoughts
     faced = tuple(map(_with_its_pronoun, faced))
-    return tuple(_none_of(t, text) for t, said in zip(thoughts, faced, strict=True)
-                 if not any(doubts(said, text, faced)))
+    from debilgi.language.reading_budget import current_board
+
+    board = current_board()
+    kept = []
+    for t, said in zip(thoughts, faced, strict=True):
+        reasons = doubts(said, text, faced)
+        if not reasons:
+            kept.append(_none_of(t, text))
+        elif board is not None and reasons == ("unknown_doing",):
+            # The other roles were not vetoed, but neither that nor an
+            # unknown name constitutes a confirmed proposition. Keep this
+            # interpretation on the board, away from fact-compatible output.
+            board.consider(text, said, tuple(_unknown_doings(said)))
+    return tuple(kept)
 
 
 def _whose_or_how_many(thought, text: str):
@@ -614,6 +626,19 @@ def _without_told_apart(sentence: str, thought) -> str:
     return sentence
 
 
+def _unknown_doings(thought, guessed=None):
+    """Addresses of the existing unknown_doing veto, without changing its test."""
+    guessed = _readings(thought.predicate) if guessed is None else guessed
+    if thought.predicate.surface and guessed and not any(r.is_known for r in guessed) and (
+            thought.predicate.lemma != "быть"):
+        yield "predicate"
+    for i, dependency in enumerate(thought.dependencies):
+        if dependency.role == "action_complement" and dependency.argument is _roles(
+                thought).get("action_complement") and not any(
+                    r.is_known for r in _readings(dependency.argument.head)):
+            yield f"dependency:{i}"
+
+
 def _by_doing(thought, names=frozenset(), text=""):
     roles = _roles(thought)
     if any(d.role == "manner" and d.argument.head.lemma == "только" for d in thought.dependencies
@@ -646,10 +671,7 @@ def _by_doing(thought, names=frozenset(), text=""):
             owes is not None and owes.head.lemma == "должный"):
         yield "nothing_done_to"
     guessed = _readings(thought.predicate)
-    if thought.predicate.surface and guessed and not any(r.is_known for r in guessed) and (
-            thought.predicate.lemma != "быть"):
-        yield "unknown_doing"
-    if acted is not None and not any(r.is_known for r in _readings(acted.head)):
+    if any(_unknown_doings(thought, guessed)):
         yield "unknown_doing"
     if thought.clause_kind == "statement" and guessed and thought.predicate.lemma != "быть" and (
             any if doer is None or doer.head.lemma in _TALKERS else all)(
