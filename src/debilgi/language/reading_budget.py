@@ -132,14 +132,15 @@ class Budget:
         now = monotonic()
         duration = min(allowance(text), thinking.seconds())
         from debilgi.config import (thought_board_enabled, thought_board_address_enabled,
-                                    thought_board_rebuild_enabled)
+                                    thought_board_rebuild_enabled, thought_board_role_enabled)
 
         board = None
         if thought_board_enabled():
             from debilgi.language.thought_board import ThoughtBoard
 
             board = ThoughtBoard(text, addressing=thought_board_address_enabled(),
-                                 rebuilding=thought_board_rebuild_enabled())
+                                 rebuilding=thought_board_rebuild_enabled(),
+                                 reviewing=thought_board_role_enabled())
         return cls(now + duration, duration <= 0, duration == WINDOW, board)
 
     def exhausted(self):

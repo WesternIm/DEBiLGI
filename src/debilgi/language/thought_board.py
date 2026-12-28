@@ -6,7 +6,7 @@ candidate is returned through a proposition-compatible interface. Raw source
 order and the native hypothesis remain available while the event is read.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 
 from debilgi.language.productive_nlg import ClauseThought
@@ -40,6 +40,27 @@ class BoardCandidate:
     source_addresses: tuple[SourceAddress, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class RoleDispute:
+    candidate: BoardCandidate
+    address: SourceAddress
+    disputed_role: str
+    native_role: str
+    status: str = "unresolved"
+
+
+@dataclass(frozen=True, slots=True)
+class RoleReview:
+    """A non-assertive comparison of a native role proposal and its full guard."""
+    candidate: BoardCandidate
+    address: SourceAddress
+    disputed_role: str
+    proposed_role: str
+    alternative: ClauseThought
+    doubts: tuple[str, ...]
+    status: str = "unverified"
+
+
 @dataclass(eq=False)
 class ThoughtBoard:
     source_text: str
@@ -49,6 +70,10 @@ class ThoughtBoard:
     candidates: list[BoardCandidate] = field(default_factory=list)
     addressing: bool = False
     rebuilding: bool = False
+    reviewing: bool = False
+    role_reviews: list[RoleReview] = field(default_factory=list)
+    role_disputes: list[RoleDispute] = field(default_factory=list)
+    _raw_frames: dict = field(default_factory=dict, repr=False)
     # Object identity (including strong reference) prevents accidental id
     # reuse and prevents a finished spelling from posing as a source token.
     _tokens: dict = field(default_factory=dict, repr=False)
@@ -119,6 +144,8 @@ class ThoughtBoard:
         if spans is None:
             return
         if view == raw:
+            if self.reviewing:
+                self._raw_frames.update((frame.clause_index, frame) for frame in structure.clauses)
             for token, (a, b) in zip(tokens, spans, strict=True):
                 if len(self._tokens) >= 1024:
                     break
@@ -203,3 +230,66 @@ class ThoughtBoard:
         # bounded native alternatives, never merge incompatible bindings.
         if candidate not in self.candidates and len(self.candidates) < 64:
             self.candidates.append(candidate)
+
+
+    def consider_role(self, text, thought, reasons, check, beside) -> None:
+        """Offer one addressed dependency to the existing whole-line guard.
+
+        A role already supplied by the native raw clause is an alternative,
+        not a new role rule or an independent witness. Keep both readings.
+        """
+        if not (self.reviewing and self.addressing and self.rebuilding and self.source_eligible):
+            return
+        raw, offset = self.raw_view()
+        if text.strip() != raw or thought.clause_kind != "statement" or thought.negated or thought.scopes:
+            return
+        from debilgi.language.semantic_graph import conditional
+        if conditional(thought) or len(reasons) != 1 or not reasons[0].startswith("form:"):
+            return
+        role = reasons[0].split(":", 1)[1]
+        indices = [i for i, dep in enumerate(thought.dependencies) if dep.role == role]
+        if len(indices) != 1:
+            return
+        i = indices[0]
+        dep = thought.dependencies[i]
+        source = self.source_address(dep.argument.head, f"dependency:{i}")
+        predicate = self.source_address(thought.predicate, "predicate")
+        if not source or not predicate or source.clause_index is None or source.clause_index != predicate.clause_index:
+            return
+        token = self._raw_tokens.get(source.token_index)
+        if token is None or self._raw_tokens.get(predicate.token_index) is None:
+            return
+        frame = self._raw_frames.get(source.clause_index)
+        if (frame is None or frame.negated or frame.scopes or frame.unsupported
+                or frame.clause_kind != "statement" or frame.predicate_index != predicate.token_index):
+            return
+        alternative_role = token.semantic_role
+        candidate = BoardCandidate(thought, (), (offset, offset + len(raw)),
+                                   source_addresses=self.addresses(thought))
+        if candidate not in self.candidates and len(self.candidates) < 64:
+            self.candidates.append(candidate)
+        candidate = next((c for c in self.candidates if c == candidate), None)
+        if candidate is None or len(self.role_disputes) >= 16:
+            return
+        at = self.piece(candidate, source.address)
+        if at is None:
+            return
+        dispute = RoleDispute(candidate, at, role, alternative_role)
+        if dispute in self.role_disputes:
+            return
+        self.role_disputes.append(dispute)
+        # A replacement must be a native existing frame field, not a
+        # prepositional subfield, a marker, or a second predicate.
+        from debilgi.language.soundness import _FORMS
+        if (alternative_role == "predicate" or alternative_role not in _FORMS
+                or alternative_role == role or dep.argument.preposition
+                or any(d.role == alternative_role or d.head is not None for d in thought.dependencies)):
+            return
+        if len(self.role_reviews) >= 16:
+            return
+        # Consume the retained piece rather than reconstruct its location.
+        alternative = replace(thought, dependencies=tuple(
+            replace(d, role=alternative_role) if j == i else d
+            for j, d in enumerate(thought.dependencies)))
+        self.role_reviews.append(RoleReview(candidate, at, role, alternative_role,
+                                            alternative, check(alternative, text, beside)))

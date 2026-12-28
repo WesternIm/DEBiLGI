@@ -48,6 +48,8 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
             # unknown name constitutes a confirmed proposition. Keep this
             # interpretation on the board, away from fact-compatible output.
             board.consider(text, said, tuple(_unknown_doings(said)))
+        elif board is not None and board.reviewing:
+            board.consider_role(text, said, reasons, doubts, faced)
     return tuple(kept)
 
 
