@@ -2800,7 +2800,7 @@ class SafeMentionReplyService:
         # Verified and ordinary answers always take precedence. Only a native
         # epistemic limit or failure can open the non-assertive board route.
         if (remember and not hostile and not spent_patience and repair is None
-                and active_task is None and not requested_options
+                and not requested_options
                 and mode_decision.reason in {"query_has_no_supported_fact",
                     "unsupported_query_construction", "query_not_executed",
                     "no_observed_social_form"}

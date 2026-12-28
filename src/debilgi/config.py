@@ -753,6 +753,11 @@ THOUGHT_FLAGS = (
     "SURPRISE", "TABLE", "TAUGHT", "TIME", "TONGUES", "TOPICS", "UNSAID", "WEIGHT", "WHOLE_LINE",
     "WIDE", "WONDER",
 )
+# still being tried: ``DEBILGI_THOUGHT=all`` leaves these off, each is turned on by its own name
+THOUGHT_EXPERIMENTS = (
+    "BOARD", "BOARD_ADDRESS", "BOARD_ALTERNATIVES", "BOARD_REBUILD", "BOARD_ROLE", "EVENT_HOLE",
+    "TURN_SCOPE",
+)
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "ANSWER": ("LANGUAGE", "INFERENCE"),

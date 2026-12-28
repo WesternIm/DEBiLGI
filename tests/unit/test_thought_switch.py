@@ -25,7 +25,9 @@ def _asks(flag):
 
 def test_the_switch_knows_every_flag_there_is():
     source = Path(config.__file__).read_text(encoding="utf-8")
-    assert set(config.THOUGHT_FLAGS) == set(re.findall(r'"DEBILGI_THOUGHT_([A-Z_]+)"', source))
+    named = set(re.findall(r'"DEBILGI_THOUGHT_([A-Z_]+)"', source))
+    assert set(config.THOUGHT_FLAGS) | set(config.THOUGHT_EXPERIMENTS) == named
+    assert not set(config.THOUGHT_FLAGS) & set(config.THOUGHT_EXPERIMENTS)
 
 
 def test_the_switch_turns_all_on_and_leaves_what_was_set_by_hand(monkeypatch):
