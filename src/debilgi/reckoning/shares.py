@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 from debilgi.language import thinking
 from debilgi.reckoning import measures, polynomial
@@ -1235,10 +1236,30 @@ def answered(text: str, before: Sequence[str] = ()) -> str | None:
         if back > len(before) or back and ("?" not in text or "?" in before[-back]):
             break
         whole = " ".join([*(_closed(_plain(b)) for b in before[len(before) - back:]), text])
+        whole, names = _by_letters(whole, known.signs)
         if (request := heard(whole, known.signs)) is not None and (
                 said := _said(request, known)) is not None:
-            return said
+            return _LETTER.sub(lambda x, names=names: names.get(x[0], x[0]), said)
     return None
+
+
+_LETTER = re.compile(r"(?<![^\W\d_])[a-z](?![^\W\d_])")
+
+
+def _by_letters(text: str, known: Signs) -> tuple[str, dict[str, str]]:
+    """«2 * яблоко = 8»: whatever the unknown is called, it is a letter to what follows."""
+    from debilgi.reckoning.written import _named_by_letters
+
+    marks = [key[0] for key, place in known.known
+             if place == _BETWEEN and len(key) == 1 and key[0] and not key[0].isalnum()]
+    put, names = _named_by_letters(text, SimpleNamespace(means=marks, same=_SAME))
+    free = [c for c in "xyzuvwpqrstkmn" if not re.search(rf"(?<![^\W\d_]){c}(?![^\W\d_])", text)]
+    if not names or len(names) > len(free) or any(
+            (key, place) in known.known for name in names.values() for key in [(_lemma(name),)]
+            for place in (_BEFORE, _BETWEEN, _AFTER, _ALONE)):
+        return text, {}
+    letters = dict(zip(names, free, strict=False))
+    return "".join(letters.get(c, c) for c in put), {letters[c]: n for c, n in names.items()}
 
 
 def _closed(line: str) -> str:

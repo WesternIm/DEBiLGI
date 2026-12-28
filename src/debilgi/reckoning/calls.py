@@ -77,11 +77,11 @@ def told_in(text: str) -> tuple[dict[str, Told], str]:
         if name.start() < at or (inside := _bracket(text, name.end() - 1)) is None:
             continue
         places, end = inside
-        says = re.match(r"\s*=\s*(.+?)\s*(?=[;?!\n]|[.,](?!\d)|$|"
+        says = re.match(r"\s*=\s*((?:\([^()\n]*\)|.)+?)\s*(?=[;?!\n]|[.,](?!\d)|$|"
                         r"(?<=[\w)])\s+[^\W\d_]{2,}(?![\w(]))", text[end:])  # (a word goes on)
         # (a call with a number in it asks, or tells of one case)
         if says is None or len(set(places)) < len(places) or not all(
-                re.fullmatch(r"[^\W\d]", p) for p in places) or "?" in says[1] or not set(
+                _WORD.fullmatch(p) for p in places) or "?" in says[1] or not set(
                 _WORD.findall(says[1])) & set(places):
             continue
         found[name[1]] = Told(tuple(places), says[1])

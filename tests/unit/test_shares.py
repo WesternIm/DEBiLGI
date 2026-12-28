@@ -185,3 +185,24 @@ def test_a_long_number_is_whole():
 ])
 def test_a_name_nobody_taught_gets_no_answer(asked):
     assert shares.answered(asked) is None
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ("яблоко + 5 = 2. Чему равно яблоко?", "яблоко = -3"),
+    ("4/(9 - груша) = -4. Чему равна груша?", "груша = 10"),
+])
+def test_the_unknown_may_be_called_anything(asked, said):
+    assert shares.answered(asked) == said
+
+
+def test_a_sign_is_what_it_does_and_not_how_it_looks():
+    lines = [line for line in (shares._LESSONS / "shares_signs.txt").read_text(
+        encoding="utf-8").splitlines() if line and set(line) <= set("0123456789 +-*/()=^")]
+    for signs in ("☂♠★☾♣", "*/+-^", ("яблоко", "груша", "слива", "вишня", "арбуз")):
+        put = dict(zip("+-*/^", signs, strict=True))
+
+        def written(line, put=put):
+            return "".join(f" {put[c]} " if c in put else c for c in line)
+
+        known = shares.Signs.learn(map(written, lines))
+        assert known.worth(known.tree(shares.tokens(written("2 * (3 + 4) - 6 / 2 + 2^3")))) == 19
