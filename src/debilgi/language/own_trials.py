@@ -95,6 +95,25 @@ def _done(trial: Trial, in_signs: Callable[[str, list[str]], str | None]) -> str
     return f"Да, {said}" if questions[0].focus_role is None and not moves[0][1].negated else said
 
 
+def _asks_it_done(asked: str) -> bool:
+    """A line whose opening word people mostly answer by the thing itself, not by «да» or
+    «могу» (``books/expects.ru.json``, counted on live talk), and that holds a task of its own
+    after a colon («Можешь решить: 3 + 4?»)."""
+    import json
+    import statistics
+
+    path = _ROOT / "books" / "expects.ru.json"
+    try:
+        words = json.loads(path.read_text(encoding="utf-8"))["words"]
+    except (OSError, ValueError, KeyError):
+        return False
+    first = (re.findall(r"\w+", asked.casefold()) or [""])[0]
+    shares = [v[0] for v in words.values()]
+    told = words.get(first)
+    return bool(told and shares and told[0] > statistics.median(shares)
+                and re.search(r":\s*\S", asked))
+
+
 def answered(asked: str, in_signs: Callable[[str, list[str]], str | None]) -> str | None:
     """What to say of an ability asked about; nothing where none is, or it is not on the list."""
     from debilgi.config import thought_self_enabled
@@ -104,6 +123,8 @@ def answered(asked: str, in_signs: Callable[[str, list[str]], str | None]) -> st
             lemmas[:1] or [""])[0] not in _ABLE:
         return None
     words = set(lemmas) - _ASIDE
+    if _asks_it_done(asked):
+        return None  # («Можешь решить: 3 + 4?»: what is asked is the doing, not whether it can)
     if words & _ABLE and words - _ABLE <= {"что"}:
         return _all_of_it(in_signs) if "что" in words else None
     of = [t for t in trials() if any(words - _ABLE and words - _ABLE <= name for name in t.names)]

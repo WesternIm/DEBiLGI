@@ -881,7 +881,7 @@ def _read_freely(
                     d.role == asked[0].focus_role or d.argument.head.part_of_speech in {
                         "pronoun", "adverb"}) for d in asked[0].dependencies):
             return asked
-    return found
+    return _with_pieces(found, text, perspective, freely)
 
 
 _LED_IN = re.compile(r"\s*(?:а|ну|и|так|да|ладно|но),?\s+(\S+\s+\S.*)", re.S | re.I)
@@ -1021,6 +1021,22 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
             replace(t, evidence=(*t.evidence, "guess", loose_reading.LOOSE))
             for t in writing.read_right(text, plain))
     return found
+
+
+def _with_pieces(found, text, perspective: str, freely: bool) -> tuple[ClauseThought, ...]:
+    """(language) What a piece set in by commas tells («Книга, которую я купил, лежит на столе»:
+    also «я купил книгу»), beside what the line tells without it."""
+    from debilgi.config import thought_language_enabled
+    from debilgi.language import nested
+
+    if not (freely and thought_language_enabled() and isinstance(text, str)) or not (
+            told := nested.pieces(text)):
+        return found
+    found = found or read_thoughts(nested.without_pieces(text), perspective=perspective)
+    keys = {proposition_key(t) for t in found}
+    inner = tuple(t for piece in told for t in read_thoughts(piece, perspective=perspective)
+                  if proposition_key(t) not in keys)
+    return (*found, *inner)
 
 
 _FOREIGN = re.compile(r"(?<![^\W_])[A-Za-z][A-Za-z0-9]*(?![^\W_])")
@@ -1618,7 +1634,11 @@ def _said_to_speaker(text: str, perspective: str) -> str | None:
             if before is not None and before.surface[:1].isdigit():
                 before = token
                 continue  # «120 см»: a number counts it, it asks nothing of anyone
-            return None
+            from debilgi.config import thought_language_enabled
+
+            if not thought_language_enabled():
+                return None
+            # («Открой файл»: what is asked stays as it was asked, whoever retells it)
         before = token
         if token.part_of_speech == "verb" and other:
             said = DEFAULT_MORPHOLOGY.inflect(token.lemma, person=other, **{
@@ -5145,7 +5165,9 @@ def parse_proposition(
     if (
         not tokens
         or (("?" in text or c.clause_kind == "question") and not allow_question)
-        or c.clause_kind == "command"
+        # («Петя и Оля не пришли»: with one named who does it, it is no request; another reads it)
+        or c.clause_kind == "command" and (not language or c.subject_indices or not _only_asked(
+            tokens, c))
     ):
         return None
     from debilgi.config import thought_content_enabled, thought_parts_enabled
@@ -5370,15 +5392,23 @@ def parse_proposition(
         subject = fallback_subject
     elif person_source and (dict(person_source.grammatical_features).get("person") in {
         "first", "second"
-    } or (language and _past_own(person_source) and not _past_subject_said(
+    } or language and dict(person_source.grammatical_features).get("mood") in {
+        "imperative", "impr"} or (language and _past_own(person_source) and not _past_subject_said(
             dict(person_source.grammatical_features).get("gender"), tokens))):
         features = dict(person_source.grammatical_features)
         if "person" not in features:
             # (fragments) a past verb carries no person: without a subject it is the speaker's
             # own («в двух местах сломала ногу»), and in a question the hearer's («видел?»)
             asking = "?" in text
-            features["person"] = "second" if asking else "first"
+            # («Открой файл»: what is asked is asked of the one spoken to)
+            features["person"] = "second" if asking or features.get("mood") in {
+                "imperative", "impr"} else "first"
         personal = deictic_person(features.get("person"), features.get("number"))
+        asked_of = language and features.get("mood") in {"imperative", "impr"}
+        if asked_of:
+            # («Найдите значение», «Реши задачу»: it is asked of the one spoken to, however many
+            # the form says, and «Вася, закрой дверь» of Вася)
+            personal = "ты"
         if not personal:
             return None
         personal = _toward_speaker(personal, perspective)
@@ -5390,6 +5420,12 @@ def parse_proposition(
         subject = ConceptArgument(
             ConceptLexeme(personal, personal, "pronoun", person_features if language else ()),
             grammatical_case="nominative" if language else None)
+        called = [tokens[i] for i in c.vocative_indices if tokens[i].part_of_speech in {
+            "noun", "proper_noun"}] if asked_of else []
+        if called:
+            subject = ConceptArgument(_lexeme(called[0], perspective, possessive_deixis),
+                                      grammatical_case="nominative")
+            used.update(c.vocative_indices)
     else:
         return None
     dependencies = [SemanticDependency("subject", subject)] if subject is not None else []
@@ -5695,7 +5731,26 @@ def parse_proposition(
         scopes=c.scopes,
         parser_version=structure.parser_version,
         source_event_id=structure.source_event_id,
+        # («Открой файл»: what is asked of one, not told as done; no fact is made of it)
+        # («Петя и Оля не пришли»: one who is named does it, so it is told, not asked)
+        clause_kind="command" if c.clause_kind == "command" and not c.subject_indices
+        else "statement",
+        evidence=("called_by_name",) if language and c.clause_kind == "command" and any(
+            d.role == "subject" and any(tokens[i].surface == d.argument.head.surface
+                                        for i in c.vocative_indices)
+            for d in dependencies) else (),
     )
+
+
+def _only_asked(tokens, clause) -> bool:
+    """(language) The doing of a request has no form that tells of one done: «нашли» may be
+    «they found» as well as «send!», and is then read as told («Козлов нашли 100 ящиков»)."""
+    if clause.predicate_index is None:
+        return False
+    verb = tokens[clause.predicate_index]
+    readings = [r for r in DEFAULT_MORPHOLOGY.parse_word(verb.surface.casefold())
+                if r.part_of_speech == "verb"]
+    return bool(readings) and not any(r.features().get("tense") for r in readings)
 
 
 def _how_far(token, tokens, dependencies):

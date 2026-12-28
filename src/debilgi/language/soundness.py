@@ -36,7 +36,12 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
     faced = tuple(map(seen_from, thoughts)) if seen_from is not None else thoughts
     faced = tuple(map(_with_its_pronoun, faced))
     return tuple(_none_of(t, text) for t, said in zip(thoughts, faced, strict=True)
-                 if not any(doubts(said, text, faced)))
+                 if not any(d for d in doubts(said, text, faced) if not (
+                     # («Коля, вымой посуду»: the one called stands apart by a comma, as one does)
+                     CALLED in t.evidence and d in {"past_a_comma:subject", "cut_off"})))
+
+
+CALLED = "called_by_name"
 
 
 def _whose_or_how_many(thought, text: str):

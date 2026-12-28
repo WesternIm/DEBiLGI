@@ -76,8 +76,14 @@ def test_the_order_of_words_is_only_what_the_book_counted(monkeypatch, tmp_path)
     "Сом, достигающий пяти метров, живёт в реке.",
 ])
 def test_read_around_what_is_put_in(line):
-    assert [told for _, told in _read(line)] == [
+    assert [told for _, told in _read(line)][:1] == [
         {"subject": "сом", "location": "в река", "doing": "жить"}]
+
+
+def test_a_piece_put_in_tells_of_its_own():
+    """«который любит тину» is told of the сом too, and not lost."""
+    assert {"subject": "сом", "direct_object": "тина", "doing": "любить"} in [
+        told for _, told in _read("Сом, который любит тину, живёт в реке.")]
 
 
 def test_a_condition_and_words_of_another_are_not_lost():
