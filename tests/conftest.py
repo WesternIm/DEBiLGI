@@ -4,23 +4,27 @@ Lessons and readings are kept by their arguments and not by the switches (a live
 them), so a test that had some of them off would leave its half-learnt lessons to the next ones.
 """
 
-import gc
 import os
+import sys
 
 import pytest
 
 _kept_under = None
+_ENVIRON = os.environ  # (the real one: a test may put another in its place)
 
 
 def _switches():
-    return {name: value for name, value in os.environ.items() if name.startswith("DEBILGI_")}
+    return {name: value for name, value in _ENVIRON.items() if name.startswith("DEBILGI_")}
 
 
 def _forget_all():
-    for one in gc.get_objects():
-        if callable(clear := getattr(type(one), "cache_clear", None)) and str(
-                getattr(one, "__module__", "")).startswith("debilgi"):
-            clear(one)
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("debilgi"):
+            continue
+        for one in list(vars(module).values()):
+            if callable(clear := getattr(one, "cache_clear", None)) and getattr(
+                    one, "__module__", None) == name:
+                clear()
 
 
 @pytest.hookimpl(hookwrapper=True)
