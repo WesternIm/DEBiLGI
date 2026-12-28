@@ -180,7 +180,7 @@ def _lexeme(
         features["degree"] = "comparative"  # «дом больше» is not «дом большой»
     if thought_parts_enabled() and "Supr" in token.grammemes:
         features["degree"] = "superlative"  # «простейший» is not «простой»
-    return ConceptLexeme(
+    lexeme = ConceptLexeme(
         lemma,
         surface,
         token.part_of_speech,
@@ -188,6 +188,11 @@ def _lexeme(
         token.entity_kind,
         token.participant.ref if token.participant else None,
     )
+    from debilgi.language.reading_budget import current_board
+
+    if (board := current_board()) is not None and board.addressing:
+        board.register_lexeme(token, lexeme)
+    return lexeme
 
 
 def _toward_speaker(personal: str, perspective: str) -> str:
@@ -5044,7 +5049,7 @@ class Hearsay:
                    for head, _role, dependent in self.voices)
 
 
-@by_voice(2048)
+@by_voice(2048, board_scoped=True)
 @told_apart
 def parse_proposition(
     text: str | StructuredUtterance,
@@ -5088,6 +5093,10 @@ def parse_proposition(
     structure = (
         text if isinstance(text, StructuredUtterance) else analyze_structured_utterance(text)
     )
+    from debilgi.language.reading_budget import current_board
+
+    if (board := current_board()) is not None and board.addressing:
+        board.register_structure(structure)
     text = structure.text
     if structure.corrections or any(
         reason != "fragment" or fallback_subject is None

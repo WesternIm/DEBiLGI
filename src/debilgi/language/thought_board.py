@@ -19,6 +19,17 @@ class UnknownName:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceAddress:
+    """An occurrence in raw source, not proof of the candidate's semantic role."""
+
+    address: str
+    token_index: int
+    clause_index: int | None
+    raw_span: tuple[int, int]
+    raw_surface: str
+
+
+@dataclass(frozen=True, slots=True)
 class BoardCandidate:
     """The role bindings are candidate bindings; absence of a veto is not proof."""
 
@@ -26,6 +37,7 @@ class BoardCandidate:
     unknown_names: tuple[UnknownName, ...]
     source_span: tuple[int, int]
     status: str = "unverified"
+    source_addresses: tuple[SourceAddress, ...] = ()
 
 
 @dataclass(eq=False)
@@ -35,15 +47,75 @@ class ThoughtBoard:
     address_prefix: str = ""
     source_eligible: bool = True
     candidates: list[BoardCandidate] = field(default_factory=list)
+    addressing: bool = False
+    # Object identity (including strong reference) prevents accidental id
+    # reuse and prevents a finished spelling from posing as a source token.
+    _tokens: dict = field(default_factory=dict, repr=False)
+    _lexemes: dict = field(default_factory=dict, repr=False)
+    _parse_cache: dict = field(default_factory=dict, repr=False)
+
+    def raw_view(self) -> tuple[str, int]:
+        raw = self.source_text.removeprefix(self.address_prefix)
+        offset = len(self.source_text) - len(raw) + len(raw) - len(raw.lstrip())
+        return raw.strip(), offset
+
+    def register_structure(self, structure) -> None:
+        if not self.addressing or not self.source_eligible:
+            return
+        raw, offset = self.raw_view()
+        if structure.text != raw:
+            return
+        from debilgi.language.tokenizer import exact_token_spans
+
+        tokens = structure.tokens
+        if any(t.index != i for i, t in enumerate(tokens)):
+            return
+        spans = exact_token_spans(raw, tuple(t.surface for t in tokens))
+        if spans is None:
+            return
+        for token, (a, b) in zip(tokens, spans, strict=True):
+            if len(self._tokens) >= 1024:
+                break
+            self._tokens[id(token)] = (token, (offset + a, offset + b), raw[a:b])
+
+    def register_lexeme(self, token, lexeme) -> None:
+        if (entry := self._tokens.get(id(token))) is not None and entry[0] is token:
+            if len(self._lexemes) < 1024:
+                self._lexemes[id(lexeme)] = (lexeme, *entry)
+
+    def source_address(self, lexeme, path: str) -> SourceAddress | None:
+        entry = self._lexemes.get(id(lexeme))
+        if entry is None or entry[0] is not lexeme:
+            return None
+        _, token, span, surface = entry
+        a, b = span
+        if self.source_text[a:b] != surface:
+            return None
+        return SourceAddress(path, token.index, token.clause_index, span, surface)
+
+    def addresses(self, thought) -> tuple[SourceAddress, ...]:
+        fields = [("predicate", thought.predicate)]
+        for i, dep in enumerate(thought.dependencies):
+            fields.append((f"dependency:{i}", dep.argument.head))
+            for group in ("modifiers", "postmodifiers"):
+                fields.extend((f"dependency:{i}:{group}:{j}", word)
+                              for j, word in enumerate(getattr(dep.argument, group)))
+        return tuple(at for path, word in fields if (at := self.source_address(word, path)))
+
+    def piece(self, candidate: BoardCandidate, address: str) -> SourceAddress | None:
+        """Source-local retrieval; absent or ambiguous evidence stays unresolved."""
+        if not self.source_eligible or not any(c is candidate for c in self.candidates):
+            return None
+        hits = [a for a in candidate.source_addresses if a.address == address]
+        return hits[0] if len(hits) == 1 and self.source_text[
+            hits[0].raw_span[0]:hits[0].raw_span[1]] == hits[0].raw_surface else None
 
     def consider(self, text: str, thought: ClauseThought, addresses: tuple[str, ...]) -> None:
         # Restrict this first stage to the original entire statement. No
         # reconstructed fallback clauses, questions, negation, or conditions.
         if not self.source_eligible:
             return
-        raw = self.source_text.removeprefix(self.address_prefix)
-        offset = len(self.source_text) - len(raw) + len(raw) - len(raw.lstrip())
-        raw = raw.strip()
+        raw, offset = self.raw_view()
         if text.strip() != raw or thought.clause_kind != "statement" or (
                 thought.negated or thought.scopes or not addresses):
             return
@@ -59,7 +131,8 @@ class ThoughtBoard:
                     rf"(?<!\w){re.escape(lexeme.surface)}(?!\w)", text, flags=re.I):
                 return  # transformed or inferred word has no direct name evidence
             names.append(UnknownName(address, lexeme.surface))
-        candidate = BoardCandidate(thought, tuple(names), (offset, offset + len(raw)))
+        candidate = BoardCandidate(thought, tuple(names), (offset, offset + len(raw)),
+                                   source_addresses=self.addresses(thought) if self.addressing else ())
         # The same native read may be reached by different callers. Keep the
         # bounded native alternatives, never merge incompatible bindings.
         if candidate not in self.candidates and len(self.candidates) < 64:

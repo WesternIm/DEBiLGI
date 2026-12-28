@@ -221,7 +221,7 @@ def voice() -> tuple | None:
     return at
 
 
-def by_voice(maxsize: int) -> Callable:
+def by_voice(maxsize: int, *, board_scoped: bool = False) -> Callable:
     """``lru_cache`` for what is read from words alone: a server with words of its own has
     readings of its own."""
     def around(read: Callable) -> Callable:
@@ -229,7 +229,24 @@ def by_voice(maxsize: int) -> Callable:
 
         @wraps(read)
         def reading(*given, **named):
-            return kept((voice(), told_of(), _TAKEN.get()), *given, **named)
+            context = (voice(), told_of(), _TAKEN.get())
+            if board_scoped:
+                from debilgi.language.reading_budget import current_board
+
+                board = current_board()
+                if board is not None and board.addressing:
+                    key = (context, given, tuple(named.items()))
+                    try:
+                        hash(key)
+                    except TypeError:
+                        return read(*given, **named)
+                    if key not in board._parse_cache:
+                        result = read(*given, **named)
+                        if len(board._parse_cache) < 128:
+                            board._parse_cache[key] = result
+                        return result
+                    return board._parse_cache[key]
+            return kept(context, *given, **named)
 
         reading.cache_clear, reading.cache_info = kept.cache_clear, kept.cache_info
         return reading

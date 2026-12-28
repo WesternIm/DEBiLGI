@@ -54,6 +54,13 @@ def normalize_discord_markup(text: str) -> str:
 def tokenize(text: str, *, max_tokens: int = 500, max_token_length: int = 100) -> tuple[str, ...]:
     if max_tokens <= 0 or max_token_length <= 0:
         raise ValueError("token limits must be positive")
+    normalized = _token_view(text)
+    tokens = _TOKEN_RE.findall(normalized)
+    return tuple(token[:max_token_length] for token in tokens[:max_tokens])
+
+
+
+def _token_view(text: str) -> str:
     normalized = normalize_discord_markup(text).lower()
     normalized = _CHAT_JOIN_RE.sub("в смысле", normalized)
     from debilgi.config import thought_content_enabled
@@ -61,8 +68,25 @@ def tokenize(text: str, *, max_tokens: int = 500, max_token_length: int = 100) -
     if thought_content_enabled():  # (4.46) a reading, so flag 0 keeps the earlier tokens
         normalized = _CHAT_LI_RE.sub(
             lambda m: f"{m.group(1)} ли" if m.group(1) else " ли", normalized)
-    tokens = _TOKEN_RE.findall(normalized)
-    return tuple(token[:max_token_length] for token in tokens[:max_tokens])
+    return normalized
+
+
+def exact_token_spans(text: str, tokens: tuple[str, ...]) -> tuple[tuple[int, int], ...] | None:
+    """Native tokenizer spans only when its view preserves original coordinates.
+
+    A normalized markup/join, length-changing lowercase, truncation, or
+    different tokenization cannot establish exact original occurrences.
+    """
+    low = text.lower()
+    if len(low) != len(text) or _token_view(text) != low:
+        return None
+    matches = tuple(_TOKEN_RE.finditer(low))
+    if tuple(m.group() for m in matches) != tokens:
+        return None
+    spans = tuple(m.span() for m in matches)
+    if any(text[a:b].lower() != token for (a, b), token in zip(spans, tokens, strict=True)):
+        return None
+    return spans
 
 
 def normalize_chat_token(
