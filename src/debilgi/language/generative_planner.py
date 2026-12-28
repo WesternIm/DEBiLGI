@@ -2939,10 +2939,16 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
     """
     from debilgi.config import night_native_continue_enabled
     from debilgi.language import taught, thinking
-    from debilgi.reckoning import abilities, ledgers, listed, on_table
+    from debilgi.reckoning import abilities, ledgers, listed, nearing, on_table
     from debilgi.reckoning.calls import put_in_full
     from debilgi.reckoning.written import answered, recalled
 
+    if (said := nearing.answered(asked, own)) is not None:
+        if receipt is not None:
+            # (what a name was told to be may be of before)
+            receipt.update(route="nearing", status="ready",
+                           source_only=nearing.answered(asked) == said)
+        return said
     if (put := put_in_full(asked, own)) is not None:
         # («f(x) = 2 * x + 1. Чему равно f(3)?» is «2 * 3 + 1», asked of f(3))
         result = _in_signs(put.text, own, dialogue, hedge, clock_at=clock_at,
