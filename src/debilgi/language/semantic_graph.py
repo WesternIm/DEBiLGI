@@ -561,6 +561,10 @@ def _clause_texts_by_index(structure: StructuredUtterance) -> dict[int, str]:
             continue
         piece = text[spans[clause.token_start][0]:spans[end - 1][1]].strip(" ,;:-—")
         if piece:
+            from debilgi.language.reading_budget import current_board
+
+            if (board := current_board()) is not None and board.rebuilding:
+                board.register_derived(text, piece)
             pieces[clause.clause_index] = piece
     return pieces
 

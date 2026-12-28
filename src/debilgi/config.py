@@ -566,6 +566,12 @@ def thought_board_address_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_board_rebuild_enabled() -> bool:
+    """Track surviving source occurrences through native clause and fold views."""
+    return os.environ.get("DEBILGI_THOUGHT_BOARD_REBUILD", "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def thought_parts_enabled() -> bool:
     """``DEBILGI_THOUGHT_PARTS=1``: a line with a piece the reader has no place for is read
     without it, and the piece stays with the thought word for word («договор № 42-П», «в течение

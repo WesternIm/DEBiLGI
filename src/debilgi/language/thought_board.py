@@ -48,40 +48,106 @@ class ThoughtBoard:
     source_eligible: bool = True
     candidates: list[BoardCandidate] = field(default_factory=list)
     addressing: bool = False
+    rebuilding: bool = False
     # Object identity (including strong reference) prevents accidental id
     # reuse and prevents a finished spelling from posing as a source token.
     _tokens: dict = field(default_factory=dict, repr=False)
     _lexemes: dict = field(default_factory=dict, repr=False)
     _parse_cache: dict = field(default_factory=dict, repr=False)
+    _derived_views: set = field(default_factory=set, repr=False)
+    _raw_tokens: dict = field(default_factory=dict, repr=False)
+    _origin_tokens: dict = field(default_factory=dict, repr=False)
 
     def raw_view(self) -> tuple[str, int]:
         raw = self.source_text.removeprefix(self.address_prefix)
         offset = len(self.source_text) - len(raw) + len(raw) - len(raw.lstrip())
         return raw.strip(), offset
 
+    @staticmethod
+    def _monotone_positions(source, view):
+        """Earliest and latest ordered embeddings; only equal bounds identify an occurrence."""
+        earliest, cursor = [], 0
+        for word in view:
+            while cursor < len(source) and source[cursor] != word:
+                cursor += 1
+            if cursor == len(source):
+                return None
+            earliest.append(cursor)
+            cursor += 1
+        latest, cursor = [], len(source) - 1
+        for word in reversed(view):
+            while cursor >= 0 and source[cursor] != word:
+                cursor -= 1
+            if cursor < 0:
+                return None
+            latest.append(cursor)
+            cursor -= 1
+        return tuple(a if a == b else None for a, b in zip(earliest, reversed(latest), strict=True))
+
+    def register_derived(self, parent: str, child: str) -> None:
+        """Called at existing deletion/slice operations, before the child is read."""
+        if not (self.addressing and self.rebuilding and self.source_eligible):
+            return
+        raw, _ = self.raw_view()
+        if parent != raw and parent not in self._derived_views:
+            return
+        if child == parent or len(self._derived_views) >= 128:
+            return
+        from debilgi.language.tokenizer import exact_token_spans, tokenize
+
+        parent_tokens, child_tokens = tokenize(parent), tokenize(child)
+        if not child_tokens or exact_token_spans(parent, parent_tokens) is None or (
+                exact_token_spans(child, child_tokens) is None):
+            return
+        if self._monotone_positions(parent_tokens, child_tokens) is not None:
+            self._derived_views.add(child)
+
     def register_structure(self, structure) -> None:
         if not self.addressing or not self.source_eligible:
             return
         raw, offset = self.raw_view()
-        if structure.text != raw:
+        view = structure.text
+        if view != raw and not (self.rebuilding and view in self._derived_views):
             return
-        from debilgi.language.tokenizer import exact_token_spans
+        from debilgi.language.tokenizer import exact_token_spans, tokenize
 
         tokens = structure.tokens
         if any(t.index != i for i, t in enumerate(tokens)):
             return
-        spans = exact_token_spans(raw, tuple(t.surface for t in tokens))
+        surfaces = tuple(t.surface for t in tokens)
+        spans = exact_token_spans(view, surfaces)
         if spans is None:
             return
-        for token, (a, b) in zip(tokens, spans, strict=True):
+        if view == raw:
+            for token, (a, b) in zip(tokens, spans, strict=True):
+                if len(self._tokens) >= 1024:
+                    break
+                self._tokens[id(token)] = (token, (offset + a, offset + b), raw[a:b])
+                if self.rebuilding:
+                    self._raw_tokens.setdefault(token.index, token)
+            return
+        raw_surfaces = tokenize(raw)
+        raw_spans = exact_token_spans(raw, raw_surfaces)
+        positions = self._monotone_positions(raw_surfaces, surfaces)
+        if raw_spans is None or positions is None:
+            return
+        for token, original_index in zip(tokens, positions, strict=True):
             if len(self._tokens) >= 1024:
                 break
+            if original_index is None or original_index not in self._raw_tokens:
+                continue
+            original = self._raw_tokens[original_index]
+            a, b = raw_spans[original_index]
+            if original.surface != token.surface:
+                continue
             self._tokens[id(token)] = (token, (offset + a, offset + b), raw[a:b])
+            self._origin_tokens[id(token)] = original
 
     def register_lexeme(self, token, lexeme) -> None:
         if (entry := self._tokens.get(id(token))) is not None and entry[0] is token:
             if len(self._lexemes) < 1024:
-                self._lexemes[id(lexeme)] = (lexeme, *entry)
+                self._lexemes[id(lexeme)] = (lexeme, self._origin_tokens.get(id(token), token),
+                                               entry[1], entry[2])
 
     def source_address(self, lexeme, path: str) -> SourceAddress | None:
         entry = self._lexemes.get(id(lexeme))

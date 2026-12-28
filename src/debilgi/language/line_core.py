@@ -279,7 +279,14 @@ def folded(text: str, structure, sure_only: bool = True):
         if comma and text[end:end + 1] == ",":
             at += 1  # the comma that closed the clause goes with it
     short = kept + text[at:]
-    return (short[:1].upper() + short[1:], tuple(marks), tuple(before)) if all(marks) else None
+    short = short[:1].upper() + short[1:]
+    if not all(marks):
+        return None
+    from debilgi.language.reading_budget import current_board
+
+    if (board := current_board()) is not None and board.rebuilding:
+        board.register_derived(text, short)
+    return short, tuple(marks), tuple(before)
 
 
 def _told_apart(thought, texts):
