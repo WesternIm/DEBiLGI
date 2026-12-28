@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from debilgi.language import thinking
-from debilgi.reckoning import shares
+from debilgi.reckoning import shares, smooth
 from debilgi.reckoning.shares import NotKnown, Token
 
 FAR = "∞"
@@ -234,16 +234,48 @@ def had_grown(formula: Formula) -> Formula | None:
     return out if grows(out) == formula else None
 
 
+def _smooth(deed: str, made: tuple, place) -> tuple | None:
+    """The same of a formula with sin, ln and the like in it (``smooth``)."""
+    try:
+        if place is None:
+            return smooth.grows(made) if deed == "grows" else smooth.had_grown(made) if (
+                deed == "had grown") else None
+        if deed == "had grown" or deed == "grows" and isinstance(place, str):
+            return None
+        at = place if isinstance(place, str) else smooth.worth(place, 0.0) if isinstance(
+            place, tuple) else float(place)
+        if deed == "grows":
+            quick = smooth.grows(made)
+            much = smooth.worth(quick, at)
+            return smooth.recognised(much) or smooth.put(
+                quick, place if isinstance(place, tuple) else smooth.number(place))
+        much = smooth.comes_to(lambda x: smooth.worth(made, x), at)
+    except (NotKnown, ValueError, ZeroDivisionError, OverflowError):
+        return None
+    return None if much is None else smooth.recognised(much)
+
+
+def _as_smooth(f: Formula) -> tuple:
+    up, down = (smooth.of_row(row) for row in (f.up, f.down))
+    return smooth.times(up, smooth.raised(down, Fraction(-1)))
+
+
+def _deed(name: str, plain):
+    return lambda f, place: _smooth(name, f, place) if isinstance(f, tuple) else plain(f, place)
+
+
 DEEDS = {
-    "nears": lambda f, place: None if place is None else nears(f, place),
-    "grows": lambda f, place: grows(f) if place is None else grows_at(f, place),
-    "had grown": lambda f, place: had_grown(f) if place is None else None,
+    "nears": _deed("nears", lambda f, place: None if place is None else nears(f, place)),
+    "grows": _deed("grows", lambda f, place: grows(f) if place is None else grows_at(f, place)),
+    "had grown": _deed("had grown", lambda f, place: None if place is not None else (
+        had_grown(f) or _smooth("had grown", _as_smooth(f), None))),
 }
 
 
 # --- how it is written ------------------------------------------------------------
 
 
+_APART = frozenset({"=", "'", "→", FAR, "∫", "∂"})  # (no part of a formula)
 Frame = tuple[str, ...]  # words and signs as they stand, and holes
 
 
@@ -258,7 +290,7 @@ def _line(text: str) -> list[Token]:
 
 def _holds(line: Sequence[Token], known: shares.Signs) -> shares.Node | None:
     if not line or line[-1].key in {"+", "-", "*", "/", "^", "("} or any(
-            t.key in {"=", "'", "→", FAR, "∫", "∂"} for t in line):
+            t.key in _APART for t in line):
         return None
     try:
         return known.tree(line)
@@ -270,6 +302,11 @@ def _place(line: Sequence[Token], known: shares.Signs):
     keys = "".join(t.key for t in line)
     if keys.lstrip("+") in {FAR, f"-{FAR}"}:
         return keys.lstrip("+")
+    if any(t.key == "π" for t in line):
+        try:
+            return smooth.of_tokens(line, {}, "")
+        except NotKnown:
+            return None
     node = _holds(line, known)
     if node is None or node.letters or not any(t.kind == "num" for t in line):
         return None
@@ -280,12 +317,12 @@ def _place(line: Sequence[Token], known: shares.Signs):
 
 
 def _is_place(line: Sequence[Token]) -> bool:
-    return all(t.kind == "num" or t.key in {"-", "+", "/", FAR} for t in line)
+    return all(t.kind == "num" or t.key in {"-", "+", "/", "*", FAR, "π"} for t in line)
 
 
 @dataclass(frozen=True)
 class Cut:
-    formula: Formula
+    formula: Formula | tuple
     letter: str
     place: object
 
@@ -311,10 +348,9 @@ def _cut_by(frame: Frame, line: Sequence[Token], known: shares.Signs) -> Iterato
             yield from go(at + 1, to + 1, got)
 
     for got in go(0, 0, {}):
-        node = _holds(got[_FORMULA], known)
-        if node is None:
-            continue
-        letters = set(node.letters)
+        made, letters = got[_FORMULA], {t.text for t in got[_FORMULA] if shares._is_letter(t)}
+        if len(letters) > 1:
+            letters.discard("e")
         letter = got.get(_LETTER) or (next(iter(letters)) if len(letters) == 1 else None)
         if letter is None or not letters <= {letter}:
             continue
@@ -322,9 +358,16 @@ def _cut_by(frame: Frame, line: Sequence[Token], known: shares.Signs) -> Iterato
         if _PLACE in got and place is None:
             continue
         try:
+            if isinstance(place, tuple) or (node := _holds(made, known)) is None:
+                raise NotKnown("more than such a formula")
             yield Cut(_formula(node, letter, known), letter, place)
         except NotKnown:
-            continue
+            if any(t.key in _APART for t in made):
+                continue
+            try:
+                yield Cut(smooth.of_tokens(made, smooth.names(), letter), letter, place)
+            except NotKnown:
+                continue
 
 
 def _balanced(line: Sequence[Token]) -> bool:
@@ -371,9 +414,9 @@ def _frames(line: Sequence[Token]) -> Iterator[Frame]:
                 frame.append(_LETTER if n in letters and line[n].text in own else line[n].key)
                 n += 1
         names = {t for t in frame if t not in {_FORMULA, _LETTER, _PLACE}}
-        if len(letters) < 2 and any(t.isalpha() and len(t) > 1 or not t.isalnum()
-                                    for t in names - {"(", ")", "="}) and not (
-                names & (signs - {"/"})):
+        if frame.count(_LETTER) < 2 and len(letters) < 3 and any(
+                t.isalpha() and len(t) > 1 or not t.isalnum() for t in names - {"(", ")", "="}
+        ) and not names & (signs - {"/"}):
             yield tuple(frame)
 
 
@@ -410,6 +453,12 @@ def learn(lines: Iterable[str], known: shares.Signs) -> Lesson:
 def _same(found, comes: Sequence[Token], letter: str, known: shares.Signs) -> bool:
     if found is None:
         return False
+    if isinstance(found, tuple):
+        try:
+            there = smooth.of_tokens(comes, smooth.names(), letter)
+        except NotKnown:
+            return False
+        return smooth.alike(found, lambda x: smooth.worth(there, x))
     if not isinstance(found, Formula):
         return found == _place(comes, known)
     node = _holds(comes, known)
@@ -480,19 +529,22 @@ def answered(text: str, before: Iterable[str] = ()) -> str | None:
     own, rest = calls.told_in(text)
     told |= own
     for name, what in told.items():  # («f'(3)» is asked of what f was told to be)
-        if len(what.places) == 1:
+        if len(what.places) == 1 and (name + "'" in rest or name + "(" in rest):
             rest = re.sub(rf"(?<!\w){re.escape(name)}(?=')", f"({what.how})", rest)
             if re.search(rf"(?<!\w){re.escape(name)}\(", rest) and (how := calls.reading()):
                 try:
                     rest = calls.in_full(rest, told, how)
                 except calls.NoEnd:
                     return None
+    rest = smooth.bracketed(rest, smooth.names())
     line = [t for t in _line(rest) if t.key not in set("?!.,:;") or t.kind == "num"]
     words = {w for way in shared.ways.get(("=",), ()) for w in way.met}
     marks = {t for frame in known.frames for t in frame} - {
-        _FORMULA, _LETTER, _PLACE, "(", ")", "="}
-    line, called = _called_by_letters(line, marks | words)
-    if not any(t.key in marks for t in line):
+        _FORMULA, _LETTER, _PLACE, "(", ")", "=", "/"}
+    line, called = _called_by_letters(line, marks | words | {
+        n.casefold() for n in smooth.names()})
+    asks = any(t.key in marks for t in line)
+    if not asks and not any(t.key in {"π", "e"} or t.text in smooth.names() for t in line):
         return None
     start = 0
     while start < len(line) and line[start].kind == "word" and line[start].key in words and (
@@ -501,14 +553,48 @@ def answered(text: str, before: Iterable[str] = ()) -> str | None:
     if start < len(line) and line[-1].key == "=":
         line = line[:-1]  # («(x^2)' = ?»)
     line = line[start:]
+    if not asks:
+        return _plain_worth(line)
+    alone = [w for w in told.values() if len(w.places) == 1]
+    said = _by_frames(known, shared.signs, line, called, text)
+    if said is None and len(alone) == 1 and not any(map(shares._is_letter, line)):
+        # («Найдите производную функции. f(x) = 3cos3x»: of which one was told)
+        more = _line(smooth.bracketed(f"({alone[0].how})", smooth.names()))
+        said = _by_frames(known, shared.signs, [*line, *more], called, text)
+    return said
+
+
+def _plain_worth(line: Sequence[Token]) -> str | None:
+    """«sin(π/6)», «ln(e^2)»: a number by itself, and where it has no end, about how much."""
+    try:
+        made = smooth.of_tokens(line, smooth.names(), "")
+        much = smooth.worth(made, 0.0)
+    except (NotKnown, ValueError, ZeroDivisionError, OverflowError):
+        return None
+    exact = smooth.recognised(much)
+    if exact is not None:
+        said = smooth.told(exact)
+        asked = "".join(t.text for t in line if t.key not in set("()*") and (
+            len(t.text) < 2 or t.kind == "num" or t.text in smooth.names()))
+        if re.sub(r"[()*]", "", said) != asked:
+            return said  # (of «π» itself it is asked how much that is)
+    return f"примерно {much:.5g}".replace(".", ",") if abs(much) < 1e4 else None
+
+
+def _by_frames(known: Lesson, signs: shares.Signs, line, called, text: str) -> str | None:
     comes = {}
     for frame, name in known.frames.items():
-        for cut in _cut_by(frame, line, shared.signs):
+        for cut in _cut_by(frame, line, signs):
             found = DEEDS[name](cut.formula, cut.place)
             if found is not None:
-                said = _told(found, called.get(cut.letter, cut.letter)) if isinstance(
-                    found, Formula) else (
-                    found if isinstance(found, str) else shares.told(found, text))
-                comes[said + (" + C" if name == "had grown" else "")] = None
+                letter = called.get(cut.letter, cut.letter)
+                said = smooth.told(found, letter) if isinstance(found, tuple) else _told(
+                    found, letter) if isinstance(found, Formula) else (
+                        found if isinstance(found, str) else shares.told(found, text))
+                if name == "had grown":
+                    said = re.sub(r"ln\(((?:[^()]|\([^()]*\))*[a-z](?:[^()]|\([^()]*\))*)\)", r"ln|\1|", said) if (
+                        "ln" not in text) else said
+                    said += " + C"
+                comes[said] = None
             break
     return next(iter(comes)) if len(comes) == 1 else None

@@ -1270,10 +1270,16 @@ def _closed(line: str) -> str:
     return line if line.rstrip().endswith((".", "!")) else f"{line.rstrip()}."
 
 
+_LOOKS = str.maketrans("ABCEHKMOPTXaceopxy", "АВСЕНКМОРТХасеорху")
+
+
 def _plain(text: str) -> str:
     from debilgi.language.same_marks import same_marks
 
     text = same_marks(text).replace("\u00ad", "").strip()
+    # («Hайдите» with a foreign letter that looks the same)
+    text = re.sub(r"[^\W\d_]{4,}", lambda m: m[0].translate(_LOOKS) if len(
+        re.findall(r"[а-яё]", m[0], re.IGNORECASE)) > len(m[0]) / 2 else m[0], text)
     # the same written otherwise: «1 1/2» is one and a half, «3/4 : 1/2» parts a part by another,
     # «|x|» are brackets with a name
     text = re.sub(r"(?<![\d/.,^])(\d+) (\d+)/(\d+)(?![\d/])", lambda m: (

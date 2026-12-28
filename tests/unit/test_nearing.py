@@ -27,7 +27,7 @@ def test_what_is_asked_by_a_name_that_was_learnt(asked, said):
 
 @pytest.mark.parametrize("asked", [
     "Чему равен lim(x→0) 1/x?",  # up from one side, down from the other
-    "Найди производную sin x",  # nothing was told of it
+    "Найди производную arcsin x",  # nothing was told of it
     "Производная маршрута x = 2?",
     "Какая производная у этой штуки?",
     "Привет, как дела?",
