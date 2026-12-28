@@ -44,7 +44,7 @@ async def test_a_game_goes_on_in_talk(tmp_path):
 
 @pytest.mark.asyncio
 async def test_off_no_game_is_begun(tmp_path, monkeypatch):
-    monkeypatch.delenv("DEBILGI_THOUGHT_TABLE", raising=False)
+    monkeypatch.setenv("DEBILGI_THOUGHT_TABLE", "0")  # (told so: a profile adds what is not told)
     said = await _talk(tmp_path, "Сыграем в крестики-нолики?", "5")
     assert "Ты первый" not in (said[0] or "")
     assert not (said[1] or "").startswith("Мой ход")
