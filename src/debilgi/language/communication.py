@@ -589,7 +589,22 @@ def surface_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
 _EAR_ROLES = frozenset({"subject", "direct_object", "indirect_object", "predicate_complement"})
 
 
-def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
+def strict_readback(thought: ClauseThought, text: str) -> bool:
+    """Fail closed before accepting experimental generation. Never a training signal."""
+    from debilgi.language.semantic_graph import proposition_key, read_thoughts
+
+    if not text.strip():
+        return False
+    try:
+        heard = read_thoughts(text, perspective="self")
+        return len(heard) == 1 and proposition_key(
+            thought, strict=True, canonical={}) == proposition_key(
+                heard[0], strict=True, canonical={})
+    except Exception:
+        return False
+
+
+def heard_issues(thought: ClauseThought, text: str, *, strict: bool = False) -> tuple[str, ...]:
     """What the agent's own ear hears wrong in a wording of its thought (``DEBILGI_THOUGHT_EAR``).
 
     The wording is read back with the same reader people are read with, as the agent's own line
@@ -601,6 +616,8 @@ def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
     from debilgi.config import thought_ear_enabled
     from debilgi.language import because
 
+    if strict:
+        return () if strict_readback(thought, text) else ("readback_mismatch",)
     if (cause := because.bare(thought)) is not None:
         thought, text = cause, because.unsaid(text)
     if not thought_ear_enabled() or not text:

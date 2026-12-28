@@ -690,9 +690,12 @@ def numbered(thing: ConceptArgument) -> bool:
 
 def standing_places(facts) -> tuple:
     """Without where a thing was told to be before it was told to be elsewhere."""
+    from debilgi.language.aftermath import asserted
+
     last: dict = {}
     for i, fact in enumerate(facts):
-        if (key := _placed(fact)) is not None:
+        if (key := _placed(fact)) is not None and (
+                key not in last or asserted(fact) or not asserted(facts[last[key]])):
             last[key] = i
     return tuple(f for i, f in enumerate(facts) if (key := _placed(f)) is None or last[key] == i)
 
