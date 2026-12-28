@@ -3517,7 +3517,9 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         return ()
     told_here = [text for _, text in context.own_lines]
     found = pointed.perhaps(asked, told_here)
-    board = thought_board.look(asked, told_here) if thought_board_enabled() else None
+    kept = [t for record in context.meaning_records for t in record.conclusions]
+    board = thought_board.look(asked, (*context.told_long_ago, *told_here), kept) if (
+        thought_board_enabled()) else None
     if board is not None and board.trust >= thought_board.MAYBE:
         line, clear = board.source, board.trust >= thought_board.LIKELY
         piece = board.text

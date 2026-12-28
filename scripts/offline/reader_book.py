@@ -14,10 +14,12 @@ import argparse
 import dataclasses
 import json
 import math
+import os
 import random
 import re
 import sys
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -68,6 +70,15 @@ def teach(some):
                        line.text: line for one in seen for line in one[1]}.values())))
 
 
+@lru_cache(maxsize=None)
+def kept(line):
+    """What memory would keep of a line told."""
+    from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.language.soundness import sound
+
+    return sound(read_thoughts(line, perspective="user"), line)
+
+
 def main():
     ask = argparse.ArgumentParser()
     ask.add_argument("questions")
@@ -75,6 +86,8 @@ def main():
     ask.add_argument("--part", type=int)
     ask.add_argument("--leave")
     given = ask.parse_args()
+    # (read as the bot reads where the board is in use; with nothing on, memory keeps nothing)
+    os.environ["DEBILGI_THOUGHT"] = "all"
     from debilgi.config import apply_thought_profile
 
     apply_thought_profile()
@@ -110,7 +123,8 @@ def main():
         if number not in away:
             continue
         near = pointed.best(question, lines)
-        found = tb.offers(question, lines, near[0] if near else None)
+        found = tb.offers(question, lines, near[0] if near else None,
+                          [t for line in lines for t in kept(line)])
         for group in tb.agreed(found):
             said = tb.spoken(group)
             x, y = said.span

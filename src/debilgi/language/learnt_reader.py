@@ -258,6 +258,10 @@ class Edge:
             a += 1
         return line.spans[a][0], line.spans[b][1]
 
+    def grown_from(self, text: str, span: tuple[int, int]) -> tuple[int, int]:
+        line = seen(text)
+        return self.grown(line, next(i for i, (_, end) in enumerate(line.spans) if end > span[0]))
+
 
 @dataclass
 class Book:

@@ -90,9 +90,56 @@ def settle(offers: Sequence[Offer], lines: Sequence[str], trust) -> Found | None
     return Found(said.line, lines[said.line], lines[said.line][a:b], worth, tuple(sorted({o.by for o in group})))
 
 
-def offers(question: str, lines: Sequence[str], near: int | None = None) -> list[Offer]:
+def remembered(question: str, lines: Sequence[str], thoughts: Sequence, asks) -> Offer | None:
+    """What memory has: of the thoughts kept of these lines, the one with most of those the question
+    names, and who or what has the asked place in it. The doing may be called otherwise («основал»,
+    «создал»); where it is the same one, memory is sure. Two that fit alike are no answer."""
+    from debilgi.language.learnt_reader import near, seen
+    from debilgi.language.semantic_graph import read_thoughts
+
+    asked = seen(question)
+    whole = [t.focus_role for t in read_thoughts(question, perspective="user") if t.focus_role]
+    # (a question not understood whole still shows which place it asks for)
+    roles = whole or [p[0] for w, p in zip(asked.low, asked.parts, strict=True)
+                      if p and w in asks]
+    names = [w for i, w in enumerate(asked.low) if asked.says(i) and w not in asks and (
+        len(w) > 3 or w[0].isdigit())]
+    if not roles:
+        return None
+
+    def named(word):
+        return any(near(form, w) for form in (word.surface.casefold(), word.lemma) for w in names)
+
+    found: dict[tuple[int, tuple[int, int]], tuple[float, bool]] = {}
+    for thought in thoughts:
+        there = [d.argument for d in thought.dependencies if d.role == roles[0]]
+        if thought.negated or thought.clause_kind == "question" or len(there) != 1:
+            continue
+        head = there[0].head
+        if not head.surface or head.part_of_speech == "pronoun" or named(head):
+            continue
+        same = named(thought.predicate)
+        worth = same + 0.5 * sum(map(named, there[0].modifiers + there[0].postmodifiers)) + sum(
+            named(w) for d in thought.dependencies if d.argument is not there[0]
+            for w in (d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers))
+        if worth <= 1:
+            continue
+        for k, line in enumerate(lines):
+            low = seen(line).low
+            if head.surface.casefold() in low and (
+                    not thought.predicate.surface or thought.predicate.surface.casefold() in low):
+                span = seen(line).spans[low.index(head.surface.casefold())]
+                found[k, span] = max(found.get((k, span), (0.0, False)), (worth, same))
+    best = sorted(found, key=lambda at: -found[at][0])[:2]
+    if not best or len(best) > 1 and found[best[0]][0] == found[best[1]][0]:
+        return None
+    return Offer("memory", *best[0], sure=found[best[0]][1])
+
+
+def offers(question: str, lines: Sequence[str], near: int | None = None,
+           thoughts: Sequence = ()) -> list[Offer]:
     """What everyone finds in these lines. ``near``: the line the rare words of the question
-    point at, where the rules look."""
+    point at, where the rules look; ``thoughts``: what memory kept of what was told."""
     from debilgi.language import learnt_reader, pointed
 
     found = []
@@ -104,28 +151,31 @@ def offers(question: str, lines: Sequence[str], near: int | None = None) -> list
     if (book := learnt_reader.book()) is not None:
         found += [Offer(*one, sure=one[-1] >= book.sure.get(one[0], math.inf))
                   for one in book.offers(question, list(lines))]
+        if thoughts and (kept := remembered(question, lines, thoughts, book.asks)) is not None:
+            found.append(Offer(kept.by, kept.line, book.edge.grown_from(lines[kept.line], kept.span),
+                               sure=kept.sure))
     return found
 
 
-def look(question: str, texts: Sequence[str]) -> Found | None:
+def look(question: str, texts: Sequence[str], thoughts: Sequence = ()) -> Found | None:
     """What was told that answers this, as far as everyone together can say."""
     from debilgi.language import learnt_reader, pointed
 
     book = learnt_reader.book()
     if book is None or not book.wants_a_piece(question):
         return None
-    lines = pointed.lines_of(texts)
+    lines = pointed.lines_of(texts, question)
     marks = pointed.marks(question, lines)
     if not marks or max(marks) < pointed.MAYBE_COVER:
         return None  # it was not told of
     # (in the order they were told, for one may go on from another)
     near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:LINES])
     some = [lines[i] for i in near]
-    found = settle(offers(question, some, near.index(marks.index(max(marks)))), some, book.trust)
+    found = settle(offers(question, some, near.index(marks.index(max(marks))), thoughts), some, book.trust)
     # a short line understood whole has answered already with all it says
     return found if found is not None and not (
         len(pointed.words_of(some[found.line])) < pointed.LONG
         and pointed.understood(some[found.line])) else None
 
 
-__all__ = ["Found", "Offer", "agreed", "look", "offers", "settle", "spoken", "trusted", "who"]
+__all__ = ["Found", "Offer", "agreed", "look", "offers", "remembered", "settle", "spoken", "trusted", "who"]

@@ -25,7 +25,7 @@ _BEFORE = 0.5
 COVER, LEAD = 0.4, 0.2  # on texts others wrote questions to: right about 14 times of 15
 MAYBE_COVER, MAYBE_LEAD = 0.3, 0.1  # and so five times of six
 LONG = 7
-_MOST = 120  # so many of the sentences told last are looked through
+_MOST = 24  # so many of the sentences told are looked through closely
 
 
 @lru_cache(maxsize=65536)
@@ -81,11 +81,35 @@ def _in_it(word: str, line: Counter) -> float:
     return 0.0
 
 
-def lines_of(texts: Sequence[str]) -> list[str]:
-    """What was told, sentence by sentence, the last of it."""
+def starts_of(question: str) -> set[str]:
+    """How the words of a question begin, as far as letters tell a word in all its forms."""
+    return {w[:max(4, len(w) * 3 // 5)] for w in _WORD.findall(question.casefold())
+            if len(w) > 3 or w[0].isdigit()}
+
+
+def rarest(starts: set[str], texts: Sequence[str]) -> list[float]:
+    """How much of these each text has; what few texts have weighs more."""
+    low = [text.casefold() for text in texts]
+    there = {start: sum(start in text for text in low) for start in starts}
+    return [sum(1 / there[start] for start in starts if start in text) for text in low]
+
+
+def lines_of(texts: Sequence[str], question: str) -> list[str]:
+    """What was told, sentence by sentence. Of a long talk, those lines that have most of the
+    question by their letters, however long ago they were told, in the order they were told."""
     from debilgi.language.unread_parts import sentences_of
 
-    return [one for text in texts for one in sentences_of(text) if one and "?" not in one][-_MOST:]
+    lines = [one for text in texts for one in sentences_of(text) if one and "?" not in one]
+    if len(lines) <= _MOST:
+        return lines
+    worth = rarest(starts_of(question), lines)
+    # (a line goes with the one before it, for it may speak of the same by «он»)
+    chosen: set[int] = set()
+    for at in sorted(range(len(lines)), key=lambda i: (-worth[i], -i)):
+        if len(chosen) >= _MOST:
+            break
+        chosen |= {at, max(0, at - 1)}
+    return [lines[i] for i in sorted(chosen)]
 
 
 def marks(question: str, lines: Sequence[str]) -> list[float]:
@@ -116,7 +140,7 @@ def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None
 
 def perhaps(question: str, texts: Sequence[str]) -> tuple[str, bool] | None:
     """(the sentence the question is about, whether that is clear or only likely)."""
-    lines = lines_of(texts)
+    lines = lines_of(texts, question)
     found = best(question, lines)
     if found is None or found[1] < MAYBE_COVER or found[2] < MAYBE_LEAD:
         return None

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from debilgi.language import thinking
 from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-from debilgi.language.own_talk import by_voice
+from debilgi.language.own_talk import by_the_book, by_voice
 from debilgi.language.productive_nlg import (
     ClauseThought,
     ConceptArgument,
@@ -56,7 +56,8 @@ def lesson_path() -> Path:
 def lesson() -> Lesson | None:
     path = lesson_path()
     try:
-        return _learnt(path, path.stat().st_mtime_ns, _ears())
+        with by_the_book():
+            return _learnt(path, path.stat().st_mtime_ns, _ears())
     except OSError:
         return None
 

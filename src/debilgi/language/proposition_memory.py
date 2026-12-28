@@ -662,6 +662,10 @@ def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, obj
                                       evidence=(question.event_id, current.event_id))
 
 
+_LONG_AGO = 16384  # so many earlier turns are looked through by their letters
+_LONG_AGO_READ = 32  # and so many of them are read
+
+
 class PropositionMemory:
     def __init__(self, database: Database, *, timezone: tzinfo | None = None) -> None:
         self._database = database
@@ -3371,6 +3375,37 @@ class PropositionMemory:
         return tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
             payload.get("content") or ""))) for row in reversed(rows)
             if reading_budget.readable(payload := json.loads(row["payload_json"])))
+
+    async def told_long_ago(self, event: Event, question: str) -> tuple[str, ...]:
+        """(``DEBILGI_THOUGHT_BOARD``) What the person told here before the turns ``own_lines``
+        holds, as far as it has the words of the question; oldest first. What was deleted is not
+        remembered."""
+        from debilgi.language.pointed import rarest, starts_of
+
+        starts = starts_of(question)
+        if event.channel_id is None or event.actor_id is None or not starts:
+            return ()
+        rows = await self._database.fetchall(
+            """SELECT event_id, payload_json FROM events
+               WHERE guild_id = ? AND channel_id = ? AND actor_id = ? AND event_id != ?
+                 AND occurred_at < ? AND event_type IN (?, ?)
+               ORDER BY occurred_at DESC, recorded_at DESC LIMIT ? OFFSET 256""",
+            (event.guild_id, event.channel_id, event.actor_id, event.event_id,
+             event.utc_timestamp.isoformat(), EventType.MESSAGE_CREATED.value,
+             EventType.MESSAGE_REPLIED.value, _LONG_AGO))
+        gone = await self._deleted_messages(event) if rows else frozenset()
+        told = []
+        for row in reversed(rows):
+            low = row["payload_json"].casefold()
+            if row["event_id"] in gone or not any(start in low for start in starts):
+                continue
+            payload = json.loads(row["payload_json"])
+            if reading_budget.readable(payload):
+                told.append(re.sub(r"<[@#:a][^>]*>|https?://\S+", " ",
+                                   str(payload.get("content") or "")))
+        worth = rarest(starts, told)
+        best = sorted(range(len(told)), key=lambda i: (-worth[i], -i))[:_LONG_AGO_READ]
+        return tuple(told[i] for i in sorted(best) if worth[i])
 
     async def recent_conversation(self, event: Event) -> tuple[Event, ...]:
         """Read actual chronological turns, independently of lexical retrieval."""

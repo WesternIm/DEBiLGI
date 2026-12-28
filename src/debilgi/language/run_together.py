@@ -175,9 +175,9 @@ def apart(line: str) -> str:
 
     if _CHOOSING.get() or not thought_apart_enabled() or (book := heard()) is None:
         return line
-    from debilgi.language.own_talk import told_of
+    from debilgi.language.own_talk import told_near
 
-    return _apart((book.built_at, told_of()), line)
+    return _apart((book.built_at, told_near(line)), line)
 
 
 @lru_cache(maxsize=4096)

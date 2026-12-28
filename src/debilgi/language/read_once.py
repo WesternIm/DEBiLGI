@@ -40,14 +40,14 @@ def _settings() -> frozenset:
     return frozenset((key, os.environ[key]) for key in os.environ if key.startswith("DEBILGI_"))
 
 
-def _supposed() -> tuple:
+def _supposed(text) -> tuple:
     from debilgi.language import heard_forms, nuances, own_talk, run_together, views
     from debilgi.language import semantic_graph as graph
 
     # the book of heard forms grows at night, and with it what a form is taken for
-    return (own_talk.voice(), _Same(heard_forms.heard()), *(held if isinstance(
+    return (own_talk.voice(), own_talk.told_near(text), _Same(heard_forms.heard()), *(held if isinstance(
         held := var.get(), str | bool | int | tuple | frozenset | None) else _Same(held) for var in (
-        own_talk._SERVER, own_talk._TOLD_OF, own_talk._TAKEN, graph.HEARD_ISLANDS, graph._TO_WHOM,
+        own_talk._SERVER, own_talk._TAKEN, graph.HEARD_ISLANDS, graph._TO_WHOM,
         graph._STRICTLY, graph.NAMES_HERE, graph._MEANING_CANON, nuances.NEAR, views._READING,
         run_together._CHOOSING)))
 
@@ -60,7 +60,7 @@ def read_once(read: Callable) -> Callable:
     def reading(text, **named):
         reading_budget.check()
         try:
-            key = (text, tuple(sorted(named.items())), _supposed(), _settings())
+            key = (text, tuple(sorted(named.items())), _supposed(text), _settings())
             hash(key)
         except TypeError:
             return read(text, **named)

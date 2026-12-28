@@ -77,6 +77,8 @@ class ReplyContext:
     # (numbers) the person's own turns here, (event, text), where a number is asked for: an amount
     # that was said and not understood keeps the agent from reckoning without it
     own_lines: tuple[tuple[str, str], ...] = ()
+    # (``DEBILGI_THOUGHT_BOARD``) and what they told before those, where it has to do with this
+    told_long_ago: tuple[str, ...] = ()
     asked: object = None  # (asking) ``asking.Asked``: what a line that is no question asks
     lines_before: tuple[str, ...] = ()  # (parts) where who «она» is was said
     source_event_id: str = ""

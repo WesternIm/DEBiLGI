@@ -83,8 +83,45 @@ def knowing(lines: Iterable[str]) -> Iterator[None]:
         _TOLD_OF.reset(token)
 
 
+@contextmanager
+def by_the_book() -> Iterator[None]:
+    """What is read inside is a lesson, the same whoever is spoken with and whatever they told."""
+    told, taken = _TOLD_OF.set(frozenset()), _TAKEN.set(())
+    try:
+        yield
+    finally:
+        _TAKEN.reset(taken)
+        _TOLD_OF.reset(told)
+
+
 def told_of() -> frozenset[str]:
     return _TOLD_OF.get()
+
+
+@lru_cache(maxsize=8)
+def _by_letters(told: frozenset[str]) -> dict[str, frozenset[str]]:
+    found = defaultdict(set)
+    for word in told:
+        for part in _threes(word):
+            found[part].add(word)
+    return {part: frozenset(words) for part, words in found.items()}
+
+
+def _threes(text: str) -> set[str]:
+    low = text.casefold()
+    return {low[i:i + 3] for i in range(max(1, len(low) - 2))}
+
+
+def told_near(*given) -> frozenset[str]:
+    """Of the new words told before, those that can matter to what is read here: they have three
+    letters in a row in common with it. A long talk is not read anew for a new word it has not."""
+    told = told_of()
+    texts = [t for one in given if isinstance(t := getattr(one, "text", one), str)]
+    if not told or not texts:
+        return told
+    where = _by_letters(told)
+    return frozenset().union(*(where[part] for text in texts for part in _threes(text)
+                               if part in where))
 
 
 @contextmanager
@@ -153,8 +190,11 @@ def new_names(line: str) -> frozenset[str]:
     for m in re.finditer(r"(?<![^\W_])[А-ЯЁ][а-яё]{2,}(?![^\W_])", line):
         inside = not re.search(r"(?:^|[.!?…:«\"\n])\W*$", line[:m.start()])
         if inside or re.match(r"\s+(?:[—–-]|это)\s", line[m.end():]):
+            # (what it may be a slip of is long to look for, and no answer here)
+            if m[0][-1] not in "аеёиоуыэюя" or not DEFAULT_MORPHOLOGY.knows(m[0].casefold()):
+                continue
             reads = DEFAULT_MORPHOLOGY.parse_word(m[0].casefold())
-            if m[0][-1] in "аеёиоуыэюя" and reads and all(
+            if reads and all(
                     r.is_known and r.part_of_speech == "noun" and r.case != "nominative"
                     and not {"Name", "Surn", "Patr", "Geox", "Orgn"} & r.grammemes
                     for r in reads):
@@ -229,7 +269,7 @@ def by_voice(maxsize: int) -> Callable:
 
         @wraps(read)
         def reading(*given, **named):
-            return kept((voice(), told_of(), _TAKEN.get()), *given, **named)
+            return kept((voice(), told_near(*given), _TAKEN.get()), *given, **named)
 
         reading.cache_clear, reading.cache_info = kept.cache_clear, kept.cache_info
         return reading

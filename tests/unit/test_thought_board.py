@@ -78,3 +78,31 @@ def test_nothing_is_found_where_nothing_was_told(monkeypatch, told, question, si
 def test_without_the_book_the_board_is_empty(monkeypatch):
     monkeypatch.setattr(lr, "book", lambda: None)
     assert tb.look("Кто построил мельницу?", [LINE]) is None
+
+
+def test_what_was_told_long_ago_is_looked_through_as_well():
+    from debilgi.language import pointed
+
+    talk = [LINE, *(f"Сегодня за окном шёл дождь номер {n}." for n in range(400))]
+    lines = pointed.lines_of(talk, "Кто построил мельницу?")
+    assert lines[0] == LINE and len(lines) <= pointed._MOST + 1
+    assert pointed.lines_of(talk[:50], "Кто построил мельницу?") == talk[:50]
+
+
+@pytest.mark.parametrize("question, said, sure", [
+    ("Кто построил мельницу?", "Глеб", True),
+    ("Кто возвёл мельницу в саду?", "Глеб", False),  # the same event by who and what is in it
+    ("Кто построил мост?", None, False),
+])
+def test_memory_has_a_voice_of_its_own(monkeypatch, question, said, sure):
+    from debilgi.language.semantic_graph import read_thoughts
+
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    told = ["Глеб построил мельницу в саду.", "Рома купил хлеб."]
+    thoughts = [t for line in told for t in read_thoughts(line, perspective="user")]
+    found = tb.remembered(question, told, thoughts, frozenset({"кто"}))
+    if said is None:
+        assert found is None
+    else:
+        assert told[found.line][slice(*found.span)] == said and found.sure is sure

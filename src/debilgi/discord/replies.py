@@ -640,7 +640,9 @@ class SafeMentionReplyService:
             with reading_budget.reading(reading_budget.Budget(
                     reading_budget.monotonic() + thought_board.LATE)):
                 told = await self._proposition_memory.own_lines(event)
-                found = thought_board.look(asked, [text for _, text in told])
+                found = thought_board.look(asked, (
+                    *await self._proposition_memory.told_long_ago(event, asked),
+                    *(text for _, text in told)))
         except reading_budget.Unread:
             return None
         return found.said() if found is not None and found.trust >= thought_board.MAYBE else None
@@ -1689,6 +1691,7 @@ class SafeMentionReplyService:
                     word_weights=word_weight.for_guild(event.guild_id),
                 )
                 from debilgi.config import (
+                    thought_board_enabled,
                     thought_dispute_enabled,
                     thought_frames_enabled,
                     thought_numbers_enabled,
@@ -1700,6 +1703,10 @@ class SafeMentionReplyService:
                 if thought_numbers_enabled() and "?" in context.written_prompt:
                     context = replace(context, own_lines=await self._proposition_memory.own_lines(
                         event, **prefix_read))
+                    if thought_board_enabled():
+                        context = replace(context, told_long_ago=(
+                            await self._proposition_memory.told_long_ago(
+                                event, context.written_prompt)))
                     if own_word_enabled():
                         from debilgi.language.semantic_graph import NAMES_HERE, names_told
 
