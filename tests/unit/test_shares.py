@@ -190,6 +190,7 @@ def test_a_name_nobody_taught_gets_no_answer(asked):
 @pytest.mark.parametrize(("asked", "said"), [
     ("яблоко + 5 = 2. Чему равно яблоко?", "яблоко = -3"),
     ("4/(9 - груша) = -4. Чему равна груша?", "груша = 10"),
+    ("Найдите значение x, если (4/(9-(x))) = - 4.", "x = 10"),  # («если» is no name)
 ])
 def test_the_unknown_may_be_called_anything(asked, said):
     assert shares.answered(asked) == said

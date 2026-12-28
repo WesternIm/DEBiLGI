@@ -28,7 +28,6 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from types import SimpleNamespace
 
 from debilgi.language import thinking
 from debilgi.reckoning import measures, polynomial
@@ -1248,18 +1247,23 @@ _LETTER = re.compile(r"(?<![^\W\d_])[a-z](?![^\W\d_])")
 
 def _by_letters(text: str, known: Signs) -> tuple[str, dict[str, str]]:
     """«2 * яблоко = 8»: whatever the unknown is called, it is a letter to what follows."""
-    from debilgi.reckoning.written import _named_by_letters
-
-    marks = [key[0] for key, place in known.known
-             if place == _BETWEEN and len(key) == 1 and key[0] and not key[0].isalnum()]
-    put, names = _named_by_letters(text, SimpleNamespace(means=marks, same=_SAME))
+    marks = "|".join(re.escape(key[0]) for key, place in known.known
+                     if place == _BETWEEN and len(key) == 1 and key[0] and not key[0].isalnum())
+    names: list[str] = []
+    for line in re.split(r"[.,;?!\n](?!\d)", text) if _SAME in text else ():
+        for word in re.finditer(r"[^\W\d_²³]{2,}", line) if _SAME in line else ():
+            # (right by a sign, and not by a bracket alone: «если (4 - x) = 2»)
+            if (re.search(rf"(?:{marks}|=)\s*\(*\s*$", line[:word.start()]) or re.match(
+                    rf"\s*(?:{marks}|=)", line[word.end():])) and word[0] not in names:
+                names.append(word[0])
     free = [c for c in "xyzuvwpqrstkmn" if not re.search(rf"(?<![^\W\d_]){c}(?![^\W\d_])", text)]
     if not names or len(names) > len(free) or any(
-            (key, place) in known.known for name in names.values() for key in [(_lemma(name),)]
-            for place in (_BEFORE, _BETWEEN, _AFTER, _ALONE)):
+            tuple([_lemma(name)]) in {key[:1] for key, _ in known.known} or _counted(name)
+            is not None for name in names):
         return text, {}
-    letters = dict(zip(names, free, strict=False))
-    return "".join(letters.get(c, c) for c in put), {letters[c]: n for c, n in names.items()}
+    letters = {_lemma(name): c for name, c in zip(names, free, strict=False)}
+    said = {letters[_lemma(name)]: name for name in reversed(names)}
+    return re.sub(r"[^\W\d_²³]{2,}", lambda w: letters.get(_lemma(w[0]), w[0]), text), said
 
 
 def _closed(line: str) -> str:
