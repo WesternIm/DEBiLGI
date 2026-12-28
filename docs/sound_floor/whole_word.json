@@ -1,0 +1,116 @@
+{
+  "letters": [
+    {
+      "n": 16,
+      "root_correct": 0,
+      "lemma_correct": 0,
+      "same": 16,
+      "cold_checks": 160,
+      "warm_checks": 96,
+      "cold_time_ns": 15187,
+      "warm_time_ns": 4396,
+      "peak_bytes": 271817,
+      "formulas": 0
+    },
+    {
+      "n": 16,
+      "root_correct": 0,
+      "lemma_correct": 0,
+      "same": 16,
+      "cold_checks": 160,
+      "warm_checks": 96,
+      "cold_time_ns": 14366,
+      "warm_time_ns": 4236,
+      "peak_bytes": 252761,
+      "formulas": 0
+    },
+    {
+      "n": 16,
+      "root_correct": 0,
+      "lemma_correct": 0,
+      "same": 16,
+      "cold_checks": 160,
+      "warm_checks": 96,
+      "cold_time_ns": 14552,
+      "warm_time_ns": 4226,
+      "peak_bytes": 252753,
+      "formulas": 0
+    }
+  ],
+  "shuffle": [
+    {
+      "n": 16,
+      "root_correct": 0,
+      "lemma_correct": 0,
+      "same": 16,
+      "cold_checks": 320,
+      "warm_checks": 96,
+      "cold_time_ns": 374757,
+      "warm_time_ns": 11537,
+      "peak_bytes": 252745,
+      "formulas": 2
+    },
+    {
+      "n": 16,
+      "root_correct": 0,
+      "lemma_correct": 0,
+      "same": 16,
+      "cold_checks": 160,
+      "warm_checks": 96,
+      "cold_time_ns": 44705,
+      "warm_time_ns": 7651,
+      "peak_bytes": 252737,
+      "formulas": 0
+    },
+    {
+      "n": 16,
+      "root_correct": 0,
+      "lemma_correct": 0,
+      "same": 16,
+      "cold_checks": 160,
+      "warm_checks": 96,
+      "cold_time_ns": 46674,
+      "warm_time_ns": 7421,
+      "peak_bytes": 252729,
+      "formulas": 0
+    }
+  ],
+  "real": [
+    {
+      "n": 16,
+      "root_correct": 16,
+      "lemma_correct": 16,
+      "same": 16,
+      "cold_checks": 480,
+      "warm_checks": 112,
+      "cold_time_ns": 701168,
+      "warm_time_ns": 26023,
+      "peak_bytes": 252721,
+      "formulas": 2
+    },
+    {
+      "n": 16,
+      "root_correct": 16,
+      "lemma_correct": 16,
+      "same": 16,
+      "cold_checks": 480,
+      "warm_checks": 112,
+      "cold_time_ns": 638932,
+      "warm_time_ns": 23920,
+      "peak_bytes": 252705,
+      "formulas": 2
+    },
+    {
+      "n": 16,
+      "root_correct": 16,
+      "lemma_correct": 16,
+      "same": 16,
+      "cold_checks": 480,
+      "warm_checks": 112,
+      "cold_time_ns": 625852,
+      "warm_time_ns": 22208,
+      "peak_bytes": 252697,
+      "formulas": 2
+    }
+  ]
+}

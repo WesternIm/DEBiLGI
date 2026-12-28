@@ -50,3 +50,6 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.setuptools.package-data]
+"debilgi.language" = ["sound_data/*.json", "sound_data/*.md", "sound_data/*.txt"]

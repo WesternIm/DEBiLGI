@@ -80,3 +80,23 @@ def without_accents(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     return _ON_A_LETTER.sub(lambda found: "".join(
         sign for sign in found[0] if not 214 <= unicodedata.combining(sign) <= 234), text)
+
+
+# Shared *visible* marks: no grammatical category or learned sound information.
+# Kept here so the established marks learner and experiments use the same writing.
+_LETTER = rf"[^\W\d_][{ON_LETTERS}]*"
+_WORD = re.compile(rf"(?:{_LETTER})+(?:['’](?:{_LETTER})+)?|\d+"
+                   rf"|[{SIGNS}][{SIGNS}{ON_LETTERS}]*|[^\w\s]", re.U)
+
+
+def visible_words(line: str) -> list[str]:
+    return _WORD.findall(same_marks(unicodedata.normalize("NFC", line)))
+
+
+def shared_prefix(one: str, other: str) -> int:
+    return next((n for n, (a, b) in enumerate(zip(one, other, strict=False)) if a != b),
+                min(len(one), len(other)))
+
+
+def ending_slices(word: str, limit: int, *, min_prefix: int = 2) -> list[str]:
+    return [word[-size:] for size in range(1, limit + 1) if len(word) - size >= min_prefix]
