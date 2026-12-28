@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
 from functools import lru_cache
@@ -166,6 +168,16 @@ def _slip(book: HeardForms, word: str, brings: dict[str, float]) -> dict[str, fl
         for kind, cost in _brings(book, form_key(right)).items():
             out[kind] = max(out.get(kind, -math.inf), cost - _SLIP)
     return out
+
+
+@contextmanager
+def as_written() -> Iterator[None]:
+    """What is read inside is taken as it was written."""
+    token = _CHOOSING.set(True)
+    try:
+        yield
+    finally:
+        _CHOOSING.reset(token)
 
 
 def apart(line: str) -> str:

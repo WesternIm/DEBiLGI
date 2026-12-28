@@ -94,6 +94,17 @@ def rarest(starts: set[str], texts: Sequence[str]) -> list[float]:
     return [sum(1 / there[start] for start in starts if start in text) for text in low]
 
 
+def at_hand(question: str, texts: Sequence[str]) -> list[int]:
+    """Which turns of a long talk are held in mind for a question, in their order: the last ones,
+    and of all the others those that have the most of its words. The others stay where they are
+    and come to mind when they are asked about."""
+    if len(texts) <= 2 * _MOST:
+        return list(range(len(texts)))
+    earlier = rarest(starts_of(question), texts[:-_MOST])
+    best = sorted(range(len(earlier)), key=lambda i: (-earlier[i], -i))[:_MOST]
+    return [*sorted(i for i in best if earlier[i]), *range(len(texts) - _MOST, len(texts))]
+
+
 def lines_of(texts: Sequence[str], question: str) -> list[str]:
     """What was told, sentence by sentence. Of a long talk, those lines that have most of the
     question by their letters, however long ago they were told, in the order they were told."""
@@ -384,4 +395,4 @@ def understood(line: str) -> bool:
     return all(word in held or may & set(_may_be(word)) for word in words_of(line))
 
 
-__all__ = ["best", "by_the_part", "lines_of", "marks", "perhaps", "understood", "words_of"]
+__all__ = ["at_hand", "best", "by_the_part", "lines_of", "marks", "perhaps", "understood", "words_of"]

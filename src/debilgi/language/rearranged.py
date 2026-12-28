@@ -64,13 +64,14 @@ def _orders(line: str) -> Iterator[str]:
     for put in re.finditer(r"\s*,\s*([^\W\d_]+(?:\s+же)?)\s*(?:,|$)", said):
         if put.start() and any("Prnt" in r.grammemes for r in _reads(put[1].split()[0])):
             rest = f"{said[:put.start()]} {said[put.end():].lstrip()}".strip()
-            yield f"{_large(put[1])}, {_small(rest)}{end}"
+            yield f"{_large(put[1])}, {small_start(rest)}{end}"
             if not _maybe(put[1]):
                 yield _large(rest) + end
     # «Кисти, как правило, не применяются»
     if (plain := _BY_THE_WAY.sub(" ", said).strip()) != said:
         yield _large(plain) + end
-    words = _small(said).split()  # (the first may come to stand inside: «осталось мало сиропа»)
+    # (the first may come to stand inside: «осталось мало сиропа»)
+    words = small_start(said).split()
     small = [w.casefold() for w in words]
     if any("," in w for w in words):
         return
@@ -119,7 +120,7 @@ def _doer_first(words: list[str], small: list[str]) -> Iterator[str]:
         if _is(doer[0], "preposition") or not any(map(_may_do, doer)) or (
                 stop < len(words) and not _is(words[stop], "preposition")):
             continue
-        inside = [_small(words[0]), *words[1:at]]
+        inside = [small_start(words[0]), *words[1:at]]
         yield " ".join([*doer, *words[at:after], *inside, *words[stop:]])
 
 
@@ -130,7 +131,7 @@ def _maybe(put: str) -> bool:
     return put.casefold() in _EPISTEMIC
 
 
-def _small(said: str) -> str:
+def small_start(said: str) -> str:
     """The first word as it stands inside a line: a name stays a name."""
     first = _WORD.match(said)
     if first is None or any({"Name", "Surn", "Geox"} & r.grammemes or not r.is_known

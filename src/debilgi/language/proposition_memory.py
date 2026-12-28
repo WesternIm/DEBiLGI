@@ -662,6 +662,7 @@ def fragment_answer(events: tuple[Event, ...], current: Event) -> tuple[str, obj
                                       evidence=(question.event_id, current.event_id))
 
 
+_LOOKING_BACK = 0.3  # so many seconds of a turn may go to messages not read yet
 _LONG_AGO = 16384  # so many earlier turns are looked through by their letters
 _LONG_AGO_READ = 32  # and so many of them are read
 
@@ -3358,9 +3359,12 @@ class PropositionMemory:
         return ({"event_id": event.event_id,
                  "payload_json": json.dumps(dict(payload), ensure_ascii=False)}, *rows[:limit-1])
 
-    async def own_lines(self, event: Event, *, current_prefix=None) -> tuple[tuple[str, str], ...]:
+    async def own_lines(
+        self, event: Event, *, current_prefix=None, about: str | None = None
+    ) -> tuple[tuple[str, str], ...]:
         """(``DEBILGI_THOUGHT_NUMBERS``) The last turns of the person in this channel, oldest
-        first: the same ones ``learned_meanings`` holds the records of."""
+        first: the same ones ``learned_meanings`` holds the records of; for a question (``about``),
+        those of them it needs."""
         if event.channel_id is None or event.actor_id is None:
             return ()
         rows = await self._database.fetchall(
@@ -3372,9 +3376,46 @@ class PropositionMemory:
              event.utc_timestamp.isoformat(), EventType.MESSAGE_CREATED.value,
              EventType.MESSAGE_REPLIED.value))
         rows = self._with_preceding_span(rows, event, current_prefix, 256)
-        return tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
+        told = tuple((row["event_id"], re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", str(
             payload.get("content") or ""))) for row in reversed(rows)
             if reading_budget.readable(payload := json.loads(row["payload_json"])))
+        if about is None:
+            return told
+        from debilgi.language.pointed import at_hand
+
+        return tuple(told[i] for i in at_hand(about, [text for _, text in told]))
+
+    async def lines_read(self, events, read) -> tuple[str, ...]:
+        """What each of these messages says, by ``read``, each read once and kept. Where a long
+        talk was never read (it came while the bot was away), the last of it is read first, and
+        what there is no time for is taken as it was written, till another time."""
+        from debilgi.language import run_together
+        from debilgi.language.heard_forms import heard
+
+        book = heard()
+        heard_with = str(book.built_at) if book is not None else ""
+        known = {row["event_id"]: row["text"] for row in await self._database.fetchall(
+            f"""SELECT event_id, text FROM language_read_lines WHERE heard_with = ?
+                AND event_id IN ({",".join("?" * len(events))})""",
+            (heard_with, *(e.event_id for e in events)))} if events else {}
+        until, new = reading_budget.monotonic() + _LOOKING_BACK, {}
+        for event in reversed(events):
+            if event.event_id in known:
+                continue
+            if reading_budget.monotonic() < until:
+                known[event.event_id] = new[event.event_id] = read(event)
+            else:
+                with run_together.as_written():
+                    known[event.event_id] = read(event)
+        if new:
+            async with self._database.transaction() as connection:
+                await connection.executemany(
+                    """INSERT INTO language_read_lines(event_id, heard_with, text)
+                       SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM events WHERE event_id = ?)
+                       ON CONFLICT(event_id) DO UPDATE SET
+                         heard_with = excluded.heard_with, text = excluded.text""",
+                    [(one, heard_with, text, one) for one, text in new.items()])
+        return tuple(known[event.event_id] for event in events)
 
     async def told_long_ago(self, event: Event, question: str) -> tuple[str, ...]:
         """(``DEBILGI_THOUGHT_BOARD``) What the person told here before the turns ``own_lines``
@@ -3735,9 +3776,8 @@ class PropositionMemory:
             ),
         )
         rows = self._with_preceding_span(rows, event, current_prefix, 512)
-        query_terms = set(content_lemmas(query))
-        ranked = []
-        for index, row in enumerate(rows):
+        told = []
+        for row in reversed(rows):
             payload = json.loads(row["payload_json"])
             if not reading_budget.readable(payload):
                 continue
@@ -3747,8 +3787,12 @@ class PropositionMemory:
             bot_id = payload.get("bot_user_id")
             if isinstance(bot_id, int):
                 text = text.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
-            overlap = len(query_terms & set(content_lemmas(text)))
-            ranked.append((overlap, -index, row["event_id"], text))
+            told.append((row["event_id"], text))
+        from debilgi.language.pointed import at_hand
+
+        query_terms = set(content_lemmas(query))
+        ranked = [(len(query_terms & set(content_lemmas(told[i][1]))), i, *told[i])
+                  for i in at_hand(query, [text for _, text in told])]
         ranked.sort(reverse=True)
         return tuple((event_id, text) for _, _, event_id, text in ranked[:64])
 

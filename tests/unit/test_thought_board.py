@@ -86,7 +86,7 @@ def test_what_was_told_long_ago_is_looked_through_as_well():
     talk = [LINE, *(f"Сегодня за окном шёл дождь номер {n}." for n in range(400))]
     lines = pointed.lines_of(talk, "Кто построил мельницу?")
     assert lines[0] == LINE and len(lines) <= pointed._MOST + 1
-    assert pointed.lines_of(talk[:50], "Кто построил мельницу?") == talk[:50]
+    assert pointed.lines_of(talk[:pointed._MOST], "Кто построил мельницу?") == talk[:pointed._MOST]
 
 
 @pytest.mark.parametrize("question, said, sure", [
@@ -106,3 +106,14 @@ def test_memory_has_a_voice_of_its_own(monkeypatch, question, said, sure):
         assert found is None
     else:
         assert told[found.line][slice(*found.span)] == said and found.sure is sure
+
+
+def test_a_piece_that_opened_its_line_is_small_inside_ours_and_a_name_is_not():
+    from debilgi.language.thought_board import Found
+
+    def inside(line, text):
+        return Found(0, line, text, 0.9, ("rules",)).inside
+
+    assert inside("В 1943 году решение отменили.", "В 1943 году") == "в 1943 году"
+    assert inside("Мария открыла дверь.", "Мария") == "Мария"
+    assert inside("Открыли её в Москве.", "в Москве") == "в Москве"

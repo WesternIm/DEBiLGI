@@ -639,7 +639,7 @@ class SafeMentionReplyService:
         try:
             with reading_budget.reading(reading_budget.Budget(
                     reading_budget.monotonic() + thought_board.LATE)):
-                told = await self._proposition_memory.own_lines(event)
+                told = await self._proposition_memory.own_lines(event, about=asked)
                 found = thought_board.look(asked, (
                     *await self._proposition_memory.told_long_ago(event, asked),
                     *(text for _, text in told)))
@@ -1108,8 +1108,15 @@ class SafeMentionReplyService:
                 and (t.target_id == event.actor_id)
             )
         )
-        messages = tuple(self._clean_content(t) for t in addressed)
-        consultation = self._recent_consultation_turns(addressed, limit=100)
+        from debilgi.language.pointed import at_hand
+
+        addressed = tuple(addressed[i] for i in at_hand(
+            prompt, [str(t.payload.get("content") or "") for t in addressed]))
+        messages = await self._said_in(addressed)
+        # who says it stands with it, for «я» and «ты» are not the same in both
+        consultation = tuple(
+            f"{'agent' if t.payload.get('author_is_bot') is True else 'user'}: {said}"
+            for t, said in zip(addressed, messages, strict=True) if said)
         state = replace(
             analyze_dialogue_state(prompt, messages, structure=event.meaning),
             exchange=exchange_from_events(turns, event),
@@ -1571,7 +1578,8 @@ class SafeMentionReplyService:
         from debilgi.language import asking, taught
 
         lines = [text for _, text in await self._proposition_memory.own_lines(
-            event, current_prefix=current_prefix)]
+            event, current_prefix=current_prefix,
+            about=str(event.payload.get("content") or ""))]
         asked = asking.heard(re.sub(r"<[@#:a][^>]*>|https?://\S+", " ", render_message_content(
             current_prefix.question if current_prefix is not None else
             str(event.payload.get("content") or ""), event.payload)).strip(),
@@ -1702,7 +1710,7 @@ class SafeMentionReplyService:
 
                 if thought_numbers_enabled() and "?" in context.written_prompt:
                     context = replace(context, own_lines=await self._proposition_memory.own_lines(
-                        event, **prefix_read))
+                        event, about=context.written_prompt, **prefix_read))
                     if thought_board_enabled():
                         context = replace(context, told_long_ago=(
                             await self._proposition_memory.told_long_ago(
@@ -3127,7 +3135,7 @@ class SafeMentionReplyService:
                 t.payload.get("author_is_bot")
                 and t.actor_id == event.payload.get("bot_user_id")
                 and t.target_id == event.actor_id))
-            messages = tuple(self._clean_content(t) for t in addressed)
+            messages = await self._said_in(addressed)
             from debilgi.language.reading_budget import readable
             if event.payload.get("unread_fragments") or not readable(event.payload):
                 await self._trace_step(event.event_id, stage="sleep_replay",
@@ -3422,19 +3430,10 @@ class SafeMentionReplyService:
             return None
         return await self._social_reactions.relation_state(event.guild_id, event.actor_id)
 
-    def _recent_consultation_turns(self, events: Iterable[Event], limit: int) -> tuple[str, ...]:
-        """Preserve speaker roles for deixis and cross-turn referents.
-
-        A plain list of strings makes ``я`` and ``ты`` ambiguous to an
-        external teacher.  The role prefix is metadata, not authored dialogue
-        and never enters the local response generator.
-        """
-        turns = [
-            f"{('agent' if item.payload.get('author_is_bot') is True else 'user')}: {text}"
-            for item in events
-            if (text := self._clean_content(item))
-        ]
-        return tuple(turns[-limit:])
+    async def _said_in(self, turns: tuple[Event, ...]) -> tuple[str, ...]:
+        if self._proposition_memory is None:
+            return tuple(map(self._clean_content, turns))
+        return await self._proposition_memory.lines_read(turns, self._clean_content)
 
     def _clean_content(self, event: Event) -> str:
         content = event.payload.get("content")

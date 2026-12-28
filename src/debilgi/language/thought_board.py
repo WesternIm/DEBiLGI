@@ -38,8 +38,15 @@ class Found:
     trust: float
     by: tuple[str, ...]
 
+    @property
+    def inside(self) -> str:
+        """The piece as it stands inside a line («в 1943 году», where it opened its own)."""
+        from debilgi.language.rearranged import small_start
+
+        return small_start(self.text) if self.source.lstrip().startswith(self.text) else self.text
+
     def said(self) -> str:
-        return (f"{'Наверное' if self.trust >= LIKELY else 'Может быть'}, {self.text}. "
+        return (f"{'Наверное' if self.trust >= LIKELY else 'Может быть'}, {self.inside}. "
                 f"Ты написал «{self.source.strip().rstrip('.!…')}».")
 
 

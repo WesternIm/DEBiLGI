@@ -3522,7 +3522,7 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         thought_board_enabled()) else None
     if board is not None and board.trust >= thought_board.MAYBE:
         line, clear = board.source, board.trust >= thought_board.LIKELY
-        piece = board.text
+        piece = board.inside
     elif found is None:
         return ()
     else:
