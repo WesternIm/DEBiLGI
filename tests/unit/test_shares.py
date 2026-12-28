@@ -136,4 +136,15 @@ def test_what_was_not_parted_equally_is_not_reckoned_so(asked):
 
 
 def test_equation_must_not_drop_an_unread_sign():
-    assert shares.answered("-2x = 8. Чему равен x?") is None
+    assert shares.answered("*2x = 8. Чему равен x?") is None
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ("-2x = 8. Чему равен x?", "x = -4"),
+    ("Чему равно -3 + 5?", "-3 + 5 = 2"),  # (it was 8: the minus was left out)
+    ("Чему равно (-3)^2?", "(-3)^2 = 9"),
+    ("Чему равно -2^2?", "-2^2 = -4"),
+    ("4/(9 - x) = -4. Чему равен x?", "x = 10"),
+])
+def test_a_number_below_nothing(asked, said):
+    assert shares.answered(asked) == said

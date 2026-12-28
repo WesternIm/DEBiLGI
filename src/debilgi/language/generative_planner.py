@@ -2940,7 +2940,17 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
     from debilgi.config import night_native_continue_enabled
     from debilgi.language import taught, thinking
     from debilgi.reckoning import abilities, ledgers, listed, on_table
+    from debilgi.reckoning.calls import put_in_full
     from debilgi.reckoning.written import answered, recalled
+
+    if (put := put_in_full(asked, own)) is not None:
+        # («f(x) = 2 * x + 1. Чему равно f(3)?» is «2 * 3 + 1», asked of f(3))
+        result = _in_signs(put.text, own, dialogue, hedge, clock_at=clock_at,
+                           calendar_zone=calendar_zone, anchored_clock=anchored_clock,
+                           temporal_checked=temporal_checked, receipt=receipt)
+        if receipt is not None and put.from_before:
+            receipt["source_only"] = False
+        return result and put.back(result)
 
     continuing = receipt is not None and night_native_continue_enabled()
 

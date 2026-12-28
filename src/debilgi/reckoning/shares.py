@@ -363,8 +363,11 @@ class Signs:
         elif _is_letter(token):
             node, at = Node(letter=token.text), at + 1
         else:
-            key, at = self._unknown(line, at)
-            if at >= len(line) or line[at].key == _SHUT or self._match(line, at, _BETWEEN):
+            # («-3»: what is known between two may stand before one, and is then to be learnt so)
+            between = self._match(line, at, _BETWEEN)
+            key, at = (between[0], between[2]) if between else self._unknown(line, at)
+            if not between and (at >= len(line) or line[at].key == _SHUT or self._match(
+                    line, at, _BETWEEN)):
                 self._note(new, key, _ALONE)
                 node = Node(name=key)
             else:
