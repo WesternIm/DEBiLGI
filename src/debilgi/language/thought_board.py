@@ -69,6 +69,11 @@ def trusted(name: str, trust: Mapping[str, tuple[int, int]]) -> float:
                 if set(known.split("+")) < said), default=0.0)
 
 
+def spoken(group: Sequence[Offer]) -> Offer:
+    """Whose piece is said of those that agree."""
+    return min(group, key=lambda o: (o.by != "rules", -o.ahead))
+
+
 def settle(offers: Sequence[Offer], lines: Sequence[str], trust) -> Found | None:
     """What stands best on the board. Of the pieces that agree, the one cut by the rules is said,
     for they cut the most exactly, or else that of the surest reader."""
@@ -80,7 +85,7 @@ def settle(offers: Sequence[Offer], lines: Sequence[str], trust) -> Found | None
     if best is None:
         return None
     worth, group = best
-    said = min(group, key=lambda o: (o.by != "rules", -o.ahead))
+    said = spoken(group)
     a, b = said.span
     return Found(said.line, lines[said.line], lines[said.line][a:b], worth, tuple(sorted({o.by for o in group})))
 
@@ -123,4 +128,4 @@ def look(question: str, texts: Sequence[str]) -> Found | None:
         and pointed.understood(some[found.line])) else None
 
 
-__all__ = ["Found", "Offer", "agreed", "look", "offers", "settle", "trusted", "who"]
+__all__ = ["Found", "Offer", "agreed", "look", "offers", "settle", "spoken", "trusted", "who"]

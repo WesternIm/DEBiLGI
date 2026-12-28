@@ -112,8 +112,11 @@ def main():
         near = pointed.best(question, lines)
         found = tb.offers(question, lines, near[0] if near else None)
         for group in tb.agreed(found):
-            counted.append(([[o.by, o.line, o.span, o.ahead] for o in group], all(o.line == k and o.span[0] < b and a < o.span[1]
-                                               for o in group)))
+            said = tb.spoken(group)
+            x, y = said.span
+            # (a piece that says much more than was asked, or a scrap of it, is no answer)
+            right = said.line == k and 2 * (min(b, y) - max(a, x)) >= (b - a + y - x) / 2
+            counted.append(([[o.by, o.line, o.span, o.ahead] for o in group], right))
     Path(f"{given.out}.part{given.part}").write_text(
         json.dumps(counted, ensure_ascii=False), "utf-8")
 
