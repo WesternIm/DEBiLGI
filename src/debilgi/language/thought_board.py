@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 LIKELY, MAYBE = 0.75, 0.5
+LATE = 1.0  # so many seconds are left to it when the time for the whole answer ran out
 LINES = 6  # so many lines are read closely, those that hold most of the question
 
 
@@ -36,6 +37,10 @@ class Found:
     text: str
     trust: float
     by: tuple[str, ...]
+
+    def said(self) -> str:
+        return (f"{'Наверное' if self.trust >= LIKELY else 'Может быть'}, {self.text}. "
+                f"Ты написал «{self.source.strip().rstrip('.!…')}».")
 
 
 def who(offers: Sequence[Offer]) -> str:

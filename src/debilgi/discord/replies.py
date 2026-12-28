@@ -616,11 +616,34 @@ class SafeMentionReplyService:
         except reading_budget.Unread:
             text = ("Не успел додумать до конца." if thinking.seconds() <= 0
                     else "Не получилось прочитать сообщение.")
-            return self._reading_notice(event, text)
+            return self._reading_notice(event, await self._from_the_board(event) or text)
         finally:
             if completion is not None:
                 completion.close()
             _REPLY_COMPLETION.reset(completion_token)
+
+    async def _from_the_board(self, event: Event) -> str | None:
+        """Time ran out before a whole answer was thought through: what lies on the board already
+        is still said. Only for a message the reader had its full time for."""
+        from debilgi.config import thought_board_enabled, thought_loose_enabled
+        from debilgi.language import thought_board
+
+        asked = str(event.payload.get("content") or "")
+        if not (thought_board_enabled() and thought_loose_enabled() and self._proposition_memory
+                ) or thinking.seconds() <= 0 or (
+                reading_budget.allowance(asked) < reading_budget.WINDOW):
+            return None
+        asked = re.sub(r"<[@#:a][^>]*>", " ", asked).strip()
+        if not asked.endswith("?"):
+            return None
+        try:
+            with reading_budget.reading(reading_budget.Budget(
+                    reading_budget.monotonic() + thought_board.LATE)):
+                told = await self._proposition_memory.own_lines(event)
+                found = thought_board.look(asked, [text for _, text in told])
+        except reading_budget.Unread:
+            return None
+        return found.said() if found is not None and found.trust >= thought_board.MAYBE else None
 
     def _reading_notice(self, event: Event, text: str) -> PreparedReply | None:
         if (not self.enabled or event.payload.get("bot_mentioned") is not True

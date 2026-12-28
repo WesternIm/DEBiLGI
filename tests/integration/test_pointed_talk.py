@@ -51,3 +51,24 @@ async def test_the_place_is_shown_as_it_was_written(tmp_path):
 async def test_nothing_is_shown(tmp_path, talk):
     answer = await said(tmp_path, *talk)
     assert answer is None or "написал" not in answer
+
+
+@pytest.mark.parametrize("on, asked, told", [
+    ("1", "Кто поставил старую мельницу?", "Ерофей Лапшин"),
+    ("1", "Сколько стоит билет в театр?", None),  # it was not told of
+    ("", "Кто поставил старую мельницу?", None),
+])
+async def test_what_the_board_holds_is_said_when_time_ran_out(tmp_path, monkeypatch, on, asked, told):
+    from debilgi.discord.replies import SafeMentionReplyService
+    from debilgi.language.reading_budget import Unread
+
+    monkeypatch.setenv("DEBILGI_THOUGHT_BOARD", on)
+
+    async def late(*_given, **_named):
+        raise Unread
+
+    async with harness.OfflineChat(tmp_path / "late.sqlite3") as chat:
+        await chat.say(MILL, reply=False)
+        monkeypatch.setattr(SafeMentionReplyService, "_prepare_guaranteed_reply", late)
+        answer = await chat.say(asked, reply=False)
+    assert told in answer if told else answer == "Не получилось прочитать сообщение."
