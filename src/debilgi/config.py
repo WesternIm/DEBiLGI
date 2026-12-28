@@ -562,25 +562,25 @@ def thought_board_enabled() -> bool:
 
 def thought_board_address_enabled() -> bool:
     """Experimental source occurrence custody, independent opt-in."""
-    return os.environ.get("DEBILGI_THOUGHT_BOARD_ADDRESS", "").strip().lower() in {
+    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_ADDRESS", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 
 def thought_board_rebuild_enabled() -> bool:
     """Track surviving source occurrences through native clause and fold views."""
-    return os.environ.get("DEBILGI_THOUGHT_BOARD_REBUILD", "").strip().lower() in {
+    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_REBUILD", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 
 def thought_board_role_enabled() -> bool:
     """Opt-in local role verification on the experimental board."""
-    return os.environ.get("DEBILGI_THOUGHT_BOARD_ROLE", "").strip().lower() in {
+    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_ROLE", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 
 def thought_board_alternatives_enabled() -> bool:
     """Opt-in constrained native morphological alternative exploration."""
-    return os.environ.get("DEBILGI_THOUGHT_BOARD_ALTERNATIVES", "").strip().lower() in {
+    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_ALTERNATIVES", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 

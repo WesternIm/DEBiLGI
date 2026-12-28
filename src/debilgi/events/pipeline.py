@@ -129,6 +129,11 @@ class EventPipeline:
                                              if board.source_text.startswith(prefix)), "")
         return budget
 
+    def observed_board(self, event_id: str):
+        """Retained non-assertive read of an actual completed observation."""
+        budget = self._readings.get(event_id)
+        return budget.board if budget is not None and self._ready.get(event_id) else None
+
     async def publish(self, event: Event) -> bool:
         self._ready.pop(event.event_id, None)
         self._completed.pop(event.event_id, None)
