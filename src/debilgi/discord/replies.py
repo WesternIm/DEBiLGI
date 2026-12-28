@@ -2797,27 +2797,6 @@ class SafeMentionReplyService:
                else {}),
         )
         decision = await self._with_opener(event, context.prompt, decision, proposals, context)
-        # Verified and ordinary answers always take precedence. Only a native
-        # epistemic limit or failure can open the non-assertive board route.
-        if (remember and not hostile and not spent_patience and repair is None
-                and not requested_options
-                and mode_decision.reason in {"query_has_no_supported_fact",
-                    "unsupported_query_construction", "query_not_executed",
-                    "no_observed_social_form"}
-                and (decision.winner is None or
-                     decision.winner.metadata.get("communicative_status") == "express_limit" or
-                     decision.winner.metadata.get("epistemic_query") is not None)):
-            from debilgi.language.board_answer import tentative_answer
-
-            board_reply = await tentative_answer(event, context, self._proposition_memory)
-            if board_reply is not None:
-                text, receipt = board_reply
-                await self._trace_step(event.event_id, stage="selection",
-                    component="board_answer", status="selected",
-                    summary="tentative sourced board role, not a claim", details=receipt)
-                self._arbitration_decisions.pop(event.event_id, None)
-                self._remember_candidate_source(event.event_id, "board_hypothesis")
-                return text
         if decision.winner is not None and selection is not None:
             key = decision.winner.metadata.get("intention_plan_key")
             final_proposal = next((p for p in proposals if p.plan.key == key), None)

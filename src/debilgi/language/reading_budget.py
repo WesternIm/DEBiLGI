@@ -125,25 +125,12 @@ class Budget:
     until: float
     rejected: bool = False
     allow_shared_lessons: bool = False
-    board: object | None = None
 
     @classmethod
     def start(cls, text):
         now = monotonic()
         duration = min(allowance(text), thinking.seconds())
-        from debilgi.config import (thought_board_enabled, thought_board_address_enabled,
-                                    thought_board_rebuild_enabled, thought_board_role_enabled,
-                                    thought_board_alternatives_enabled)
-
-        board = None
-        if thought_board_enabled():
-            from debilgi.language.thought_board import ThoughtBoard
-
-            board = ThoughtBoard(text, addressing=thought_board_address_enabled(),
-                                 rebuilding=thought_board_rebuild_enabled(),
-                                 reviewing=thought_board_role_enabled(),
-                                 exploring=thought_board_alternatives_enabled())
-        return cls(now + duration, duration <= 0, duration == WINDOW, board)
+        return cls(now + duration, duration <= 0, duration == WINDOW)
 
     def exhausted(self):
         if monotonic() >= self.until:
@@ -162,11 +149,6 @@ def reading(budget):
             yield
     finally:
         _ACTIVE.reset(token)
-
-
-def current_board():
-    budget = _ACTIVE.get()
-    return budget.board if budget is not None else None
 
 
 def check():

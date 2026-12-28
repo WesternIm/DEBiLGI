@@ -118,21 +118,7 @@ class EventPipeline:
         budget = self._readings.get(event.event_id) or self._reading_limit(
             str(event.payload.get("content", ""))
         )
-        if budget is not None and budget.board is not None:
-            board = budget.board
-            board.source_event_id = event.event_id
-            board.source_eligible = not bool(event.payload.get("original_content")) and not (
-                event.payload.get("author_is_bot"))
-            bot_id = event.payload.get("bot_user_id")
-            if isinstance(bot_id, int):
-                board.address_prefix = next((prefix for prefix in (f"<@{bot_id}>", f"<@!{bot_id}>")
-                                             if board.source_text.startswith(prefix)), "")
         return budget
-
-    def observed_board(self, event_id: str):
-        """Retained non-assertive read of an actual completed observation."""
-        budget = self._readings.get(event_id)
-        return budget.board if budget is not None and self._ready.get(event_id) else None
 
     async def publish(self, event: Event) -> bool:
         self._ready.pop(event.event_id, None)

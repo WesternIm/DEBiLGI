@@ -35,24 +35,8 @@ def sound(thoughts, text: str, seen_from=None) -> tuple:
     thoughts = tuple(_whose_or_how_many(settled(t), text) for t in thoughts)
     faced = tuple(map(seen_from, thoughts)) if seen_from is not None else thoughts
     faced = tuple(map(_with_its_pronoun, faced))
-    from debilgi.language.reading_budget import current_board
-
-    board = current_board()
-    kept = []
-    for t, said in zip(thoughts, faced, strict=True):
-        reasons = doubts(said, text, faced)
-        if not reasons:
-            kept.append(_none_of(t, text))
-        elif board is not None and reasons == ("unknown_doing",):
-            # The other roles were not vetoed, but neither that nor an
-            # unknown name constitutes a confirmed proposition. Keep this
-            # interpretation on the board, away from fact-compatible output.
-            board.consider(text, said, tuple(_unknown_doings(said)))
-        elif board is not None and board.reviewing:
-            board.consider_role(text, said, reasons, doubts, faced)
-        if reasons and board is not None and board.exploring:
-            board.queue_alternatives(text, said, reasons)
-    return tuple(kept)
+    return tuple(_none_of(t, text) for t, said in zip(thoughts, faced, strict=True)
+                 if not any(doubts(said, text, faced)))
 
 
 def _whose_or_how_many(thought, text: str):

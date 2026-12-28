@@ -69,10 +69,7 @@ class ReplyWorkflow:
         lookup = getattr(self._pipeline, "reading_budget_for", None)
         budget = lookup(event) if lookup else None
         if bot_addressed:
-            from debilgi.language.board_answer import observing_boards
-
-            with reading_budget.reading(budget), observing_boards(
-                    getattr(self._pipeline, "observed_board", None)):
+            with reading_budget.reading(budget):
                 prepared = await self._reply_service.prepare_guaranteed_reply(
                     event, upstream_failure=upstream_failure,
                 )

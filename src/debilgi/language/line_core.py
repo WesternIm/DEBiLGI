@@ -282,10 +282,6 @@ def folded(text: str, structure, sure_only: bool = True):
     short = short[:1].upper() + short[1:]
     if not all(marks):
         return None
-    from debilgi.language.reading_budget import current_board
-
-    if (board := current_board()) is not None and board.rebuilding:
-        board.register_derived(text, short)
     return short, tuple(marks), tuple(before)
 
 

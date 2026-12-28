@@ -10,13 +10,14 @@
 | `book.asks.json` | о чём люди обычно спрашивают | 274 773 |
 | `book.signs.json` | какими словами хвалят и ругают | 426 376 |
 | `book.roles.json` | по каким приметам видно, кто что делает, и в чём люди ошибаются на письме | 60 000 |
+| `book.reader.json.gz` | сколько стоит каждая примета, по которой находят ответ в тексте, какие слова спрашивают и чьему согласию сколько верить | 835 вопросов к текстам |
 | `book.looks.json` | какие знаки похожи на какие буквы, по их рисунку в открытых шрифтах | нет |
 | `book.tongues.tsv` | урок других языков: одни и те же простые фразы рядом, по столбцу на язык | 209 фраз, написаны для урока, казахский и турецкий никем пока не проверены |
 | `measured/measures.txt`, `measured/calendar.txt` | сколько малого в большом (в часе 60 минут) и что за чем идёт (дни, месяцы); простые строки, можно дописывать | нет |
 | `measured/boxes.txt` | сколько входит в кубик с такой-то стороной (в кубик 10 см входит 1 литр) | нет |
 
 Собрано только из открытых наборов: Toloka Persona Chat Rus и Den4ikAI/russian_dialogues_2 (реплики
-из Telegram). Чата сервера, где живёт бот, тут нет.
+из Telegram), а книга чтеца из XQuAD (CC BY-SA 4.0): самих вопросов и ответов в ней нет. Чата сервера, где живёт бот, тут нет.
 
 Бот эти файлы только читает. Как собрать новые: `scripts/offline/forms_book.py`,
-`scripts/offline/asks_book.py`, `scripts/offline/roles_book.py`, `scripts/offline/looks_book.py`, `python -m debilgi.cognition.word_weight`.
+`scripts/offline/asks_book.py`, `scripts/offline/roles_book.py`, `scripts/offline/looks_book.py`, `scripts/offline/reader_book.py`, `python -m debilgi.cognition.word_weight`.

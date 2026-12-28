@@ -3508,17 +3508,25 @@ def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
 def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_LOOSE``) «Ты писал: «…».»: nothing understood answers, but the place in
     what they told where this stands is clear, and it is shown as it was written."""
-    from debilgi.config import thought_loose_enabled
-    from debilgi.language import pointed
+    from debilgi.config import thought_board_enabled, thought_loose_enabled
+    from debilgi.language import pointed, thought_board
 
     asked = (context.written_prompt or context.prompt).strip()
     if not thought_loose_enabled() or not asked.endswith("?") or (
             context.claim_result is not None and context.claim_result.status == "Known"):
         return ()
-    found = pointed.perhaps(asked, [text for _, text in context.own_lines])
-    if found is None:
+    told_here = [text for _, text in context.own_lines]
+    found = pointed.perhaps(asked, told_here)
+    board = thought_board.look(asked, told_here) if thought_board_enabled() else None
+    if board is not None and board.trust >= thought_board.MAYBE:
+        line, clear = board.source, board.trust >= thought_board.LIKELY
+        piece = board.text
+    elif found is None:
         return ()
-    line, clear = found
+    else:
+        line, clear = found
+        # (where all were asked and no one is to be trusted, only the place is shown)
+        piece = pointed.piece(asked, line) if board is None else None
     at = next((event for event, text in context.own_lines if line in text), "told")
     from debilgi.reckoning.written import as_answer
 
@@ -3530,7 +3538,7 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     claim = told(f"Точно не знаю. Ты написал {shown}." if clear else (
         f"Точно не знаю. Может быть, ответ тут: {shown}."))
     plan = MessagePlan(goal, claim)
-    if (piece := pointed.piece(asked, line)) is not None:
+    if piece is not None:
         # («Наверное, в 1968 году. Ты написал «…».»; where the place is only likely, less sure)
         claim = told(f"Ты написал {shown}.")
         unsure = _unsure_word(context).capitalize() if clear else "Может быть"

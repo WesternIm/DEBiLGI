@@ -24,7 +24,7 @@ _KIN = 0.6
 _BEFORE = 0.5
 COVER, LEAD = 0.4, 0.2  # on texts others wrote questions to: right about 14 times of 15
 MAYBE_COVER, MAYBE_LEAD = 0.3, 0.1  # and so five times of six
-_LONG = 7
+LONG = 7
 _MOST = 120  # so many of the sentences told last are looked through
 
 
@@ -81,45 +81,48 @@ def _in_it(word: str, line: Counter) -> float:
     return 0.0
 
 
-def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None:
-    """(which line, how much of the question stands in it, how far ahead of the next one)."""
+def lines_of(texts: Sequence[str]) -> list[str]:
+    """What was told, sentence by sentence, the last of it."""
+    from debilgi.language.unread_parts import sentences_of
+
+    return [one for text in texts for one in sentences_of(text) if one and "?" not in one][-_MOST:]
+
+
+def marks(question: str, lines: Sequence[str]) -> list[float]:
+    """How much of the question stands in each line; empty when it is in none or asks too little."""
     asked = list(dict.fromkeys(words_of(question)))
     told = [Counter(words_of(line)) for line in lines]
     if len(asked) < 2 or not told:
-        return None
+        return []
     worth = {word: _rare(word, told) for word in asked}
     if not (whole := sum(worth.values())):
-        return None
-    marks = []
+        return []
+    found = []
     for at, line in enumerate(told):
         before = told[at - 1] if at else Counter()
-        marks.append(sum(worth[word] * max(_in_it(word, line), _BEFORE * _in_it(word, before))
+        found.append(sum(worth[word] * max(_in_it(word, line), _BEFORE * _in_it(word, before))
                          for word in asked) / whole)
-    at = max(range(len(marks)), key=marks.__getitem__)
-    if not any(_in_it(word, told[at]) for word in asked):
+    top = max(range(len(found)), key=found.__getitem__)
+    return found if any(_in_it(word, told[top]) for word in asked) else []
+
+
+def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None:
+    """(which line, how much of the question stands in it, how far ahead of the next one)."""
+    if not (found := marks(question, lines)):
         return None
-    next_one = max((m for i, m in enumerate(marks) if i != at), default=0.0)
-    return at, marks[at], marks[at] - next_one
-
-
-def place(question: str, texts: Sequence[str]) -> str | None:
-    """The one sentence told before where the question is clearly about, if it was not understood
-    whole: what was, is answered or not known by what it says."""
-    found = perhaps(question, texts)
-    return found[0] if found is not None and found[1] else None
+    at = max(range(len(found)), key=found.__getitem__)
+    return at, found[at], found[at] - max((m for i, m in enumerate(found) if i != at), default=0.0)
 
 
 def perhaps(question: str, texts: Sequence[str]) -> tuple[str, bool] | None:
     """(the sentence the question is about, whether that is clear or only likely)."""
-    from debilgi.language.unread_parts import sentences_of
-
-    lines = [one for text in texts for one in sentences_of(text) if one and "?" not in one][-_MOST:]
+    lines = lines_of(texts)
     found = best(question, lines)
     if found is None or found[1] < MAYBE_COVER or found[2] < MAYBE_LEAD:
         return None
     line, clear = lines[found[0]], found[1] >= COVER and found[2] >= LEAD
     # a short one said all it says; in a long one what is asked may be said in other words
-    whole, long = understood(line), len(words_of(line)) >= _LONG
+    whole, long = understood(line), len(words_of(line)) >= LONG
     if whole and not (clear and long) or not clear and not long:
         return None
     return line, clear and not whole
@@ -357,4 +360,4 @@ def understood(line: str) -> bool:
     return all(word in held or may & set(_may_be(word)) for word in words_of(line))
 
 
-__all__ = ["best", "by_the_part", "perhaps", "place", "understood", "words_of"]
+__all__ = ["best", "by_the_part", "lines_of", "marks", "perhaps", "understood", "words_of"]

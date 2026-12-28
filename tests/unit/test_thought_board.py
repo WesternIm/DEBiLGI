@@ -1,0 +1,80 @@
+"""One board: everyone puts what they found, and what they agree on is trusted as it was counted."""
+
+import pytest
+
+from debilgi.config import THOUGHT_FLAGS
+from debilgi.language import learnt_reader as lr
+from debilgi.language import thought_board as tb
+
+LINE = "Купец Ерофей Лапшин построил мельницу в 1874 году."
+TRUST = {"rules": (5, 10), "beside": (2, 10), "beside+rules": (9, 10), "beside!": (6, 10)}
+
+
+def at(piece):
+    return LINE.index(piece), LINE.index(piece) + len(piece)
+
+
+def test_those_who_agree_are_trusted_more_than_one_who_does_not():
+    found = tb.settle([tb.Offer("rules", 0, at("Ерофей Лапшин")), tb.Offer("parts", 0, at("1874")),
+                       tb.Offer("beside", 0, at("Лапшин"), 0.3)], [LINE], TRUST)
+    assert (found.text, found.by) == ("Ерофей Лапшин", ("beside", "rules"))
+    assert found.trust == pytest.approx(10 / 12)
+
+
+def test_the_same_words_in_another_line_are_no_agreement():
+    offers = [tb.Offer("rules", 0, at("Лапшин")), tb.Offer("beside", 1, at("Лапшин"))]
+    assert [len(group) for group in tb.agreed(offers)] == [1, 1]
+
+
+def test_an_agreement_never_counted_is_worth_its_best_known_part():
+    assert tb.trusted("beside!+new", TRUST) == pytest.approx(7 / 12)
+    assert tb.trusted("new", TRUST) == 0.0
+    assert tb.settle([], [LINE], TRUST) is None
+
+
+def taught():
+    """Who and when, taught by a few lines about others."""
+    names = ("Иван", "Пётр", "Семён", "Глеб", "Фёдор", "Матвей")
+    some = []
+    for i, name in enumerate(names):
+        told = f"{name} открыл лавку в {1801 + 7 * i} году."
+        line = lr.seen(told)
+        some += [(lr.seen("Кто открыл лавку?"), [line], {(0, 0)}),
+                 (lr.seen("Когда открыли лавку?"), [line], {(0, 4)})]
+    readers = {}
+    for eyes in lr.EYES:
+        one = lr.Taught(eyes)
+        for _ in range(4):
+            for example in some:
+                one.see(*example)
+        readers[eyes] = one.done()
+    return lr.Book(readers, lr.taught_edge([(lines[0], {n for _, n in answer})
+                                            for _, lines, answer in some]),
+                   {"beside+parts": (9, 10)}, {},
+                   lr.asking([q for q, _, _ in some], [ls[0] for _, ls, _ in some]))
+
+
+def test_what_was_taught_holds_for_words_never_seen(tmp_path):
+    told = "Захар открыл школу в 1911 году."
+    book = taught()
+    book.write(tmp_path / "book.json.gz")
+    for one in (book, lr._read(tmp_path / "book.json.gz")):
+        for question, piece in (("Кто открыл школу?", "Захар"), ("Когда открыли школу?", "1911")):
+            assert {told[a:b] for _, _, (a, b), _ in one.offers(question, [told])} == {piece}
+        assert one.wants_a_piece("Кто открыл школу?")
+        assert not one.wants_a_piece("Захар открыл школу?")
+
+
+@pytest.mark.parametrize("told, question, silent", [
+    ("Вася ел суп.", "Кто ел кашу в театре?", True),  # a short line has said all it says
+    ("Вася ел суп.", "Сколько стоит билет в театр?", True),  # it was not told of
+])
+def test_nothing_is_found_where_nothing_was_told(monkeypatch, told, question, silent):
+    for flag in THOUGHT_FLAGS:
+        monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
+    assert (tb.look(question, [told]) is None) is silent
+
+
+def test_without_the_book_the_board_is_empty(monkeypatch):
+    monkeypatch.setattr(lr, "book", lambda: None)
+    assert tb.look("Кто построил мельницу?", [LINE]) is None

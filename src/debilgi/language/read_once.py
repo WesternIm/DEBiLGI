@@ -61,10 +61,6 @@ def read_once(read: Callable) -> Callable:
         reading_budget.check()
         try:
             key = (text, tuple(sorted(named.items())), _supposed(), _settings())
-            # The native read has one additional output on an experimental board.
-            # A result memoized for another source/observation cannot replay it.
-            if (board := reading_budget.current_board()) is not None:
-                key += (_Same(board),)
             hash(key)
         except TypeError:
             return read(text, **named)

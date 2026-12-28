@@ -555,32 +555,10 @@ def thought_apart_enabled() -> bool:
 
 
 def thought_board_enabled() -> bool:
-    """Keep unknown-name event candidates on the current reading board, not as facts."""
+    """``DEBILGI_THOUGHT_BOARD=1``: everyone who can find an answer in what was told puts it on one
+    board, and what they agree on is said as far as such an agreement is to be trusted. Needs the
+    book ``book.reader.json.gz``; off or without it the rules alone look for the piece."""
     return os.environ.get("DEBILGI_THOUGHT_BOARD", "").strip().lower() in {
-        "1", "true", "yes", "on"}
-
-
-def thought_board_address_enabled() -> bool:
-    """Experimental source occurrence custody, independent opt-in."""
-    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_ADDRESS", "").strip().lower() in {
-        "1", "true", "yes", "on"}
-
-
-def thought_board_rebuild_enabled() -> bool:
-    """Track surviving source occurrences through native clause and fold views."""
-    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_REBUILD", "").strip().lower() in {
-        "1", "true", "yes", "on"}
-
-
-def thought_board_role_enabled() -> bool:
-    """Opt-in local role verification on the experimental board."""
-    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_ROLE", "").strip().lower() in {
-        "1", "true", "yes", "on"}
-
-
-def thought_board_alternatives_enabled() -> bool:
-    """Opt-in constrained native morphological alternative exploration."""
-    return thought_board_enabled() or os.environ.get("DEBILGI_THOUGHT_BOARD_ALTERNATIVES", "").strip().lower() in {
         "1", "true", "yes", "on"}
 
 
@@ -755,8 +733,7 @@ THOUGHT_FLAGS = (
 )
 # still being tried: ``DEBILGI_THOUGHT=all`` leaves these off, each is turned on by its own name
 THOUGHT_EXPERIMENTS = (
-    "BOARD", "BOARD_ADDRESS", "BOARD_ALTERNATIVES", "BOARD_REBUILD", "BOARD_ROLE", "EVENT_HOLE",
-    "TURN_SCOPE",
+    "BOARD", "EVENT_HOLE", "TURN_SCOPE",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
