@@ -148,3 +148,40 @@ def test_equation_must_not_drop_an_unread_sign():
 ])
 def test_a_number_below_nothing(asked, said):
     assert shares.answered(asked) == said
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ("Какой остаток от деления 29 на 8?", "остаток от деления 29 на 8 = 5"),
+    ("29 mod 8 = ?", "29 mod 8 = 5"),
+    ("Чему равно НОД(48, 36)?", "НОД(48, 36) = 12"),
+    ("НОК чисел 6 и 10?", "НОК чисел 6 и 10 = 30"),
+    ("Чему равно |-7|?", "модуль (-7) = 7"),
+    ("Чему равно abs(3 - 11)?", "abs(3 - 11) = 8"),
+    ("Чему равно 6!?", "6! = 720"),
+    ("Чему равно log5(125)?", "log5(125) = 3"),
+    ("Чему равен логарифм 81 по основанию 3?", "логарифм 81 по основанию 3 = 4"),
+    ("Чему равно 3/4 : 1/2?", "(3/4) / (1/2) = 3/2"),
+    ("Чему равно 1 1/2 + 2?", "(1 + 1/2) + 2 = 7/2"),
+    ("Сократи дробь 14/21?", "14/21 = 2/3"),
+    ("Чему равна медиана чисел 8, 1, 3?", "3"),
+    ("Найди размах чисел 8, 1, 3?", "8 - 1 = 7"),
+    ("Найди среднее чисел 2, 4, 9?", "(2 + 4 + 9) / 3 = 5"),
+])
+def test_deeds_that_come_of_many_steps(asked, said):
+    assert shares.answered(asked) == said
+
+
+def test_a_long_number_is_whole():
+    import math
+
+    said = shares.answered("Чему равно 120!?")
+    assert said == f"120! = {math.factorial(120)}"
+
+
+@pytest.mark.parametrize("asked", [
+    "Какая мода чисел 1, 5, 5?",  # (not the median of them)
+    "Найди дисперсию чисел 1, 5, 6",
+    "Мне уже 20!",
+])
+def test_a_name_nobody_taught_gets_no_answer(asked):
+    assert shares.answered(asked) is None

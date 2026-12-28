@@ -39,11 +39,13 @@ _TOKEN = re.compile(
     r"|(?P<word>[^\W\d_²³]+(?:-[^\W\d_]+)*)|(?P<sign>\S)")
 _SPELLED = {"×": "*", "·": "*", "∙": "*", "÷": "/", "−": "-", "–": "-", "—": "-"}
 _ALONE, _BEFORE, _AFTER, _BETWEEN = "alone", "before", "after", "between"
+_OF_TWO = "of two"  # («остаток от деления 17 на 5», «НОД(12, 18)»: words before, words between)
+_SO_MANY = "n!"  # («5!» and no cry)
 _SILENT = ("",)
 _OPEN, _SHUT, _SAME = "(", ")", "="
 _STOPS = frozenset(".,;:?!…«»\"\n")
 _FAR = 100  # a sign that always has the same other number: up to this it is looked for
-_HUGE = 10 ** 15
+_HUGE = 10 ** 400  # (of memory, not of what is known)
 _SURE = 3.0  # so many times likelier than that something else is asked
 _MAY = 0.2
 NOTHING = "-"
@@ -154,6 +156,33 @@ def _ways() -> tuple[Way, ...]:
 
 
 SIGN_WAYS = _ways()
+
+
+def _whole(*numbers) -> bool:
+    return all(n == int(n) for n in numbers)
+
+
+def _is_raised_to(a, b):
+    """The other side of ``_power``: not what was raised, but how many times."""
+    if a <= 0 or b <= 0 or b == 1:
+        return None
+    return next((Fraction(n) for k in range(65) for n in (k, -k) if Fraction(b) ** n == a), None)
+
+
+def _in_a_row(a, _):
+    """All from one to it, times one another."""
+    return Fraction(math.factorial(int(a))) if a >= 0 and _whole(a) and a <= 200 else None
+
+
+# deeds that come of those above by many steps. Their names are not told: a word or a sign gets one
+# of them from the lines of the lesson, as any other. They are not turned round for an unknown.
+MORE_WAYS = tuple(Way(do, "more", None, do) for do in (
+    lambda a, b: a - b * (a // b) if b > 0 else None,  # what is left
+    lambda a, b: Fraction(a // b) if b > 0 else None,  # how many whole times
+    lambda a, b: Fraction(math.gcd(int(a), int(b))) if _whole(a, b) and a > 0 and b > 0 else None,
+    lambda a, b: Fraction(math.lcm(int(a), int(b))) if _whole(a, b) and a > 0 and b > 0 else None,
+    max, min, _is_raised_to,
+    lambda a, _: abs(a), _in_a_row))
 ASKED_WAYS = SIGN_WAYS[:-2]  # what people do with numbers told in words
 
 
@@ -255,6 +284,10 @@ def tokens(text: str) -> list[Token]:
                 said) > 1 else said.casefold(), start, end, many))
         else:
             sign = _SPELLED.get(said, said)
+            by = text[start - 1:start]
+            if sign == "!" and (by.isdecimal() or by == ")") and re.match(
+                    r"\s*[-+*/^?=)×·]", text[end:]):
+                sign = _SO_MANY
             found.append(Token("sign", sign, sign, start, end))
     return found
 
@@ -269,6 +302,7 @@ class Signs:
     known: dict[tuple[tuple[str, ...], str], Sign] = field(default_factory=dict)
     first: dict[tuple[tuple[str, ...], tuple[str, ...]], str] = field(default_factory=dict)
     left_of: dict[tuple[str, ...], set[str]] = field(default_factory=lambda: defaultdict(set))
+    pairs: list = field(default_factory=list)  # words of ``_OF_TWO``, the longest first
     beside: set = field(default_factory=set)  # (a sign between, one right after its number)
     turns: Turns = field(default_factory=lambda: Turns(SIGN_WAYS))
 
@@ -318,7 +352,7 @@ class Signs:
     def _idle(self, key) -> bool:
         """A word before a number that changes nothing in it."""
         sign = self.known[key, _BEFORE]
-        return all(sign(Fraction(n)) == n for n in (2, 5, Fraction(1, 3)))
+        return all(sign(Fraction(n)) == n for n in (2, 5, Fraction(1, 3), -3))
 
     def _starts(self, line, at: int) -> bool:
         token = line[at]
@@ -340,11 +374,47 @@ class Signs:
                 raise NotKnown(" ".join(key))
             new[key, place] = None
 
+    def _of_two(self, line, at: int) -> tuple[Node, int] | None:
+        """«НОД чисел 12 и 18», «НОД(12, 18)», «log2(8)»."""
+        for (before, between) in self.pairs:
+            if tuple(t.key for t in line[at:at + len(before)]) != before:
+                continue
+            closed = between[0] in {",", ";"}
+            to, one = at + len(before) + closed, self._level if closed else self._one
+            try:
+                left, to = self._inside(line, to, between[0]) if closed else one(line, to, None)
+                if between != _SILENT:
+                    if tuple(t.key for t in line[to:to + len(between)]) != between:
+                        continue
+                    to += len(between)
+                right, to = one(line, to, None)
+            except NotKnown:
+                continue
+            if closed:
+                if to >= len(line) or line[to].key != _SHUT:
+                    continue
+                to += 1
+            return Node(sign=(before, between), place=_OF_TWO, left=left, right=right,
+                        closed=True), to
+        return None
+
+    def _inside(self, line, at: int, stop: str) -> tuple[Node, int]:
+        """A level that ends at a comma of its own."""
+        depth, end = 0, at
+        while end < len(line) and (depth or line[end].key != stop):
+            depth += {_OPEN: 1, _SHUT: -1}.get(line[end].key, 0)
+            if depth < 0:
+                break
+            end += 1
+        return self.tree(line[at:end]), end
+
     def _one(self, line, at: int, new) -> tuple[Node, int]:
         if at >= len(line):
             raise NotKnown("end")
         token = line[at]
-        if token.key == _OPEN:
+        if token.kind != "num" and (two := self._of_two(line, at)):
+            node, at = two
+        elif token.key == _OPEN:
             node, at = self._level(line, at + 1, new)
             if at >= len(line):
                 raise NotKnown(_OPEN)
@@ -420,7 +490,11 @@ class Signs:
             return sign and sign.value
         sign = (trying or {}).get((node.sign, node.place)) or self.known[node.sign, node.place]
         left = self.worth(node.left, given, trying)
-        if node.place != _BETWEEN:
+        if node.place == _OF_TWO:
+            right = self.worth(node.right, given, trying)
+            sides = (right, left) if sign.on_left else (left, right)
+            found = None if None in sides else sign.way(*sides)
+        elif node.place != _BETWEEN:
             found = sign(left)
         else:
             if trying is None and not self._shown_so(node):
@@ -471,6 +545,7 @@ class Signs:
                 self.known[what] = sign
             self._settle(rows)
         self._settle(rows)
+        self._learn_of_two(rows)
         for sides in rows:
             try:
                 for side in sides:
@@ -492,12 +567,44 @@ class Signs:
                       if (v := self.worth(side, None, {})) is not None}
             return next((s for v in values if true(s := Sign(place, value=v))), None)
         if place == _BETWEEN:
-            fit = [s for w in SIGN_WAYS if true(s := Sign(place, w))]
+            fit = [s for w in SIGN_WAYS if true(s := Sign(place, w))] or [
+                s for w in MORE_WAYS if true(s := Sign(place, w))]
             return fit[0] if len(fit) == 1 else None
         if len(lines) < 2:
             return None  # one line would do with many a number
-        return next((s for other in range(_FAR + 1) for w in SIGN_WAYS for on_left in (False, True)
+        return next((s for ways in (SIGN_WAYS, MORE_WAYS) for other in range(_FAR + 1)
+                     for w in ways for on_left in (False, True)
                      if true(s := Sign(place, w, Fraction(other), on_left))), None)
+
+    def _learn_of_two(self, rows) -> None:
+        """Lines of words, a number, words and a number: what the words do with the two."""
+        shown: dict[tuple, list] = defaultdict(list)
+        for left, right in rows:
+            at = [n for n, t in enumerate(left) if t.kind == "num"]
+            if len(at) != 2 or not at[0] or len(right) > 3:
+                continue
+            before = tuple(t.key for t in left[:at[0]] if t.key != _OPEN)
+            between = tuple(t.key for t in left[at[0] + 1:at[1]] if t.key != _OPEN) or _SILENT
+            if any(t.key in {_SHUT, "+", "-"} for t in left[:at[1]]):
+                continue
+            try:
+                self.tree(left)
+                continue  # (nothing new in it)
+            except NotKnown:
+                pass
+            try:
+                comes = self.worth(self.tree(right))
+            except NotKnown:
+                continue
+            shown[before, between].append((left[at[0]].value, left[at[1]].value, comes))
+        for key, cases in shown.items():
+            fit = [Sign(_OF_TWO, w, on_left=turned) for w in MORE_WAYS for turned in (False, True)
+                   if all(w(*((b, a) if turned else (a, b))) == c for a, b, c in cases)]
+            # (either way round is the same for some)
+            if len({id(sign.way) for sign in fit}) == 1 and len(cases) > 1:
+                self.known[key, _OF_TWO] = fit[0]
+        self.pairs = sorted((key for key, place in self.known if place == _OF_TWO),
+                            key=lambda key: -len(key[0]))
 
     def _settle(self, rows) -> bool:
         """Of two signs in a row, which is done first."""
@@ -716,11 +823,15 @@ def _values(line: list[Token], text: str, known: Signs) -> list[Value]:
     found, at = [], 0
     while at < len(line):
         if line[at].text in _STOPS or not (
-                known._starts(line, at) or known._match(line, at, _BEFORE)):
+                known._starts(line, at) or known._match(line, at, _BEFORE) or (
+                    line[at].kind == "word" and known._of_two(line, at))):
             at += 1
             continue
         end = at
-        while end < len(line) and line[end].text not in _STOPS:
+        depth = 0
+        while end < len(line) and (line[end].text not in _STOPS or (
+                depth and line[end].text in ",;")):
+            depth += {_OPEN: 1, _SHUT: -1}.get(line[end].key, 0)
             end += 1
         for stop in range(end, at, -1):
             if (one := _value(line[at:stop], known)) is not None:
@@ -814,14 +925,20 @@ def heard(text: str, known: Signs) -> Request | None:
     if len(values) > 1 and all(v.name[0] in "n=" and v.sides is None for v in values) and all(
             len(gap) == 1 and gap[0].text in {",", "и", ";"} for gap in gaps):
         row = [v.worth for v in values]
-        names = ("all", "many", "first", "last", "largest", "smallest")
+        names = ("all", "many", "first", "last", "largest", "smallest", "middle")
+        in_order, half = sorted(row), len(row) // 2
+        middle = in_order[half] if len(row) % 2 else (in_order[half - 1] + in_order[half]) / 2
         given = dict(zip(names, map(Fraction, (
-            sum(row), len(row), row[0], row[-1], max(row), min(row))), strict=True))
+            sum(row), len(row), row[0], row[-1], max(row), min(row), middle)), strict=True))
         said = dict(zip(names, (
             "(" + " + ".join(v.said for v in values) + ")", str(len(row)), values[0].said,
-            values[-1].said, told(max(row), text), told(min(row), text)), strict=True))
+            values[-1].said, told(max(row), text), told(min(row), text),
+            told(middle, text)), strict=True))
         if len(row) > 2:  # (only of two is the one from the other)
             given.pop("first"), given.pop("last")
+        else:
+            for name in ("largest", "smallest", "middle"):
+                given.pop(name)
         signature = ("row",)
     elif any(v.name == "=" for v in values):
         if len(values) > 1:
@@ -929,7 +1046,8 @@ class Lesson:
                     w for w in self.idle.get(names, (Counter(), 0))[0]}
                 if way.many >= _SHOWN:
                     own = {w: met for w, met in way.met.items() if met >= _SHOWN
-                           and w not in others and sorts[w] not in {"noun", "letter"}}
+                           and w not in others and sorts[w] != "letter" and (
+                               sorts[w] != "noun" or names[0] == "row" and met == way.many)}
                     ways[n] = replace(way, tells=frozenset(own), signs=frozenset(
                         w for w, met in own.items() if met == way.many and sorts[w] != "mark"),
                         one_of=frozenset(own) if all(own.keys() & of for of in way.said)
@@ -1056,7 +1174,7 @@ def _made_of(places: tuple[str, ...], names: tuple[str, ...]) -> tuple[Tree, ...
         return ()
     kept: dict[tuple, Tree] = {}
     probes = [dict(zip((*places, "one"), (*map(Fraction, some), Fraction(1)), strict=True))
-              for some in ((7, 3, 11, 13, 17, 19)[:len(places)], ("5/3", 8, "2/7", 9, 4, 23)[
+              for some in ((7, 3, 11, 13, 17, 19, 23)[:len(places)], ("5/3", 8, "2/7", 9, 4, 23, 31)[
                   :len(places)])]
     for size in range(1, (2 if row else 3) + 1):
         for tree in trees((*(() if row else ("one",)), *places), size, ASKED_WAYS):
@@ -1130,14 +1248,25 @@ def _closed(line: str) -> str:
 def _plain(text: str) -> str:
     from debilgi.language.same_marks import same_marks
 
-    return same_marks(text).replace("\u00ad", "").strip()
+    text = same_marks(text).replace("\u00ad", "").strip()
+    # the same written otherwise: «1 1/2» is one and a half, «3/4 : 1/2» parts a part by another,
+    # «|x|» are brackets with a name
+    text = re.sub(r"(?<![\d/.,^])(\d+) (\d+)/(\d+)(?![\d/])", lambda m: (
+        f"({m[1]} + {m[2]}/{m[3]})" if int(m[2]) < int(m[3]) else m[0]), text)
+    text = re.sub(r"(\d+/\d+) *[:÷] *(?=[\d(])", r"(\1) / ", text)
+    text = re.sub(r"(?<=[\d)]) +: +(?=[\d(])", " / ", text)
+    text = re.sub(r"(?<=\) / )(\d+/\d+)", r"(\1)", text)
+    text = re.sub(r"\|([^|\n]+)\|", r"модуль (\1)", text)
+    text = re.sub(r"\s*=\s*\?", "?", text)  # («17 mod 5 = ?»)
+    return re.sub(r"(?<=[a-z])_(?=\d|\()", "", text)
 
 
 def _said(request: Request, known: Lesson) -> str | None:
     one = request.values[0]
     bare = not request.words and len(request.values) == 1
     if bare and one.sides is None:
-        if one.name != "=" or _may_be_no_sum(one.said):
+        if one.name != "=" or not re.search(r"[^\W\d_]{3}", one.said) and _may_be_no_sum(
+                one.said):
             return None  # («777-55-77»: a telephone)
     elif not bare:
         if not (way := known.way_of(request)):
@@ -1161,7 +1290,8 @@ def _said(request: Request, known: Lesson) -> str | None:
         answer = told(worth / part(Fraction(1))) + "%"
     else:
         answer = told(worth, request.line)
-    return f"{_written(way.tree, request, known.signs)} = {answer}"
+    written = _written(way.tree, request, known.signs)
+    return answer if written == answer else f"{written} = {answer}"
 
 
 def _may_be_no_sum(said: str) -> bool:
