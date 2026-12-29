@@ -492,7 +492,8 @@ def _by_words(thought, names):
                for w in (*argument.modifiers, *argument.postmodifiers)) or (
                 _strange(head) and head.surface.casefold() not in names
                 and not argument.preposition and d.role not in {
-                    "subject", "direct_object", "predicate_complement"}):
+                    "subject", "direct_object", "predicate_complement"} and not (
+                        d.role == "action_complement" and tells_of_a_doing(head))):
             yield f"strange:{d.role}"
         if d.role == "indirect_object" and not argument.preposition and (
                 head.part_of_speech == "noun") and not _named(head) and not (
@@ -620,16 +621,45 @@ def _without_told_apart(sentence: str, thought) -> str:
 
 
 def _unknown_doings(thought, guessed=None):
-    """Addresses of the existing unknown_doing veto, without changing its test."""
+    """Where a word stands as a doing that no dictionary has and whose end does not say it is
+    one. An unknown doing is a doing all the same: «заскамил» is kept, under its own name."""
+    from debilgi.language.by_tail import likely_doing
+
     guessed = _readings(thought.predicate) if guessed is None else guessed
-    if thought.predicate.surface and guessed and not any(r.is_known for r in guessed) and (
+    if likely_doing(thought.predicate.surface) and (any(
+            d.argument.preposition or d.argument.head.part_of_speech in {"pronoun", "number"}
+            or not d.argument.head.surface or d.argument.head.surface[:1].isupper()
+            or DEFAULT_MORPHOLOGY.knows(d.argument.head.surface.casefold())
+            for d in thought.dependencies)):
+        # (what it is called nobody told, and that something was done the line does tell; «фепы
+        # мируют дрюки»: with no word known in it, a line tells nothing)
+        pass
+    elif thought.predicate.surface and guessed and not any(r.is_known for r in guessed) and (
             thought.predicate.lemma != "быть"):
         yield "predicate"
     for i, dependency in enumerate(thought.dependencies):
         if dependency.role == "action_complement" and dependency.argument is _roles(
                 thought).get("action_complement") and not any(
-                    r.is_known for r in _readings(dependency.argument.head)):
+                    r.is_known for r in _readings(dependency.argument.head)) and (
+                        not likely_doing(dependency.argument.head.surface)):
             yield f"dependency:{i}"
+
+
+def _is_called_so(surface: str, text: str) -> bool:
+    """A new word with a capital inside a line that is not all capitals is what somebody or
+    something is called («Айрин Хэндл»), whatever its end says; and one the line has not at all
+    («Баффало») was put right into nothing known."""
+    said = [m for m in re.finditer(r"[^\W\d_]+(?:-[^\W\d_]+)*", text)
+            if m.group().casefold() == surface.casefold()]
+    return not text.isupper() and all(
+        m.group()[0].isupper() and re.search(r"[^\W_][^.!?\n]*$", text[:m.start()]) for m in said)
+
+
+def tells_of_a_doing(word) -> bool:
+    """A word no dictionary has whose end says that it tells of a doing."""
+    from debilgi.language.by_tail import likely_doing
+
+    return likely_doing(word.surface) and not any(r.is_known for r in _readings(word))
 
 
 def _by_doing(thought, names=frozenset(), text=""):
@@ -664,7 +694,8 @@ def _by_doing(thought, names=frozenset(), text=""):
             owes is not None and owes.head.lemma == "должный"):
         yield "nothing_done_to"
     guessed = _readings(thought.predicate)
-    if any(_unknown_doings(thought, guessed)):
+    if any(_unknown_doings(thought, guessed)) or text and tells_of_a_doing(
+            thought.predicate) and _is_called_so(thought.predicate.surface, text):
         yield "unknown_doing"
     if thought.clause_kind == "statement" and guessed and thought.predicate.lemma != "быть" and (
             any if doer is None or doer.head.lemma in _TALKERS else all)(
@@ -673,6 +704,9 @@ def _by_doing(thought, names=frozenset(), text=""):
             and dict(thought.predicate.features).get("tense") == "past"):
         yield "asked_to_do"  # «погодите» tells of nothing done, nor does «простите»
     said_so = roles.get("predicate_complement")
+    if said_so is not None and thought.predicate.lemma == "быть" and (
+            thought.predicate.surface.casefold() not in _said_words(text)) and tells_of_a_doing(said_so.head):
+        yield "a_doing_itself"  # «Рома заскамил»: he did it, he is no «заскамил»
     if said_so is not None and thought.predicate.lemma == "быть" and not said_so.preposition and (
             _cases(said_so.head) == {"instrumental"}) and dict(
             thought.predicate.features).get("tense", "present") == "present":
@@ -788,7 +822,9 @@ def _by_use(thought, text: str, book):
                 # a counted thing stands in the form its number asks for
                 if not (role in _roles(thought) and _roles(thought)[
                     role].head.surface.casefold() in after_number)
-                if share < _UNLIKELY)
+                # («Рома заскамил Васю»: beside a new word stands no company anybody counted)
+                if share < _UNLIKELY and not (
+                    role == "doing" and tells_of_a_doing(thought.predicate)))
 
 
 def _by_spelling(thought, said, text: str, book):

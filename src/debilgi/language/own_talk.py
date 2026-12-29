@@ -175,6 +175,15 @@ def new_words(line: str) -> frozenset[str]:
     # (a dash says as much as a word does: «Зелибо — дупуре»)
     if 3 * len(new) > 2 * len(re.findall(r"\w+|(?<=\s)[—–-](?=\s)", line)):
         return frozenset()  # («фепы мируют дрюки»: nothing is known by it of any of them)
+    # («Вася фурдил»: where no word known tells of a doing, the new one that ends as doings do
+    # is it, and no thing; «Купи гексил» has its doing)
+    from debilgi.language.by_tail import likely_doing
+
+    if (told := {w for w in new if likely_doing(w)}) and not any(
+            (reads := DEFAULT_MORPHOLOGY.parse_word(w)) and reads[0].is_known
+            and reads[0].part_of_speech == "verb"
+            for w in re.findall(r"[а-яё]+", line.casefold()) if w not in new):
+        new -= told
     counted = {f"{n} {w}" for n, w in re.findall(
         r"(?<!\S)(\d+|сколько|много|мало|несколько) ([а-яё]{4,})", line.casefold()) if w in new}
     return frozenset(new | counted)

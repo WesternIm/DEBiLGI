@@ -199,6 +199,15 @@ def _used_as(text, tokens, alternatives):
     return put_right
 
 
+def _same_end(like: str, word: str) -> str | None:
+    """What stands in ``like`` before the end it shares with ``word`` («корм» of «кормил», for
+    «заскамил»: the shared «м» stays with what comes before the change)."""
+    k = 0
+    while k < min(len(like), len(word)) - 1 and like[-k - 1] == word[-k - 1]:
+        k += 1
+    return like[:-k] if k else None
+
+
 def _likelier_doing(readings: tuple[MorphologicalReading, ...]):
     """(``DEBILGI_THOUGHT_HEARD``) «спорю» is of «спорить» and of «спороть»: the doing people do
     talk of comes first."""
@@ -419,7 +428,34 @@ class RussianMorphology:
                         word)
                 sure = sum(r.score for r in readings) or 1.0
                 return tuple(replace(r, is_known=True, score=r.score / sure) for r in readings)
-        return _likelier_doing(readings)
+        return self._by_its_tail(said, _likelier_doing(readings))
+
+    def _by_its_tail(self, word: str, readings: tuple[MorphologicalReading, ...]):
+        """(``DEBILGI_THOUGHT_HEARD``) A word no dictionary has is first what words ending so
+        mostly are: «уебанскую» says what kind, «заскамил» tells of a doing, and goes as «кормил»
+        does. Whether it is done to anything nobody has told yet."""
+        from debilgi.config import thought_heard_enabled
+        from debilgi.language.by_tail import LIKELY, doing_share, goes_as
+
+        if not readings or any(r.is_known or r.corrected_form for r in readings) or (
+                not thought_heard_enabled() or (share := doing_share(word)) is None):
+            return readings
+        doing = tuple(replace(r, transitivity=None, grammemes=r.grammemes - {"tran", "intr"})
+                      for r in readings if r.part_of_speech == "verb")
+        other = tuple(replace(r, score=r.score * (1 - share)) for r in readings
+                      if r.part_of_speech != "verb")
+        if share < LIKELY:
+            doing = tuple(replace(r, score=r.score * share) for r in doing)
+            return (*doing, *other) if share > 1 - LIKELY and (
+                readings[0].part_of_speech == "verb") else (*other, *doing)
+        if not doing and (like := goes_as(word)):
+            doing = tuple(
+                replace(r, surface_form=word, lemma=own + r.lemma[len(root):], is_known=False,
+                        score=.38, transitivity=None, grammemes=r.grammemes - {"tran", "intr"})
+                for r in self._parse_word(like, corrected=False)
+                if r.part_of_speech == "verb" and (root := _same_end(like, word)) is not None
+                and r.lemma.startswith(root) and (own := word[:len(word) - len(like) + len(root)]))
+        return (*doing, *other)
 
     def guessed(self, word: str) -> tuple[MorphologicalReading, ...]:
         """All that the end of a word no dictionary has may say."""

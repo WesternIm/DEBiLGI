@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from debilgi.language.grammar import role
 from debilgi.language.tokenizer import tokenize
 
 if TYPE_CHECKING:
@@ -13,50 +14,6 @@ if TYPE_CHECKING:
 _TERMINAL = frozenset(".!?…")
 _QUOTES = {"«": "»", "“": "”", '"': '"'}
 _MARKUP = frozenset({"<user>", "<role>", "<channel>", "<url>"})
-_ADDRESS_LEMMAS = frozenset(
-    {
-        "брат",
-        "братишка",
-        "гений",
-        "господин",
-        "госпожа",
-        "девушка",
-        "дебил",
-        "друг",
-        "дружище",
-        "идиот",
-        "коллега",
-        "мадам",
-        "мальчик",
-        "народ",
-        "парень",
-        "подруга",
-        "ребята",
-        "товарищ",
-        "умник",
-        "чувак",
-    }
-)
-_IMPERATIVE_HINTS = frozenset(
-    {
-        "давай",
-        "запомни",
-        "найди",
-        "объясни",
-        "ответь",
-        "поищи",
-        "покажи",
-        "проверь",
-        "расскажи",
-        "скажи",
-        "смотри",
-        "слушай",
-        "узнай",
-    }
-)
-_QUESTION_HINTS = frozenset(
-    {"где", "зачем", "как", "какой", "когда", "кто", "куда", "откуда", "почему", "что"}
-)
 _LEADING_FILLERS = frozenset({"а", "ладно", "ну", "так", "эй"})
 _COMMAND_FILLERS = frozenset({"быстро", "же", "ка", "пожалуйста", "сейчас"})
 _SECOND_PERSON_PRONOUNS = frozenset({"ты", "вы"})
@@ -162,6 +119,9 @@ class RussianAddressing:
         words = tuple(token for token in tokens[start:end] if token[:1].isalnum())
         if not 1 <= len(words) <= 4 or not self._is_address_phrase(words):
             return False
+        if role(words[0].casefold()) in {"conjunction", "preposition", "particle"} and not (
+                words[0][:1].isupper() and tokens[end:end + 1] == (".",)):
+            return False  # («И как успехи?», «К чему это?»: «И.» is someone, «и» only joins)
         lemmas = tuple(self._address_lemma(word) for word in words)
         spans.append(
             AddressSpan(
@@ -234,7 +194,7 @@ class RussianAddressing:
         rather a doing in the past than a command tells what those named did."""
         from debilgi.config import thought_whole_line_enabled
 
-        if not thought_whole_line_enabled() or words[0] in _IMPERATIVE_HINTS:
+        if not thought_whole_line_enabled():
             return False
         readings = self._morphology.parse_word(words[0])
         command = max((r.score for r in readings if "impr" in r.grammemes), default=0.0)
@@ -247,7 +207,7 @@ class RussianAddressing:
         if offset >= len(words):
             return False
         first = words[offset]
-        if self._is_imperative(first) or first in _QUESTION_HINTS:
+        if self._is_imperative(first) or self._asks(first):
             return True
         if first not in _SECOND_PERSON_PRONOUNS or offset + 1 >= len(words):
             return False
@@ -277,16 +237,12 @@ class RussianAddressing:
             "nominative",
             "vocative",
         }
-        lexical = (
-            reading.lemma in _ADDRESS_LEMMAS
-            and reading.case in {None, "nominative", "vocative"}
-        )
         grammatical = (
             reading.part_of_speech == "noun"
             and reading.animacy == "animate"
             and reading.case in {"nominative", "vocative"}
         )
-        return named or lexical or grammatical
+        return named or grammatical
 
     def _address_lemma(self, word: str) -> str:
         options = self._morphology.parse_word(word)
@@ -321,9 +277,15 @@ class RussianAddressing:
                     return True
         return False
 
+    def _asks(self, word: str) -> bool:
+        """A word that people begin questions with (counted: ``leading_in``), and that is no
+        doing itself: «Маша думаешь» calls nobody."""
+        from debilgi.language.leading_in import asking_words
+
+        return word in asking_words() and not any(
+            r.part_of_speech == "verb" for r in self._morphology.parse_word(word))
+
     def _is_imperative(self, word: str) -> bool:
-        if word in _IMPERATIVE_HINTS:
-            return True
         return any("impr" in reading.grammemes for reading in self._morphology.parse_word(word))
 
     def is_imperative(self, word: str) -> bool:

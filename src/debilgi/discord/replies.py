@@ -1691,7 +1691,8 @@ class SafeMentionReplyService:
                     learned_rules=await self._proposition_memory.server_rules(event),
                     hedges=await self._proposition_memory.server_hedges(event),
                     written_prompt=(
-                        context.asked and context.asked.question and context.prompt
+                        (context.asked and context.asked.question
+                         or context.focus_reason == "embedded_question") and context.prompt
                         ) or _WHITESPACE_RE.sub(" ", render_message_content(
                             prefix.question if prefix is not None else
                             str(event.payload.get("content") or ""), event.payload)).strip(),

@@ -500,6 +500,7 @@ def read_being(line, perspective: str = "user") -> tuple[ClauseThought, ...]:
 
 
 def _read(text: str, line, perspective: str, read, single: bool = False) -> tuple:
+    from debilgi.language.soundness import tells_of_a_doing
     from debilgi.language.structured_utterance import analyze_structured_utterance
 
     structure = analyze_structured_utterance(text) if isinstance(line, str) else line
@@ -514,8 +515,9 @@ def _read(text: str, line, perspective: str, read, single: bool = False) -> tupl
 
         each = _each(clause(tokens))
         thoughts = [read(clause(words)) for words in each]
-        if None in thoughts:
-            return ()
+        if None in thoughts or any(d.role == "predicate_complement" and tells_of_a_doing(
+                d.argument.head) for t in thoughts for d in t.dependencies):
+            return ()  # («Рому заскамил Вася»: something was done, and nobody is a «заскамил»)
         if len(each) > 1:
             mark = TOLD_TOGETHER + hashlib.sha1(text.casefold().encode()).hexdigest()[:10]
             thoughts = [replace(t, evidence=(*t.evidence, mark, f"{TOLD_AS}{i}"))

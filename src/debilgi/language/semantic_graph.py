@@ -592,7 +592,15 @@ def embedded_question(text: str) -> str | None:
     """(``DEBILGI_THOUGHT_INTENT``) «Ты помнишь, где я живу?»: a question put to the addressee
     about a question it holds (an interrogative clause under the addressee's own doing) checks
     the addressee on that question, so the question to answer is the held one («где я живу?»).
+    What people lead a question in with asks it as well («Подскажи, где …», ``leading_in``).
     ``None`` for any other line."""
+    from debilgi.config import thought_heard_enabled
+    from debilgi.language.leading_in import led_into
+
+    if thought_heard_enabled() and (inner := led_into(text)) is not None and (
+            re.search(r"\d", inner) or any(
+                t.clause_kind == "question" and t.focus_role for t in read_thoughts(inner))):
+        return inner
     if not text.rstrip().endswith("?"):
         return None
     structure = analyze_structured_utterance(text)
