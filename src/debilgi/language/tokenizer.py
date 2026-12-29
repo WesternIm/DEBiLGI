@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -30,6 +31,35 @@ _CHAT_JOIN_RE = re.compile(r"(?<!\w)всмысле(?!\w)")
 # a conjunction, a conjunction + particle and a guessed verb.
 _CHAT_LI_RE = re.compile(r"(?<=\w)-ли(?!\w)|(?<!\w)(что|чё|че)ли(?!\w)")
 _ELONGATED_RUN_RE = re.compile(r"(.)\1{2,}", re.IGNORECASE | re.UNICODE)
+
+
+_AS_WRITTEN_RE = re.compile(
+    r"https?://\S*[^\s.,!?;:)»\"]|<[@#][!&]?\d+>|@\w+"  # an address, one called by name
+    r"|\d+/\d+(?!\w)|\d+(?:-\w+)+"  # «1/8», «1960-х»
+    r"|(?:[^\W\d_]\.){2,}"
+    r"|(?<!\w)[^\W\d_]\.(?=\s*\S)"  # «г.», «А.» with more of the line after it
+    rf"|{_TOKEN_RE.pattern}", re.UNICODE)
+
+
+def pieces_as_written(text: str) -> tuple[str, ...]:
+    """The line cut as ``tokenize`` cuts it, each piece as it stands in the line."""
+    return tuple(_AS_WRITTEN_RE.findall(text))
+
+
+def in_general(piece: str) -> str:
+    """A number, someone's name on a site or an address as what it is, not which one it is: what is
+    learnt of it holds for the next one, and nobody's own stays in what was learnt."""
+    if "://" in piece or piece.startswith("www."):
+        return "://"
+    if "@" in piece:
+        return "@"
+    digits = sum(c.isdigit() for c in piece)
+    return piece if not digits else "0" if digits > 4 else re.sub(r"\d", "0", piece)
+
+
+def is_sign(piece: str) -> bool:
+    """A sign that names something itself (№, °, →, =, %), and is no letter and no stop."""
+    return unicodedata.category(piece[0])[0] == "S" or piece[0] in "%‰§#&"
 
 
 @dataclass(frozen=True, slots=True)

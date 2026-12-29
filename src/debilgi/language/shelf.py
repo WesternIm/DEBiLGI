@@ -60,8 +60,27 @@ def enabled() -> bool:
 # --- reading ----------------------------------------------------------------------------------
 
 
+def _told_in_words(text: str) -> str:
+    """The text without its headings, tables, formulas and code: a sentence runs through none of
+    them, and each item of a list begins anew."""
+    from debilgi.language.shapes import shapes
+
+    told, out = iter(shapes(text)), []
+    for line in text.split("\n"):
+        shape = next(told)[0] if line.strip() else ""
+        before = out[-1].rstrip() if out else ""
+        if shape == "item" and line.lstrip()[0].islower() and before and before[-1] not in ".!?:;":
+            shape = "text"  # (a sentence broken by the edge of the page goes on)
+        out += {"text": [line], "item": ["", line]}.get(shape, [""])
+    return "\n".join(out)
+
+
 def sentences(text: str) -> list[str]:
     """The sentences of a printed text: its lines may break anywhere, its paragraphs do not."""
+    from debilgi.config import thought_loose_enabled
+
+    if thought_loose_enabled():
+        text = _told_in_words(text)
     found = []
     for piece in re.split(r"\n\s*\n", text.replace("\xad", "")):
         piece = re.sub(r"\s+", " ", re.sub(r"\[[^\]]{0,30}\]", "", piece)).strip()

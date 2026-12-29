@@ -14,7 +14,6 @@ same doubts. It comes out as a guess and never as something told for sure."""
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -22,9 +21,9 @@ from itertools import pairwise
 from pathlib import Path
 
 from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
+from debilgi.language.tokenizer import is_sign, pieces_as_written
 
 _BOOKS = Path(__file__).resolve().parents[3] / "books"
-WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*|[^\w\s]")
 PLACES = "by_places"  # (evidence)
 SURE = 8.0
 _THING = frozenset({"noun", "pronoun", "proper_noun", "number", "abbreviation"})
@@ -62,7 +61,13 @@ def look(word: str) -> Look:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
     if not word[0].isalpha():
-        return Look("number" if word[0].isdigit() else "mark", frozenset(), frozenset(), None, None)
+        part = "number" if word[0].isdigit() else "sign" if is_sign(word) else (
+            "address" if len(word) > 1 and word[0] in "@<" else "mark")
+        return Look(part, frozenset(), frozenset(), None, None)
+    if len(word) > 1 and word[1] == ".":
+        return Look("short", frozenset(), frozenset(), None, None)
+    if "://" in word:
+        return Look("address", frozenset(), frozenset(), None, None)
     reads = DEFAULT_MORPHOLOGY.parse_word(word)
     most = max((r.score for r in reads), default=1.0)
     reads = [r for r in reads if r.score >= 0.04 * most][:8]
@@ -95,7 +100,7 @@ class Line:
 
 
 def seen(text: str) -> Line:
-    words = tuple(WORD.findall(text))
+    words = pieces_as_written(text)
     low = tuple(w.casefold() for w in words)
     looks = tuple(map(look, low))
     return Line(words, low, looks, tuple(i for i, one in enumerate(looks) if one.doing))
@@ -214,6 +219,48 @@ def placed(line: Line, sure: float = SURE, book: dict[str, float] | None = None)
             continue  # (two do it only where they are joined)
         kept.append(one)
     return kept
+
+
+def _is_word(word: str) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    return not word[0].isalpha() or DEFAULT_MORPHOLOGY.knows(word)
+
+
+def everyone(line: Line):
+    """``placed``, and those the line held together puts surely at a doing (``held_together``);
+    a word it surely puts elsewhere has no place there."""
+    from debilgi.language.held_together import SURE as KNOWN
+    from debilgi.language.held_together import ties
+
+    book = weights()
+    known = {t.word: t.goes_with for t in ties(line) if t.ahead >= KNOWN}
+    kept = [one for one in placed(line) if known.get(one[1], one[2]) == one[2] or (
+        line.looks[known[one[1]]].doing is None and one[3] == ELSE and known[one[1]] < 0)]
+    had = {one[1] for one in kept}
+    if any(one.thing and not (x and line.words[x][:1].isupper()) and not _is_word(line.low[x])
+           for x, one in enumerate(line.looks)):
+        return kept  # (a slip is to be mended first)
+    broken = set()
+    for at, to in known.items():
+        one = line.looks[at]
+        if at in had or to < 0 or not one.thing or line.looks[to].doing is None:
+            continue
+        doing, bare = line.looks[to].doing, brought_by(line, at) is None
+        if bare and "genitive" in one.cases and "nominative" not in one.cases and (
+                to and line.low[to - 1] == "не"):
+            continue  # («врача не оказалось»: it is not there, and does nothing)
+        for _, place in sorted(((sum(book.get(s, 0.0) for s in signs), place[1])
+                                for place, signs in ways(line, at) if place and place[0] == to),
+                               reverse=True):
+            if (place == WHO or bare and doing.kind == "short") and one.named and not _goes(
+                    one.named, doing):
+                broken.add(to)  # («мне нужна билет»: it does not hold together)
+                break
+            if place == ELSE or not any(t == to and q == place for *_, t, q in kept):
+                kept.append((0.0, at, to, place))
+                break
+    return [one for one in kept if one[0] or one[2] not in broken]
 
 
 def left_without_a_place(text: str) -> tuple[str, ...]:
@@ -407,7 +454,7 @@ def read(text: str, whole: Callable[[str], tuple[ClauseThought, ...]],
         line = seen(sentence)
         if _turns(sentence):
             continue  # (what hangs on «если» is told by no piece alone)
-        found = placed(line)
+        found = everyone(line)
         had = {one[1]: one for one in found}
         here, heard = [], set()
         # («могли разместиться»: told with the doing before it)
