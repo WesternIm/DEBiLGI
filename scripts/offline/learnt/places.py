@@ -11,13 +11,14 @@ import random
 import re
 import sys
 
-from debilgi.language.by_places import ELSE, WHAT, WHO, seen, ways
+from debilgi.language.by_places import ELSE, WHAT, WHO, look, seen, ways
 
 SOURCES = ("wiki_ru_1", "wiki_ru_2", "books_ru_0", "code_ru_1",
            "talk/talk2_ru_1", "talk/talk2_ru_2")
 PLACE = {"subject": WHO, "direct_object": WHAT}
 APART = {"unread", "predicate_complement", "action_complement", "time", "condition", "content"}
 PASSES, FASTER, LEAST = 5, 1.0, 0.3
+OFTEN = 4
 
 
 def live_lines(folder, each):
@@ -87,6 +88,21 @@ def examples(paths):
                     yield list(ways(line, at)), own[at]
 
 
+def place_names(paths):
+    """Как зовётся место слова с таким предлогом или в таком падеже: чаще всего в прочитанном."""
+    met = collections.defaultdict(collections.Counter)
+    for path in paths:
+        for _, thoughts in json.load(open(path)):
+            for _, _, places in thoughts:
+                for role, word, by, _ in places:
+                    cases = look(word).cases if word and " " not in word else ()
+                    if role in APART or role in PLACE or by is None and len(cases) != 1:
+                        continue
+                    met[by or "=" + next(iter(cases))][role] += 1
+    return {key: said.most_common(1)[0][0] for key, said in sorted(met.items())
+            if sum(said.values()) >= OFTEN and said.most_common(1)[0][1] > sum(said.values()) / 2}
+
+
 def teach(out, paths):
     known, order = list(examples(paths)), random.Random(1)
     now, sums, step = collections.defaultdict(float), collections.defaultdict(float), 1
@@ -114,7 +130,9 @@ def teach(out, paths):
     book = {s: round(w - sums[s] / step, 1) for s, w in now.items()}
     book = {s: w for s, w in sorted(book.items()) if abs(w) >= LEAST}
     json.dump(book, open(out, "w"), ensure_ascii=False, separators=(",", ":"))
-    print(len(book), "знаков")
+    names = place_names(paths)
+    json.dump(names, open(out.replace("places", "place_names"), "w"), ensure_ascii=False, indent=0)
+    print(len(book), "знаков,", len(names), "названий мест")
 
 
 if __name__ == "__main__":

@@ -559,13 +559,14 @@ def _trying(new: Layer) -> Iterator[None]:
 
 
 def _understood(lines: Iterable[str]) -> dict[str, tuple]:
+    from debilgi.language.by_places import told_whole
     from debilgi.language.semantic_graph import proposition_key, read_thoughts
 
     found = {}
     for line in lines:
         try:
-            found[line] = tuple(proposition_key(t) for t in read_thoughts(
-                line, perspective="other"))
+            found[line] = tuple(proposition_key(t) for t in told_whole(
+                read_thoughts(line, perspective="other")))
         except (ValueError, IndexError, KeyError):
             found[line] = ()
     return found

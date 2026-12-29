@@ -18,14 +18,15 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 
-from debilgi.language.productive_nlg import ClauseThought
+from debilgi.language.productive_nlg import ClauseThought, ConceptArgument, ConceptLexeme
 
 _BOOKS = Path(__file__).resolve().parents[3] / "books"
 WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*|[^\w\s]")
 PLACES = "by_places"  # (evidence)
-SURE = 5.0
+SURE = 8.0
 _THING = frozenset({"noun", "pronoun", "proper_noun", "number", "abbreviation"})
 _DOES = frozenset({"verb", "predicate", "participle", "adjective"})
 _TELLS_MORE = frozenset({"adjective", "participle", "number", "pronoun", "adverb"})
@@ -260,12 +261,138 @@ def _plain(line: Line, to: int, own, had) -> tuple[str, set[int]]:
     return said[:1].upper() + said[1:] + ".", taken
 
 
+@lru_cache(maxsize=1)
+def _names() -> dict[str, str]:
+    """What the place of a word brought by such a small word, or standing in such a form, is
+    called: as it was in the lines read with no doubt."""
+    try:
+        return json.loads((_BOOKS / "place_names.ru.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _word_of(reading, surface: str) -> ConceptLexeme:
+    kept = ("animacy", "aspect", "case", "gender", "mood", "number", "person", "tense")
+    features = reading.features()
+    return ConceptLexeme(reading.lemma, surface, reading.part_of_speech, tuple(
+        (k, features[k]) for k in kept if features.get(k)))
+
+
+def _no_one_named(does) -> ConceptArgument:
+    """Who does it where nobody said who: the one the form of the doing shows, or someone."""
+    from debilgi.language.semantic_graph import UNNAMED
+
+    number = does.number or "plural"
+    said = {("first", "singular"): "я", ("first", "plural"): "мы", ("second", "singular"): "ты",
+            ("second", "plural"): "вы"}.get((does.person, number))
+    if said:
+        return ConceptArgument(ConceptLexeme(said, said, "pronoun", (
+            ("case", "nominative"), ("number", number), ("person", does.person))),
+            grammatical_case="nominative")
+    return ConceptArgument(ConceptLexeme(UNNAMED, "", "pronoun", (
+        ("case", "nominative"), ("elided", "true"), ("number", number), ("person", "third"),
+        ("unnamed", "true"))), grammatical_case="nominative")
+
+
+def _made(line: Line, to: int, own, had, perspective: str) -> tuple[ClauseThought, set[int]] | None:
+    """The thought put together of the places themselves, where the strict reader took no such
+    line: the doing, who does it, and what else found its place there."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.productive_nlg import (
+        SemanticDependency,
+        SemanticTime,
+    )
+    from debilgi.language.semantic_graph import turned_thought
+
+    def read_as(at: int, fits):
+        return next((r for r in DEFAULT_MORPHOLOGY.parse_word(line.low[at]) if fits(r)), None)
+
+    wanted = line.looks[to].doing.kind == "infinitive"
+    does = read_as(to, lambda r: "INFN" in r.grammemes if wanted else (
+        r.part_of_speech == "verb" and r.mood == "indicative"))
+    if does is None or line.looks[to].doing.kind not in {"told", "infinitive"}:
+        return None
+    if {"бы", "б", "ли"} & set(line.low):
+        return None  # (it is not told as so)
+    taken, places = {to}, []
+    after = next((x for x in line.doings if x > to), None)
+    inner = after is not None and line.looks[after].doing.kind == "infinitive" and all(
+        line.low[x][0].isalnum() for x in range(to, after))
+    if inner:
+        told = read_as(after, lambda r: "INFN" in r.grammemes)
+        places.append((after, "action_complement", None, None, told))
+        own = [*own, *(one for one in had.values() if one[2] == after)]
+    names = _names()
+    for _, at, _, place in own:
+        brought = brought_by(line, at)
+        by = None if brought is None else line.low[brought]
+        case = "nominative" if place == WHO else "accusative" if place == WHAT else None
+        asked = DEFAULT_MORPHOLOGY.expected_cases(by) if by else ()
+        told = read_as(at, lambda r, case=case, asked=asked: r.part_of_speech in _THING and (
+            r.case == case if case else not asked or r.case in asked)) or read_as(
+                at, lambda r: r.part_of_speech in _THING)
+        if told is None:
+            continue
+        role = {WHO: "subject", WHAT: "direct_object"}.get(place) or names.get(
+            by or f"={told.case}")
+        if role is None or role in {"subject", "direct_object"} and any(
+                r == role for _, r, *_ in places):
+            continue
+        places.append((at, role, by, brought, told))
+    if not places:
+        return None
+    made = []
+    if not any(role == "subject" for _, role, *_ in places):
+        if not wanted and (does.lemma == "быть" or any(
+                line.looks[x].part in {"adjective", "participle"} and "nominative" in line.looks[
+                    x].cases for x in range(len(line.low)))):
+            return None  # («больной не спал»: who it was is said, and by no thing-word)
+        if any(told.lemma == _no_one_named(does).head.lemma for *_, told in places):
+            return None  # (to oneself is «себе»)
+        made.append(SemanticDependency("subject", _no_one_named(does)))
+    for at, role, by, brought, told in sorted(places, key=lambda one: one[0]):
+        taken |= {at} | ({brought} if brought is not None else set())
+        like = []
+        for x in range(at - 1, -1, -1):
+            how = read_as(x, lambda r, told=told: r.part_of_speech in {"adjective", "participle"}
+                          and r.case == told.case) if line.looks[x].part in {
+                              "adjective", "participle"} else None
+            if how is None:
+                break
+            like.insert(0, _word_of(how, line.low[x]))
+            taken.add(x)
+        if any(not DEFAULT_MORPHOLOGY.knows(line.low[x]) and not (x and line.words[x][
+                :1].isupper()) for x in (at, to)):
+            return None  # («кортошку»: a slip, to be mended first)
+        made.append(SemanticDependency(role, ConceptArgument(
+            _word_of(told, line.words[at] if line.words[at][:1].isupper() and at else line.low[at]),
+            tuple(like), by, told.case)))
+    denied = to > 0 and line.low[to - 1] == "не"
+    if denied:
+        taken.add(to - 1)
+    thought = ClauseThought(
+        _word_of(does, line.low[to]), tuple(made), negated=denied, confidence=0.6,
+        clause_kind="content" if wanted else "statement",
+        semantic_time=SemanticTime(tense=does.tense))
+    return (turned_thought(thought) if perspective == "user" else thought), taken
+
+
+@lru_cache(maxsize=4096)
+def _agree(like: str, thing: str) -> bool:
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    one, other = ({(r.case, r.number) for r in DEFAULT_MORPHOLOGY.parse_word(w) if r.case}
+                  for w in (like, thing))
+    return not one or not other or bool(one & other)
+
+
 def _is_told(line: Line, to: int, told: frozenset[str]) -> bool:
     return bool({line.low[to], line.looks[to].doing.lemma} & told)
 
 
 def read(text: str, whole: Callable[[str], tuple[ClauseThought, ...]],
-         told_already: frozenset[str] = frozenset()) -> tuple[ClauseThought, ...]:
+         told_already: frozenset[str] = frozenset(),
+         perspective: str = "user") -> tuple[ClauseThought, ...]:
     """What each doing of the line tells, with those who found their place at it; a doing that is
     ``told_already`` is left alone."""
     from debilgi.language.leading_in import asking_words
@@ -278,29 +405,50 @@ def read(text: str, whole: Callable[[str], tuple[ClauseThought, ...]],
     told: list[ClauseThought] = []
     for sentence in sentences_of(text):
         line = seen(sentence)
-        if all(_is_told(line, to, told_already) for to in line.doings) or _turns(sentence):
+        if _turns(sentence):
             continue  # (what hangs on «если» is told by no piece alone)
         found = placed(line)
         had = {one[1]: one for one in found}
         here, heard = [], set()
+        # («могли разместиться»: told with the doing before it)
+        with_another = {b for a, b in pairwise(line.doings) if line.looks[
+            b].doing.kind == "infinitive" and line.looks[a].doing.kind in {"told", "infinitive"}
+            and all(line.low[x][0].isalnum() for x in range(a, b))}
         for to in line.doings:
             own = [one for one in found if one[2] == to]
-            if _is_told(line, to, told_already) or not own or line.looks[to].doing.kind in {
-                    "gerund", "infinitive"}:
+            again = _is_told(line, to, told_already)
+            wanted = line.looks[to].doing.kind == "infinitive"
+            if not own or all(line.low[at] in told_already or again and line.looks[
+                    at].part == "pronoun" for _, at, *_ in own) or (
+                    line.looks[to].doing.kind == "gerund" or to in with_another):
                 continue
+            if any(line.looks[x].part in {"adjective", "participle"} and not _agree(
+                    line.low[x], line.low[at]) for _, at, *_ in own
+                    for x in range(brought_by(line, at) or at, at)):
+                continue  # («с перебитым хребтами»: one of them is a slip)
+            if wanted and (any(line.looks[x].doing.kind == "state" for x in line.doings)
+                           or to and line.looks[to - 1].part == "adverb"):
+                continue  # («дома нужно убрать»: it is told with what is said of it)
             start = max((x + 1 for x in range(to) if not line.low[x][0].isalnum()), default=0)
             end = min((x for x in range(to, len(line.low)) if not line.low[x][0].isalnum()),
                       default=len(line.low))
-            if not any(place == WHO for *_, place in own) and any(
+            if not wanted and not any(
+                    place == WHO for *_, place in own) and any(
                     x not in had and "nominative" in line.looks[x].cases or line.looks[
                         x].part == "mark" for x in range(start, end) if line.looks[x].thing
                     or line.looks[x].part == "mark"):
                 continue  # (who does it was said, and was not found)
             thoughts: tuple[ClauseThought, ...] = ()
-            while own and not thoughts:  # (without the least sure, where all are not taken)
+            most, taken = own, set()
+            # (without the least sure, where all are not taken)
+            while own and not thoughts and not again and not wanted:
                 said, taken = _plain(line, to, own, had)
                 thoughts = whole(said)
                 own = own[:-1] if len(own) > 1 and own[-1][3] != WHO else []
+            held = sum(len(t.dependencies) for t in thoughts)
+            if (not thoughts or len(most) > held) and (
+                    made := _made(line, to, most, had, perspective)) is not None:
+                thoughts, taken = (made[0],), made[1]
             turned = bool(set(line.low[start:to]) & _BOUND)
             lost = [x for x in range(start, end) if x not in taken]
             if any(line.low[x][0].isdigit() or line.low[x] in asking_words() and x > start
@@ -310,7 +458,7 @@ def read(text: str, whole: Callable[[str], tuple[ClauseThought, ...]],
             heard |= taken if thoughts else set()
             here += [replace(t, evidence=(*t.evidence, "guess", LOOSE, PLACES), clause_kind=(
                 "content" if turned else t.clause_kind)) for t in thoughts
-                if t.clause_kind == "statement"]
+                if t.clause_kind in {"statement", "content"}]
         # what found no place is not passed over: it stays with what is told, word for word
         if any(line.low[i][0].isdigit() for i in range(len(line.low)) if i not in heard
                and line.low[i] not in told_already):

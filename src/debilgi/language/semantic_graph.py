@@ -899,12 +899,13 @@ def _with_places(found, text, perspective: str, freely: bool) -> tuple[ClauseTho
         return found
     from debilgi.language import by_places
 
-    told = frozenset(said for t in found for w in (
+    # («я» of the line is «ты» of the thought, and both are told)
+    told = frozenset(said for t in (*found, *map(turned_thought, found)) for w in (
         t.predicate, *(a for d in t.dependencies for a in (
             d.argument.head, *d.argument.modifiers, *d.argument.postmodifiers)))
         for said in (*w.surface.casefold().split(), w.lemma))
     return (*found, *by_places.read(text, lambda line: read_thoughts(
-        line, perspective=perspective, freely=False), told))
+        line, perspective=perspective, freely=False), told, perspective))
 
 
 _LED_IN = re.compile(r"\s*(?:а|ну|и|так|да|ладно|но),?\s+(\S+\s+\S.*)", re.S | re.I)
@@ -1043,7 +1044,8 @@ def _read_turn(text, *, perspective: str, heard, before, freely: bool) -> tuple[
         found = deeds.read(text, plain) or parted.of_a_line(text, plain) or as_usual.read(
             text, plain) or loose_reading.read(text, plain) or tuple(
             replace(t, evidence=(*t.evidence, "guess", loose_reading.LOOSE))
-            for t in writing.read_right(text, plain)) or by_places.read(text, as_it_stands)
+            for t in writing.read_right(text, plain)) or by_places.read(
+                text, as_it_stands, perspective=perspective)
     return found
 
 
