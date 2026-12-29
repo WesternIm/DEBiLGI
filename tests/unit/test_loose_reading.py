@@ -42,7 +42,8 @@ def test_the_signs_together_tell_who_is_who(line, told):
     "смотрите новый серия", "стол небо зелёный бежать",
 ])
 def test_where_they_do_not_nothing_is_made_up(line):
-    assert not [told for guess, told in _read(line) if guess]
+    # (what is told of a part of it says what was left: «ветка» found no place)
+    assert not [told for guess, told in _read(line) if guess and "unread" not in told]
 
 
 def test_what_is_written_right_is_no_guess_however_odd():

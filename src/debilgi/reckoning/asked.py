@@ -280,6 +280,7 @@ def unheard(question: ClauseThought, lines, held) -> bool:
     """An amount the person told in one of their ``lines`` (id, text) is in no record of it, and
     it may be of what is asked: what is reckoned without it would be wrong. ``held``: (id, thought)
     of the records."""
+    from debilgi.language.by_places import told_whole
     from debilgi.language.semantic_graph import proposition_key, read_thoughts
 
     if (known := lesson()) is None:
@@ -306,7 +307,7 @@ def unheard(question: ClauseThought, lines, held) -> bool:
         # by, or points back: «Съел почти все», «Они сгнили»; «Спать хочу» does neither)
         goes_on = about and bool(words & (known.stories.effects.keys() | _POINTS_BACK))
         if "?" not in text and does and (named or goes_on) and source not in kept and any(
-                not read_thoughts(s, perspective="user") for s in re.split(
+                not told_whole(read_thoughts(s, perspective="user")) for s in re.split(
                     r"(?<=[.!?])\s+", text) if re.search(r"\w", s)):
             return True  # («Он съел почти все груши», and no word of it was understood)
         about = named and source in kept

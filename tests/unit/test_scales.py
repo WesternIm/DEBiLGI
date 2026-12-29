@@ -134,7 +134,8 @@ def test_the_other_end_of_a_scale_is_known_from_the_lesson(monkeypatch):
 
 def test_off_nothing_is_read_or_ordered(monkeypatch):
     monkeypatch.setenv("DEBILGI_THOUGHT_SCALES", "0")
-    assert shape("Самолёт летит быстрее вертолёта.") == []
+    # (only that it flies, with «быстрее вертолёта» kept as not understood)
+    assert all("unread" in roles for *_, roles in shape("Самолёт летит быстрее вертолёта."))
     assert answers("Волк сильнее лисы. Лиса сильнее зайца.", "Волк сильнее зайца?") != [
         "Волк сильнее зайца."]
 

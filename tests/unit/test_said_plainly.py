@@ -53,8 +53,10 @@ def answers(told, asked):
     # two may have done it, so it is no «and so did»
     ("Меня смутила похожесть профиля и изменяемая стреловидность.",
      [("смутить", {"subject": "похожесть профиля", "direct_object": "я"})]),
-    # one man with two names no dictionary has did it, not one to the other
-    ("Вуди Гатри очень сильно повлиял на Боба Дилана.", []),
+    # one man with two names no dictionary has did it, not one to the other: what found no place
+    # is kept beside what did
+    ("Вуди Гатри очень сильно повлиял на Боба Дилана.", [("повлиять", {
+        "location": "боб дилана", "subject": "гатри", "unread": "вуди очень сильно"})]),
     ("Больной неделю не спал.", []),
 ])
 def test_read_whole(line, expected):

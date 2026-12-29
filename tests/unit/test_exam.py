@@ -146,7 +146,8 @@ def test_the_doing_is_put_back(line, whole):
     ("Не уверен, что Оля пришла.", []),
 ])
 def test_a_told_reason_is_told_too(line, told):
-    said = [realize_thought(t)[0].text for t in read_thoughts(line, perspective="other")]
+    said = [r.text for t in read_thoughts(line, perspective="other")
+            for r in realize_thought(t)[:1] if t.clause_kind != "content"]
     assert [s for s in said if s in {"Оля пришла.", *told}] == told
 
 
