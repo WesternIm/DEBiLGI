@@ -452,9 +452,16 @@ def _said(x: float, near: bool = False) -> str:
     return smooth.told(known) if plain is None else shares.told(plain)
 
 
+def _is(name: str, x: float) -> str:
+    try:
+        return f"{name} = {_said(x)}"
+    except NotKnown:
+        return f"{name} {_said(x, True)}"
+
+
 def _all(f: Found | both.Places, letter: str) -> str:
     if isinstance(f, both.Places):
-        return " или ".join(", ".join(f"{name} = {_said(x)}" for name, x in zip(
+        return " или ".join(", ".join(_is(name, x) for name, x in zip(
             f.letters, at, strict=True)) for at in f.at)
     again = "" if f.step is None else " + " + re.sub(
         r"^(-?[\d]*)\*?π(.*)$", r"\1πk\2", smooth.told(f.step))

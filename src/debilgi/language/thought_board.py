@@ -13,7 +13,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 LIKELY, MAYBE, GUESS = 0.7, 0.4, 0.15  # (each is said with its own word, none as a fact)
-COVER = 0.2  # so much of the question stands in a line when that was told of (one of fifty others)
 LATE = 1.0  # so many seconds are left to it when the time for the whole answer ran out
 LINES = 6  # so many lines are read closely, those that hold most of the question
 
@@ -41,6 +40,7 @@ class Found:
     trust: float
     by: tuple[str, ...]
     more: str = ""  # what was told next of the same, where the question asks for more
+    reckoned: str = ""  # what comes out of the piece, where that is asked for («61 год»)
 
     @property
     def told(self) -> str:
@@ -49,9 +49,12 @@ class Found:
 
     @property
     def inside(self) -> str:
-        """The piece as it stands inside a line («в 1943 году», where it opened its own)."""
+        """The piece as it stands inside a line («в 1943 году», where it opened its own), or what
+        was reckoned of it."""
         from debilgi.language.rearranged import small_start
 
+        if self.reckoned:
+            return self.reckoned
         return small_start(self.text) if self.source.lstrip().startswith(self.text) else self.text
 
     @property
@@ -195,11 +198,15 @@ def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
     from debilgi.language.semantic_graph import read_thoughts
 
     book = learnt_reader.book()
-    if book is None or not book.wants_a_piece(question):
+    if book is None:
         return None
+    if not book.wants_a_piece(question):
+        return _yes_or_no(question, texts, book)
+    if (both := _asked_twice(question, texts)) is not None:
+        return both
     lines = [one for one in pointed.lines_of(texts, question) if not book.asks_unmarked(one)]
     marks = pointed.marks(question, lines, least=1)  # («Что такое неф?»)
-    if not marks or max(marks) < COVER:
+    if not marks:
         return None  # it was not told of
     # (in the order they were told, for one may go on from another)
     near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:LINES])
@@ -218,7 +225,42 @@ def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
         return None
     if found is not None and book.asks_for_more(question):
         found = replace(found, more=goes_on(found.source, texts))
+    if found is not None:
+        from debilgi.reckoning import how_long
+
+        if (long := how_long.told_by(question, found.text, found.source)) is not None:
+            # (two dates where a length is asked for: 69 of 77 such were right, however unsure the piece)
+            found = replace(found, reckoned=long, trust=max(found.trust, GUESS))
     return found
+
+
+def _asked_twice(question: str, texts: Sequence[str]) -> Found | None:
+    """«На сколько Волга длиннее Днепра?»: he asks himself of each, and reckons."""
+    from debilgi.reckoning import twice
+
+    seen: list[Found] = []
+
+    def read(half: str):
+        found = look(half, texts, alone=True)
+        if found is None or found.trust < GUESS:
+            return None
+        seen.append(found)
+        return found.text, found.trust
+
+    got = twice.answered(question, texts, read)
+    return replace(seen[0], reckoned=got[0], trust=got[1]) if got else None
+
+
+def _yes_or_no(question: str, texts: Sequence[str], book) -> Found | None:
+    from debilgi.language import pointed, yes_or_no
+
+    if not yes_or_no.asked_of(question)[0]:
+        return None
+    lines = [one for one in pointed.lines_of(texts, question) if not book.asks_unmarked(one)]
+    if (said := yes_or_no.answered(question, lines)) is None:
+        return None
+    return Found(said.line, lines[said.line], lines[said.line], said.trust, ("yes or no",),
+                 reckoned=said.text)
 
 
 def fitting(question: str, lines: Sequence[str], told: Sequence[float], first: int,

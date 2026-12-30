@@ -44,6 +44,13 @@ def _all_off(offs: Sequence[Off], at: Sequence[float]) -> list[float] | None:
     return None if any(isinstance(m, complex) or not math.isfinite(m) for m in much) else much
 
 
+def _small(sides: Sequence[Sequence[float]], at: Sequence[float]) -> float:
+    """How far off the sides may be and still meet: where the numbers are great, so is what the
+    machine loses."""
+    return 1e-9 * max(1.0, *(sum(abs(s[k] * x) for s, x in zip(sides, at, strict=True)) / 1e3
+                             for k in range(len(at))))
+
+
 def _solved(rows: list[list[float]]) -> list[float] | None:
     """How far to move each letter, for every side to meet the other if they go on as they do."""
     n = len(rows)
@@ -60,7 +67,7 @@ def _solved(rows: list[list[float]]) -> list[float] | None:
 
 
 def _from(offs: Sequence[Off], at: list[float]) -> list[float] | None:
-    much = _all_off(offs, at)
+    much, small = _all_off(offs, at), 1e-9
     for _ in range(_STEPS):
         if much is None:
             return None
@@ -71,11 +78,12 @@ def _from(offs: Sequence[Off], at: list[float]) -> list[float] | None:
             up = _all_off(offs, [*at[:i], x + h, *at[i + 1:]])
             down = _all_off(offs, [*at[:i], x - h, *at[i + 1:]])
             if up is None or down is None:
-                return at if far < 1e-9 else None
+                return at if far < small else None
             sides.append([(u - d) / (2 * h) for u, d in zip(up, down, strict=True)])
+        small = _small(sides, at)
         move = _solved([[*(s[k] for s in sides), -much[k]] for k in range(len(offs))])
         if move is None:
-            return at if far < 1e-9 else None
+            return at if far < small else None
         part = 1.0
         while part > 0.03:
             to = [x + part * m for x, m in zip(at, move, strict=True)]
@@ -84,14 +92,14 @@ def _from(offs: Sequence[Off], at: list[float]) -> list[float] | None:
                 break
             part /= 2
         else:
-            return at if far < 1e-9 else None
+            return at if far < small else None
         if max(map(abs, to)) > 1e7:
             return None
         near = max(abs(a - b) for a, b in zip(at, to, strict=True))
         at, much = to, there
         if near < 1e-13 * max(1.0, *map(abs, at)):
             break
-    return at if much is not None and max(map(abs, much)) < 1e-9 else None
+    return at if much is not None and max(map(abs, much)) < small else None
 
 
 def found(offs: Sequence[Off], letters: tuple[str, ...],
@@ -100,12 +108,18 @@ def found(offs: Sequence[Off], letters: tuple[str, ...],
     if len(offs) != len(letters) or len(letters) not in _FROM:
         raise NotKnown("as many lines as letters")
     kept: list[tuple[float, ...]] = []
-    for start in itertools.product(_FROM[len(letters)], repeat=len(letters)):
+    near = _FROM[len(letters)]
+    starts = itertools.product(near, repeat=len(letters))
+    if len(letters) == 2:  # (the numbers may be great, or very small)
+        starts = itertools.chain(starts, *(itertools.product(
+            [x * by for x in near[:6]], repeat=2) for by in (300.0, 0.01)))
+    for start in starts:
         if (at := _from(offs, list(start))) is None:
             continue
         plain = tuple(map(exact, at))
-        much = _all_off(offs, plain)
-        at = plain if much is not None and max(map(abs, much)) < 1e-9 else tuple(at)
+        much, was = _all_off(offs, plain), _all_off(offs, at)
+        at = plain if much is not None and max(map(abs, much)) <= max(
+            1e-9, 2 * max(map(abs, was or [0.0]))) else tuple(at)
         if not any(max(abs(a - b) for a, b in zip(at, one, strict=True)) < 1e-5 * max(
                 1.0, *map(abs, at)) for one in kept):
             kept.append(at)

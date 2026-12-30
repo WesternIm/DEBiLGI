@@ -165,3 +165,23 @@ def test_a_question_of_one_thing_is_looked_for_too():
     assert pointed.marks("Что такое неф?", [line]) == []
     assert pointed.marks("Что такое неф?", [line], least=1) == [1.0]
     assert pointed.marks("Что такое апсида?", [line], least=1) == []
+
+
+def test_what_another_word_explains_does_not_ask():
+    asks = lr.asking([lr.seen(q) for q in (
+        "Когда родился Пётр?", "Где родился Иван?", "Когда родился Олег?", "Где вырос Иван?",
+        "Когда приехал Олег?", "Где живёт Анна?")] * 2, [lr.seen("Пётр приехал в город.")] * 40)
+    assert {"когда", "где"} <= asks and "родился" not in asks
+
+
+def test_a_mark_on_a_letter_may_be_left_off():
+    assert lr.near("черный", "чёрный") and lr.near("cafe", "café")
+    assert not lr.near("черный", "красный")
+
+
+def test_words_that_ask_are_known_with_dots_and_without():
+    from debilgi.language import learnt_reader
+
+    book = learnt_reader.book()
+    assert book.wants_a_piece("В чём заключается главный изъян?")
+    assert book.edge.asked(learnt_reader.seen("В чём дело?")) == ("чем", "дело")

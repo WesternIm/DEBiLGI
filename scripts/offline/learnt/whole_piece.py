@@ -28,7 +28,7 @@ def looked(book, path):
     """(what is seen of each piece, which of them are right) for each question."""
     for _, question, lines, at, (a, b), _ in examples(path):
         marks = pointed.marks(question, lines, least=1)
-        if not marks or max(marks) < thought_board.COVER or not book.wants_a_piece(question):
+        if not marks or not book.wants_a_piece(question):
             continue
         near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:thought_board.LINES])
         some = [lines[i] for i in near]

@@ -29,6 +29,12 @@ def _unknown(projection,source,why):
     return Projection("unresolved",projection,"Я не знаю: "+why+".","scope_guard",source)
 
 
+def _of(month):
+    """«январь» → «января», asked of the forms he knows."""
+    form=measures.so_many(Fraction(2),month).split()[-1]
+    return form if form!=month else month
+
+
 def _words(text):
     return tuple(measures.lemma(t)[0] for t in rounds._TOKEN.findall(text) if t[0].isalpha())
 
@@ -82,6 +88,8 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
     # Only an explicit temporal unit projection and acquired relative words
     # can select a civil clock field. Unknown nouns are not projected away.
     units=frozenset(words)&_UNITS
+    dated=re.search(r"\d{4}\s+год",asked) is not None
+    if dated and units-{"год"} in _FIELDS:units-={"год"}  # («1 января 2027 |года|»: said of the date)
     fields=_FIELDS.get(units)
     # A fully stated Gregorian date is a different source from event clock.
     # Reuse the existing hours date reader and the same civil projection.
@@ -102,8 +110,25 @@ def project(text,before=(),*,clock_at=None,calendar_zone=None):
                 v=rows.spelled.get(value,value).capitalize()+"."
                 return Projection("ready",fields,v,"civil_date+NamedCycle+MixedRadix","stated_date")
             return Projection("ready",fields,str(day.day if fields=="day_of_month" else day.year)+".","civil_date","stated_date")
+    if ht is not None and not inside and any(w in rounds._ASKS for w in words):
+        # («Какое число будет через 45 дней после 20 января 2027 года?»)
+        far=hours.heard(asked,ht[1],exact_literals=True)
+        way=knows.moved(frozenset(w for w in words if knows.moved(frozenset((w,)),1) in (1,-1)),1)
+        if (len(far.points)==len(far.lengths)==1 and far.points[0][0]=="date" and far.points[0][2] is not None
+                and far.unit is None and not far.literal_errors and far.lengths[0]%1440==0 and way in (1,-1)):
+            try:end=date(far.points[0][2],1,1)+timedelta(days=int(far.points[0][1])-1+way*int(far.lengths[0]//1440))
+            except (ValueError,OverflowError):return _unknown("civil_day","stated_date","не определена дата")
+            rows=_calendar_rows(held)
+            if {"день","неделя"}<=set(words):
+                anchor=rows.one(_ANCHORS["weekday"]);value=_cycle(rows,anchor,end.weekday()) if anchor else None
+                return value and Projection("ready","weekday",rows.spelled.get(value,value).capitalize()+".","civil_date+NamedCycle","stated_date")
+            anchor=rows.one(_ANCHORS["month"]);value=_cycle(rows,anchor,end.month-1) if anchor else None
+            if value and "число" in words:
+                name=_of(value)
+                return Projection("ready","civil_day",f"{end.day} {name} {end.year} года.","civil_date","stated_date")
     if not inside and units=={"день"} and any(w in rounds._ASKS for w in words) and knows.moved(frozenset(words)-units,None) is not None:
-        return _unknown("civil_day","event_clock","не указан вид календарного дня")
+        # («Сегодня вторник. Какой день будет послезавтра?»: what was told says which)
+        return None if rounds.answered(text,before) else _unknown("civil_day","event_clock","не указан вид календарного дня")
     if fields and not inside and any(w in rounds._ASKS for w in words) and not re.search(r"\d",asked):
         rest=frozenset(words)-units
         step=knows.moved(rest,None)

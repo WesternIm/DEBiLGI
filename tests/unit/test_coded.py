@@ -67,3 +67,13 @@ def test_one_writing_gives_what_its_language_has_it_give():
     "Вася (мой брат) купил 3 яблока.", "f(x) = 2 * x + 1. Чему равно f(3)?"])
 def test_what_is_not_known_is_not_told(text):
     assert coded.answered(text) is None
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ("def mid(a, b): return (a + b) / 2. Что вернёт mid(70, 76)?", "mid(70, 76) = 73"),
+    ("def f(x): y = x * 2; return y + 1. Что вернёт f(7)?", "f(7) = 15"),
+    ("Что вернёт f(3), если def f(x): return x ** 2", "f(3) = 9"),
+    ("def f(x):\n    if x > 5: return 1\n    return 0.5\nЧто вернёт f(7)?", "f(7) = 1"),
+])
+def test_code_written_on_one_line(asked, said):
+    assert coded.answered(asked) == said

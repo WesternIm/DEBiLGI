@@ -38,7 +38,7 @@ def test_the_book_there_is_answers_by_it():
     # (an open article of Wikipedia)
     line = "Альбом дуэта Angus & Julia Stone вышел 15 сентября 2017 года в Австралии на лейбле EMI."
     found = tb.look("В какой стране вышел альбом?", [line], alone=True)
-    assert found is not None and found.by == ("whole",) and found.text == "в Австралии"
+    assert found is not None and found.by == ("whole",) and "в Австралии" in found.text and "вышел" not in found.text
 
 
 def test_a_word_asked_for_is_found_by_the_one_said_for_it():
@@ -66,3 +66,25 @@ def test_where_the_answer_is_not_told_it_is_less_sure():
     assert "единицу плотности магнитного потока" in found.inside and found.trust >= board.MAYBE
     without = board.look(asked, told, alone=True)
     assert without is None or without.trust < board.MAYBE
+
+
+def test_a_piece_is_also_cut_as_a_branch():
+    from debilgi.language import whole_piece
+    from debilgi.language.learnt_reader import seen
+
+    line = seen("Мост построили рабочие старого завода (Омск) весной.")
+    onto = whole_piece.tied(line.text, line.spans)
+    a, b = whole_piece._branch(line, onto, line.low.index("рабочие"))
+    assert line.text[a:b].startswith("рабочие старого завода")
+    assert whole_piece.tied("", ()) == {}
+
+
+def test_pieces_that_give_one_answer_stand_up_for_each_other():
+    marks = {(0, 0, 10): 2.0, (0, 2, 10): 1.9, (0, 0, 9): 1.9, (1, 0, 10): 0.0}
+    tried = wp.Tried(None, (), (1.0, 1.0), {}, {})
+    together = wp.there(marks, (0, 0, 10), tried)
+    apart = wp.there({(0, 0, 10): 2.0, (0, 20, 30): 1.9, (0, 40, 50): 1.9, (1, 0, 10): 0.0},
+                              (0, 0, 10), tried)
+    assert together["sure"] == apart["sure"]
+    assert together["one"] > 0.8 > apart["one"]
+    assert together["against"] > apart["against"]

@@ -1,4 +1,4 @@
-"""People ask with no «?» too (lines of open articles)."""
+"""People ask with no «?» too."""
 
 from tests.integration.test_scene_talk import chat  # noqa: F401
 
@@ -7,11 +7,11 @@ async def test_a_question_with_no_mark_is_answered_by_what_was_told(chat, monkey
     for flag in ("BOARD", "TURN_SCOPE"):
         monkeypatch.setenv(f"DEBILGI_THOUGHT_{flag}", "1")
     await chat.say("В 1904 году было принято новое Положение об учреждениях мелкого кредита.")
-    await chat.say("Седловина между Тепе-Оба и Лысой представляет собой узкий коридор.")
+    await chat.say("Переправа между Заречьем и Слободой представляет собой узкий коридор.")
     said = await chat.say("в каком году было принято Положение об учреждениях мелкого кредита")
     assert said and "1904" in said
     # asked again, the question itself is not what was told
-    said = await chat.say("Что представляет собой седловина между Тепе-Оба и Лысой")
+    said = await chat.say("Что представляет собой переправа между Заречьем и Слободой")
     assert said and "узкий коридор" in said
     for line in ("Когда я пришёл, было темно.", "как же я устал", "Ладно, пока."):
         said = await chat.say(line)

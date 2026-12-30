@@ -33,6 +33,8 @@ _CUT = re.compile(r"[^\W\d]\w*|\d+(?:\.\d+)?|[(){}\[\],;]|\n|[^\w\s(){}\[\],;]+"
 # (what is written for people; «n // 2» is a sign there)
 _NOTES = re.compile(r'""".*?"""|/\*.*?\*/|(?<![\w)] )(?<![\w)])//[^\n]*'
                     r"|(?m:^\s*#[^\n]*| #\s[^\n]*)", re.S)
+# (a sentence of the talk ends there: in code nothing follows a full stop and a gap)
+_TALK = re.compile(r"(?<=[\w)\]])[.?!]\s+(?=[^\W\d])")
 _ALIKE = frozenset({"==", "!=", ">=", "<=", "===", "!=="})
 _ASKED = re.compile(r"(?<![\w.])([^\W\d]\w*)\(([^()]*)\)")
 
@@ -88,6 +90,7 @@ def pieces(text: str) -> list[str]:
     text = _NOTES.sub("", text.replace("\r", ""))
     if "{" in text:
         return _CUT.findall(text)
+    text = _TALK.sub("\n", text)
     out: list[str] = []
     deep: list[int] = []
     for line in text.expandtabs(4).split("\n"):
@@ -104,8 +107,18 @@ def pieces(text: str) -> list[str]:
                 deep.pop()
         if not deep or at > deep[-1]:
             deep.append(at)
-        out += [*_CUT.findall(line), "\n"]
+        out += [*_on_one_line(_CUT.findall(line)), "\n"]
     return out + ["}"] * (len(deep) - 1)
+
+
+def _on_one_line(line: list[str]) -> list[str]:
+    """«def f(x): return x + 1»: what goes on after the colon is the block of it."""
+    deep = 0
+    for i, piece in enumerate(line):
+        deep += (piece in "([") - (piece in ")]")
+        if piece == ":" and not deep and "?" not in line[:i] and i + 1 < len(line):
+            return [*line[:i], "{", *_on_one_line(line[i + 1:]), "}"]
+    return line
 
 
 def _shut(line: list[str], at: int) -> int:
@@ -157,7 +170,7 @@ def functions(text: str) -> list[Function]:
         # (of «int a» and «a int» it is the one that the block speaks of)
         given = tuple(next((p for p in reversed(part) if p in body), part[-1] if part else "")
                       for part in _by(line[at + 1:end], ","))
-        if line[at - 1] not in _heads() and all(given):
+        if line[at - 1] not in _heads() and all(re.match(r"[^\W\d]", g) for g in given):
             put = {a for a, b in zip(body, body[1:], strict=False) if re.match(r"[^\W\d]", a) and (
                 b in {"++", "--"} or b[-1] == "=" and b not in _ALIKE)}
             found.append(Function(line[at - 1], given, tuple(body),

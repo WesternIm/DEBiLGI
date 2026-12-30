@@ -468,7 +468,7 @@ def event_hole_enabled() -> bool:
 
 
 def temporal_coordinate_enabled() -> bool:
-    """Opt-in research wiring of an explicit zone/source event clock; off even in thought=all."""
+    """Opt-in research wiring of an explicit zone/source event clock; on in thought=all."""
     return os.environ.get("DEBILGI_TEMPORAL_COORDINATE", "").strip().lower() in _ON
 
 
@@ -779,7 +779,7 @@ def apply_thought_profile() -> None:
     set, so a single part can still be turned off beside it (``DEBILGI_THOUGHT_WEIGHT=0``)."""
     if os.environ.get("DEBILGI_THOUGHT", "").strip().lower() != "all":
         return
-    for name in ("DEBILGI_THINKING", "DEBILGI_THINKING_GENERALIZE",
+    for name in ("DEBILGI_THINKING", "DEBILGI_THINKING_GENERALIZE", "DEBILGI_TEMPORAL_COORDINATE",
                  *(f"DEBILGI_THOUGHT_{flag}" for flag in THOUGHT_FLAGS)):
         os.environ.setdefault(name, "1")
 

@@ -17,6 +17,7 @@ import gzip
 import json
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -27,14 +28,29 @@ _NAMES = {"Name", "Surn", "Patr", "Geox", "Orgn"}
 _KEPT = _NAMES | {"anim", "NUMR", "PRTS", "PRTF", "INFN"}
 _BREAKS = ",;:()—–-"
 _RATE = 0.12
-_OFTEN, _OFTENER = 0.001, 4
+_OFTEN, _OFTENER = 0.0004, 4
+_ALONE, _FEW = 0.5, 3  # so much of its questions a word that asks is alone in, and at least so many
 _WIDER = 1.5  # an answer so many times longer than others is a long one
 _ENOUGH = 20  # so many answers tell how long they mostly are
 _OFFERS = 0.3  # so much worth a word beside the answer has when it offers one
 
 
+@lru_cache(maxsize=65536)
+def bare(word: str) -> str:
+    """The letters without what may be left off them in writing: «чёрный» is «черный»."""
+    return word if word.isascii() else "".join(
+        sign for sign in unicodedata.normalize("NFKD", word) if not unicodedata.combining(sign))
+
+
+def dotted(words) -> frozenset[str]:
+    """The words, and as they are written with the dots people may leave off («чем», «чём»)."""
+    return frozenset(words) | {w[:i] + "ё" + w[i + 1:] for w in words
+                               for i, sign in enumerate(w) if sign == "е"}
+
+
 def near(a: str, b: str) -> bool:
     """One word in two forms, as far as letters tell: they begin alike."""
+    a, b = bare(a), bare(b)
     same = 0
     for x, y in zip(a, b, strict=False):
         if x != y:
@@ -252,7 +268,8 @@ class Edge:
     def asked(self, question: Seen) -> tuple[str, str]:
         """The word that asks and the one after it: «сколько лет», «кто»."""
         at = next((i for i, w in enumerate(question.low) if w in self.asks), None)
-        return ("", "") if at is None else (question.low[at], "".join(question.low[at + 1:at + 2]))
+        return ("", "") if at is None else (
+            question.low[at].replace("ё", "е"), "".join(question.low[at + 1:at + 2]))
 
     @staticmethod
     def rays(line: Seen, i: int, asked: tuple[str, str]):
@@ -348,7 +365,7 @@ class Book:
             json.dump({"readers": {e: [r.questions, r.asked, r.worth]
                                    for e, r in self.readers.items()},
                        "edge": self.edge.worth, "trust": self.trust, "sure": self.sure,
-                       "asks": sorted(self.asks), "usual": self.usual,
+                       "asks": sorted(w for w in self.asks if "ё" not in w), "usual": self.usual,
                        "whole": self.whole, "whole_trust": self.whole_trust,
                        "there": self.there},
                       out, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -360,9 +377,9 @@ def _read(path) -> Book:
         told = json.load(source)
     return Book({e: Reader(e, worth, Counter(asked), n)
                  for e, (n, asked, worth) in told["readers"].items()},
-                Edge(told["edge"], frozenset(told["asks"])),
+                Edge(told["edge"], dotted(told["asks"])),
                 {who: tuple(n) for who, n in told["trust"].items()}, told["sure"],
-                frozenset(told["asks"]), told.get("usual", {}), told.get("whole", {}),
+                dotted(told["asks"]), told.get("usual", {}), told.get("whole", {}),
                 told.get("whole_trust", []), told.get("there", {}))
 
 
@@ -419,15 +436,27 @@ class Taught:
 
 
 def asking(questions: list[Seen], lines: list[Seen]) -> frozenset[str]:
-    def shares(some, first):
-        said = Counter(w for one in some for w in set(one.low[:1] if first else one.low))
-        return lambda w: (said[w] + (some is lines)) / len(some)
-
-    found = set()
+    """Words that ask: questions say them far oftener than lines do, and it is by them alone that
+    the question asks. «Родился» and «2019» are often in questions too, but «когда» or «какой»
+    stands there beside them and explains them; what is explained is left out."""
+    may = set()
     for first in (True, False):
-        asked, told = shares(questions, first), shares(lines, first)
-        found |= {w for one in questions for w in one.low if w[0].isalnum()
-                  and asked(w) >= _OFTEN and asked(w) >= _OFTENER * told(w)}
+        asked, told = (Counter(w for one in some for w in set(one.low[:1] if first else one.low))
+                       for some in (questions, lines))
+        may |= {w for w, n in asked.items() if w[0].isalnum() and n >= _OFTEN * len(questions)
+                and n / len(questions) >= _OFTENER * (told[w] + 1) / len(lines)}
+    left = [may.intersection(one.low) for one in questions]
+    whole = Counter(w for one in left for w in one)
+    found = set()
+    while alone := Counter(w for one in left for w in one):
+        word, n = min(alone.items(), key=lambda one: (-one[1], one[0]))
+        if n < _FEW:
+            break
+        if n >= _ALONE * whole[word]:
+            found.add(word)
+            left = [one for one in left if word not in one]
+        else:
+            left = [one - {word} for one in left]
     return frozenset(found)
 
 
@@ -457,5 +486,5 @@ def taught_edge(examples, asks: frozenset[str] = frozenset(), times: int = 3) ->
     return Edge({name: round(w - total[name] / max(1, now), 4) for name, w in worth.items()}, asks)
 
 
-__all__ = ["Book", "Edge", "Reader", "Seen", "Taught", "asking", "book", "near", "seen", "taught_edge",
-           "usual_length"]
+__all__ = ["Book", "Edge", "Reader", "Seen", "Taught", "asking", "book", "bare", "near", "seen",
+           "taught_edge", "usual_length"]

@@ -97,3 +97,35 @@ def test_the_clock_is_known_only_where_the_zone_is(monkeypatch):
     assert hours.answered("Сколько минут от 14:20 до 15:05?", told) == "45 минут."
     monkeypatch.setenv(rounds.ENV_ZONE, "Nowhere/Here")
     assert rounds.by_the_clock(now) == ()
+
+
+def test_a_time_is_asked_in_other_words():
+    from debilgi.reckoning import hours
+
+    for asked, answer in (
+        ("Сейчас 21:30. Сколько будет времени через 4 часа?", "1:30."),
+        ("Автобус выехал в 22:10. Автобус ехал 3 часа. Во сколько приехал автобус?", "1:10."),
+        ("Автобус выехал в 22:10 и ехал 3 часа. Во сколько он приехал?", "1:10."),
+        ("Спектакль начался в 23:10 и закончился в 00:40. Сколько он длился?", "1 час 30 минут."),
+        ("Спектакль начался в 23:10. Спектакль закончился в 00:40. Сколько минут длился спектакль?", "90 минут."),
+        ("Аня встала в 6:30. Боря встал в 6:10. На сколько минут Боря встал раньше?", "20 минут."),
+    ):
+        assert hours.answered(asked) == answer
+
+
+def test_the_year_of_a_date_does_not_hide_what_is_asked():
+    from debilgi.reckoning import time_ingress
+
+    assert time_ingress.project("Какой день недели был 12 апреля 1961 года?").answer == "Среда."
+    assert time_ingress.project("Какой день недели 1 января 2027 года?").answer == "Пятница."
+
+
+def test_a_day_is_reckoned_from_a_told_date():
+    from debilgi.reckoning import time_ingress
+
+    for asked, answer in (
+        ("Какое число будет через 40 дней после 28 февраля 2027 года?", "9 апреля 2027 года."),
+        ("Какое число было за 10 дней до 5 марта 2024 года?", "24 февраля 2024 года."),
+        ("Какой день недели будет через 100 дней после 1 января 2027 года?", "Воскресенье."),
+    ):
+        assert time_ingress.project(asked).answer == answer

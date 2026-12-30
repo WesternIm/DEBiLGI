@@ -8,6 +8,7 @@ and no kind of formula has a rule of its own.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 import re
@@ -35,6 +36,7 @@ class Seen:
     much: float
     reached: bool
     at: float
+    turn: int = 0  # (1 where it goes up to it and then down, -1 the other way round)
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,19 @@ class Like:
             One(side, lambda x: 0.0, _ANY) for side in (self.of, *self.under)])
         if made is None:
             raise NotKnown("where it is anything")
-        return made
+        return Found(tuple(dataclasses.replace(
+            p, with_low=p.with_low and not (p.low < p.high and self._runs_off(p.low, 1)),
+            with_high=p.with_high and not (p.low < p.high and self._runs_off(p.high, -1)))
+            for p in made.pieces), made.step)
+
+    def _runs_off(self, x: float, side: int) -> bool:
+        """Coming nearer to the place it goes on as fast or faster: it is nothing there, though the
+        machine, which has the place only nearly, reckons something."""
+        row = [self._worth(x + side * 10.0 ** -n * max(1.0, abs(x))) for n in range(3, 9)]
+        if None in row:
+            return False
+        moves = [abs(b - a) for a, b in itertools.pairwise(row)]
+        return moves[-1] > 1e-6 and all(b > 0.9 * a for a, b in itertools.pairwise(moves))
 
     def _worth(self, x: float) -> float | None:
         try:
@@ -98,7 +112,7 @@ class Like:
                 at = self._sharp(a, b, 1 if up else -1)
                 if at is not None and (much := self._worth(at)) is not None and (
                         not turns or abs(turns[-1].at - at) > _TINY):
-                    turns.append(Seen(much, True, at))
+                    turns.append(Seen(much, True, at, 1 if up else -1))
         ends = self._end(piece, True), self._end(piece, False)
         if None in ends and not turns:
             raise NotKnown("what it comes to")
@@ -167,6 +181,16 @@ class Like:
                     out.append(Piece(a.at, b.at, a.reached, b.reached))
         return Found(tuple(out), self.where.step)
 
+    def turns(self, *ups: int) -> list[Seen]:
+        """The places where it turns, from the left to the right."""
+        for piece, _ in self.pieces:
+            if self._end(piece, True) is None or self._end(piece, False) is None:
+                raise NotKnown("it turns for ever")
+        out = sorted((s for s in self.seen if s.turn in ups), key=lambda s: s.at)
+        if not out:
+            raise NotKnown("it never turns")
+        return out
+
     def zeros(self) -> Found:
         made = holds.found((One(self.of, lambda x: 0.0, RELATIONS["="]), *self.within))
         if made is None:
@@ -193,7 +217,11 @@ class Like:
 def _much(seen: Seen) -> str:
     if not seen.reached or not math.isfinite(seen.much):
         raise NotKnown("it only comes near to it")
-    return holds._said(seen.much)
+    return holds._said(seen.much, True)
+
+
+def _at(row: Sequence[Seen], letter: str) -> str:
+    return " или ".join(holds._is(letter, s.at) for s in row)
 
 
 ASKS: dict[str, Callable[[Like], str]] = {
@@ -201,6 +229,11 @@ ASKS: dict[str, Callable[[Like], str]] = {
     "worths": lambda f: holds._all(f.worths(), f.letter),
     "greatest": lambda f: _much(f.most(1)),
     "least": lambda f: _much(f.most(-1)),
+    "tops": lambda f: _at(f.turns(1), f.letter),
+    "bottoms": lambda f: _at(f.turns(-1), f.letter),
+    "turns": lambda f: _at(f.turns(1, -1), f.letter),
+    "how much at turns": lambda f: "; ".join(
+        f"{'максимум' if s.turn > 0 else 'минимум'} {_much(s)} при {holds._is(f.letter, s.at)}" for s in f.turns(1, -1)),
     "grows": lambda f: holds._all(f.moving(1), f.letter),
     "falls": lambda f: holds._all(f.moving(-1), f.letter),
     "again": lambda f: holds._said(f.again()),
@@ -212,7 +245,7 @@ ASKS: dict[str, Callable[[Like], str]] = {
 
 _NUMBER = r"[-−–]?\s*[()\dπ,./√^*]+|[-−–]?\s*(?:∞|бесконечность)"
 _STRETCH = re.compile(rf"([\[(])\s*({_NUMBER})\s*;\s*({_NUMBER})\s*([\])])")
-_NAMED = re.compile(r"(?:^|(?<=\s))(?:[a-z]\s*\(\s*([a-zхα])\s*\)|[yу])\s*=\s*(.+)$")
+_NAMED = re.compile(r"(?:^|(?<=\s))(?:[a-zA-Z]\s*\(\s*([a-zхα])\s*\)|[yу])\s*=\s*(.+)$")
 
 
 def _of(text: str) -> tuple[frozenset[str], Like] | None:

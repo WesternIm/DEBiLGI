@@ -14,12 +14,13 @@ import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
 from debilgi.language import thinking
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.reckoning import measures, rounds
 from debilgi.reckoning.measures import lemma, names, number
 
@@ -82,6 +83,12 @@ class Times:
             return None  # do not truncate an asserted fractional calendar length
         return int(many) + (
             year is not None and calendar.isleap(year) and month == "февраль")
+
+
+def _of_which(word: str) -> bool:
+    """«сколько будет |времени|», but «во сколько приехал |поезд|»."""
+    cases = {r.case for r in DEFAULT_MORPHOLOGY.parse_word(word) if r.part_of_speech == "noun"}
+    return "genitive" in cases and "nominative" not in cases
 
 
 def heard(sentence: str,times: Times,*,exact_literals:bool=False) -> Line:
@@ -152,10 +159,15 @@ def heard(sentence: str,times: Times,*,exact_literals:bool=False) -> Line:
                 continue
         if token[0].isalpha():
             word, sort = lemma(token)
-            if unit is None and i and lemma(tokens[i - 1])[0] == "сколько" and names(token) and (
+            # («Сколько |будет| времени»: what is asked of may stand past a doing)
+            asks = [lemma(t) for t in tokens[max(i - 2, 0) : i]]
+            ask = asks[-1][0] if asks else ""
+            if len(asks) == 2 and asks[1][1] == "verb" and asks[0][0] == "сколько" and _of_which(token):
+                ask = "сколько"
+            if unit is None and ask == "сколько" and names(token) and (
                     times.minutes(token) is not None):
                 unit = token
-            elif i and lemma(tokens[i - 1])[0] in rounds._ASKS and names(token):
+            elif ask in rounds._ASKS and sort == "noun" and names(token):
                 pass  # («который |час|», «какой |поезд|»: of what kind)
             elif sort == "noun" or token[0].isupper() and i and names(token):
                 things.append(word)
@@ -202,7 +214,9 @@ def _ways(asked: Line, story: Sequence[Line]) -> dict[str, object]:
                 return found  # (nobody said whether that February is a long one)
             found["apart"] = apart * 1440
         else:
-            found["apart"] = abs(apart)
+            # (one and the same began and ended: the later told is the later, past midnight too)
+            same = points[0][1].things & points[1][1].things
+            found["apart"] = apart % 1440 if same else abs(apart)
     if len(points) >= 2 and kind == "clock" and len({s.who for _, s in points}) == len(points):
         held = sorted(((p[1], s.who) for p, s in points if s.who), key=lambda x: x[0])
         if len(held) == len(points) and len({at for at, _ in held}) == len(held):
@@ -213,14 +227,14 @@ def _ways(asked: Line, story: Sequence[Line]) -> dict[str, object]:
 @dataclass
 class Lesson:
     # («раньше»: who was the first, or how much the sooner, by whether «сколько» is asked)
-    ways: dict[tuple[bool, str], set[str]] = field(default_factory=dict)
+    ways: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     met: Counter = field(default_factory=Counter)
 
     def way(self, asked: Line, told: frozenset[str], found) -> str | None:
-        left, many = set(found), asked.unit is not None
+        left, many = set(found), _kind(asked, found)
         if left == {"there"}:
             # («Урок начался в 8:00. Когда начался урок?»: it was told, and no word asks for more)
-            return "there" if asked.words and not many and not asked.points and all(
+            return "there" if asked.words and many == "when" and not asked.points and all(
                 w in told or self.ways.get((many, w)) == set() for w in asked.words) else None
         if any((many, w) not in self.ways and w not in told for w in asked.words):
             return None
@@ -235,9 +249,15 @@ class Lesson:
 _WHO, _LONG = frozenset({"first", "last"}), frozenset({"apart"})
 
 
+def _kind(asked: Line, found) -> str:
+    """How long, who or when: a word may turn each its own way («приехал позже», «когда приехал»)."""
+    return "long" if set(found) & _LONG else "who" if set(found) & _WHO else "when"
+
+
 def _shape(asked: Line, found: dict) -> dict:
     """Asked how many minutes, a length is meant; asked who, one of those told of."""
-    if asked.unit is not None:
+    if asked.unit is not None or (
+            "сколько" in asked.words and not asked.words & _AT and not set(found) - _LONG):
         return {k: v for k, v in found.items() if k in _LONG}
     return {k: v for k, v in found.items() if k not in _LONG}
 
@@ -245,6 +265,10 @@ def _shape(asked: Line, found: dict) -> dict:
 def _spelled(way: str, got, asked: Line, times: Times) -> str:
     if way in _WHO:
         return f"{got[:1].upper()}{got[1:]}"
+    if way in _LONG and asked.unit is None:
+        hour, less = divmod(got, 60)
+        return " ".join(measures.so_many(Fraction(n), of) for n, of in (
+            (hour, "часов"), (less, "минут")) if n)
     if way in _LONG:
         return measures.so_many(got / times.minutes(asked.unit), asked.unit)
     return f"{int(got) // 60}:{int(got) % 60:02d}"
@@ -252,7 +276,13 @@ def _spelled(way: str, got, asked: Line, times: Times) -> str:
 
 def _story(text: str,times: Times,*,exact_literals:bool=False) -> tuple[list[Line],Line]:
     before,asked=rounds._split(text)
-    return [heard(s,times,exact_literals=exact_literals) for s in before],heard(asked,times,exact_literals=exact_literals)
+    story=[heard(s,times,exact_literals=exact_literals) for s in before]
+    line=heard(asked,times,exact_literals=exact_literals)
+    stands=line.words&{"он"}
+    told=next((s for s in reversed(story) if s.who),None)
+    if stands and told and not line.things:  # («Во сколько |он| приехал?»)
+        line=replace(line,things=told.things,words=line.words-stands)
+    return story,line
 
 
 def learn(cases: Iterable[tuple[str, str]], times: Times) -> Lesson:
@@ -264,7 +294,7 @@ def learn(cases: Iterable[tuple[str, str]], times: Times) -> Lesson:
             rf"{re.escape(answer)}(?!\d)", _spelled(way, got, asked, times))}
         if fit:
             for word in asked.words:
-                at = asked.unit is not None, word
+                at = _kind(asked, found), word
                 self.met[at] += 1
                 self.ways[at] = self.ways[at] & fit if at in self.ways else set(fit)
     return self

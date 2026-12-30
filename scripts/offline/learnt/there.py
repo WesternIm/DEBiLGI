@@ -4,7 +4,8 @@ r"""Learn to tell when no answer is there (``language/whole_piece.there``).
         --held HELD.json [...] [--most N]
 
 Each question of people is asked twice: of its lines, and of the same lines with the one that answers
-taken out (and any other that has the answer in it). The best piece is right the first time or not,
+taken out (and any other that has the answer in it); one of three also of lines about something else.
+The best piece is right the first time or not,
 and never the second. Where the readers of BOOK were taught on a set, name another reader for it that
 was not (READER): on what it was taught a reader is surer than it will ever be. How often a piece is
 right is counted on HELD, where one question of three is asked with no answer there.
@@ -31,7 +32,7 @@ NOT_THERE = 0.5  # to one question with an answer, so many without
 def best_of(book, question, lines):
     """(which line, from, to), and what tells that it answers."""
     marks = pointed.marks(question, lines, least=1)
-    if not marks or max(marks) < thought_board.COVER or not book.wants_a_piece(question):
+    if not marks or not book.wants_a_piece(question):
         return None
     near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:thought_board.LINES])
     some, told = [lines[i] for i in near], [marks[i] for i in near]
@@ -44,8 +45,7 @@ def best_of(book, question, lines):
     if not worth:
         return None
     at, a, b = best = max(worth, key=worth.__getitem__)
-    sure = 1.0 / sum(math.exp(m - worth[best]) for m in worth.values())
-    return (near[at], a, b), whole_piece.there(sure, worth[best], tried.tops, told, at)
+    return (near[at], a, b), whole_piece.there(worth, best, tried)
 
 
 def looked(book, path, most):
@@ -53,7 +53,7 @@ def looked(book, path, most):
     some = list(examples(path))
     random.Random(33).shuffle(some)
     with_it, without = [], []
-    for _, question, lines, at, (a, b), answer in some[:most]:
+    for n, (_, question, lines, at, (a, b), answer) in enumerate(some[:most]):
         if (found := best_of(book, question, lines)) is not None:
             (line, start, end), ray = found
             with_it.append((ray, line == at and 2 * (min(b, end) - max(a, start)) >= (
@@ -61,6 +61,9 @@ def looked(book, path, most):
         rest = [line for i, line in enumerate(lines)
                 if i != at and answer.casefold().strip(" .") not in line.casefold()]
         if len(rest) > 1 and (found := best_of(book, question, rest)) is not None:
+            without.append((found[1], False))
+        # and where the talk was of something else altogether
+        if n % 3 == 0 and (found := best_of(book, question, some[n - 1][2])) is not None:
             without.append((found[1], False))
     return with_it, without
 
