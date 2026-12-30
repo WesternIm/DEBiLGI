@@ -1,0 +1,123 @@
+# Как пишут формулы в разметке TeX и как ту же формулу пишут строкой. Слева запись, справа она же
+# обычными знаками. Одна большая латинская буква в скобках {A} это место, где может стоять что
+# угодно, N число. Нового в коде для нового значка не нужно: только строка здесь.
+\frac{A}{B} → (A/B)
+\dfrac{A}{B} → (A/B)
+\tfrac{A}{B} → (A/B)
+\cfrac{A}{B} → (A/B)
+{N}\frac{N}{N} → N N/N
+{N}\dfrac{N}{N} → N N/N
+{N}\cfrac{N}{N} → N N/N
+\sqrt{A} → √(A)
+\sqrt[{A}]{B} → (B)^(1/A)
+\log_{A}{B} → log_A B
+\log_{A}^{B}{C} → (log_A C)^B
+\int\limits_{A}^{B} → ∫ от A до B @
+\int_{A}^{B} → ∫ от A до B @
+\int → ∫
+^{A} → ^A
+_{A} → _A
+# как стоит, а не что значит
+\( →
+\) →
+\[ →
+\] →
+\left\{ →
+\right. →
+\left →
+\right →
+\big →
+\limits →
+\displaystyle →
+\large →
+\normalsize →
+\begin{array}{A} →
+\end{array} →
+\begin{cases} →
+\end{cases} →
+\\ → ;
+\! →
+\, → @
+\; → @
+\: → @
+\  → @
+\quad → @
+\text{A} → A
+\{ → {
+\} → }
+\% → %
+# знаки
+\cdot → *
+\times → *
+\div → :
+\pm → ±
+\le → ≤
+\leq → ≤
+\leqslant → ≤
+\ge → ≥
+\geq → ≥
+\geqslant → ≥
+\ne → ≠
+\neq → ≠
+\approx → ≈
+\mid → |
+\infty → ∞
+\to → →
+\in → ∈
+\cup → ∪
+\cap → ∩
+\varnothing → ∅
+\emptyset → ∅
+\angle → ∠
+\parallel → ∥
+\perp → ⊥
+\circ → °
+^° → °
+^\circ → °
+^{\circ} → °
+\rightarrow → →
+\leftrightarrow → ↔
+\Longleftrightarrow → ⇔
+\uparrow → ↑
+\xrightarrow{A} → →
+\xrightarrow[{A}]{B} → →
+\vec{A} → A
+\overrightarrow{A} → A
+\overline{A} → A
+# названия
+\lim_{A} → lim(A) @
+\sin → sin
+\cos → cos
+\tan → tg
+\tg → tg
+\cot → ctg
+\ctg → ctg
+\arcsin → arcsin
+\arccos → arccos
+\arctan → arctg
+\arctg → arctg
+\ln → ln
+\lg → lg
+\log → log
+\max → max
+\min → min
+\pi → π
+\alpha → α
+\beta → β
+\gamma → γ
+\delta → δ
+\Delta → Δ
+\varepsilon → ε
+\epsilon → ε
+\theta → θ
+\vartheta → θ
+\lambda → λ
+\mu → μ
+\nu → ν
+\rho → ρ
+\sigma → σ
+\tau → τ
+\varphi → φ
+\phi → φ
+\omega → ω
+\Omega → Ω

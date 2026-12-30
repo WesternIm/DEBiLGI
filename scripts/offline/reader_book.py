@@ -16,7 +16,6 @@ import json
 import math
 import os
 import random
-import re
 import sys
 from collections import Counter
 from functools import lru_cache
@@ -26,25 +25,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 FOLDS, TIMES = 4, 3
 SURER = 0.8  # a reader is sure where it is further ahead than in so many of its answers
-_END = re.compile(r"[.!?]\s+(?=[^\W\d_a-zа-я]|\d)")
-
 
 def examples(path):
     """(article, question, lines, which line, (from, to) in it, the answer)"""
+    from debilgi.language.same_marks import without_accents
+    from debilgi.language.unread_parts import sentences_of
+
     for number, article in enumerate(json.loads(Path(path).read_text("utf-8"))["data"]):
         for paragraph in article["paragraphs"]:
-            text = paragraph["context"]
-            cuts = [0, *(m.end() for m in _END.finditer(text)), len(text)]
-            pieces = [(a, text[a:b].rstrip()) for a, b in zip(cuts, cuts[1:], strict=False)
-                      if text[a:b].strip()]
+            text = without_accents(paragraph["context"])  # (as every line is heard in a talk)
+            pieces, to = [], 0  # (parted as what is told in a talk is: «В. П. Мишин» is one name)
+            for line in sentences_of(text):
+                if (a := text.find(line, to)) >= 0:
+                    pieces.append((a, line))
+                    to = a + len(line)
             for asked in paragraph["qas"]:
                 told = asked["answers"][0]
-                a, b = told["answer_start"], told["answer_start"] + len(told["text"])
+                a = len(without_accents(paragraph["context"][:told["answer_start"]]))
+                b = a + len(without_accents(told["text"]))
                 at = next((k for k, (start, line) in enumerate(pieces)
                            if start <= a < start + len(line)), None)
                 if at is not None:
                     start = pieces[at][0]
-                    yield (number, asked["question"], [line for _, line in pieces], at,
+                    yield (number, without_accents(asked["question"]),
+                           [line for _, line in pieces], at,
                            (a - start, min(b - start, len(pieces[at][1]))), told["text"])
 
 
@@ -65,9 +69,11 @@ def teach(some):
             for question, told, k, answer in seen:
                 taught.see(question, told, {(k, n) for n in answer})
         readers[eyes] = taught.done(least=0.002)
-    return lr.Book(readers, lr.taught_edge([(told[k], answer) for _, told, k, answer in seen]),
-                   asks=lr.asking([one[0] for one in seen], list({
-                       line.text: line for one in seen for line in one[1]}.values())))
+    asks = lr.asking([one[0] for one in seen], list({
+        line.text: line for one in seen for line in one[1]}.values()))
+    pieces = [(question, told[k], answer) for question, told, k, answer in seen]
+    return lr.Book(readers, lr.taught_edge(pieces, asks), asks=asks,
+                   usual=lr.usual_length(pieces, asks))
 
 
 @lru_cache(maxsize=None)

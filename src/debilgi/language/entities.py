@@ -64,8 +64,9 @@ def render_message_content(content: str, payload: Mapping[str, Any]) -> str:
     the words written together: every part that reads a message reads this one."""
     from debilgi.language.run_together import apart
     from debilgi.language.same_marks import without_accents
+    from debilgi.reckoning.marked import in_signs
 
-    content = without_accents(content)
+    content = without_accents(in_signs(content))
     bot_id = _identity_id(payload.get("bot_identity")) or _integer(payload.get("bot_user_id"))
     users = _records_by_id(payload.get("mentioned_users"))
     roles = _records_by_id(payload.get("mentioned_roles"))

@@ -779,9 +779,34 @@ def read_thoughts(
     said = text.text if isinstance(text, StructuredUtterance) else text
     token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
     try:
-        return one_told_of(_read_freely(text, **named), text, named.get("before") or ())
+        return one_told_of(_in_time(text, **named), text, named.get("before") or ())
     finally:
         _TRIES.reset(token)
+
+
+def _in_time(text, **named) -> tuple[ClauseThought, ...]:
+    """The careful reading has half of the time that is left. Where that runs out on a long line,
+    each doing of it is still told with those who found their place at it: some of a line is more
+    than nothing of it."""
+    from debilgi.config import thought_loose_enabled
+    from debilgi.language import reading_budget
+
+    budget = reading_budget.running()
+    if budget is None or named.get("freely") is False or not thought_loose_enabled():
+        return _read_freely(text, **named)
+    said = text.text if isinstance(text, StructuredUtterance) else text
+    if reading_budget._same(said) not in budget.too_long:
+        try:
+            with reading_budget.half_of_it():
+                return _read_freely(text, **named)
+        except reading_budget.Unread:
+            reading_budget.check()
+            budget.too_long.add(reading_budget._same(said))  # (seen from another side it is as long)
+    from debilgi.language import by_places
+
+    perspective = named.get("perspective", "user")
+    return by_places.read(said, lambda line: read_thoughts(
+        line, perspective=perspective, freely=False), perspective=perspective)
 
 
 def one_after_another(thoughts, text, before=()) -> tuple[ClauseThought, ...]:
@@ -1709,18 +1734,50 @@ def conditional(thought: ClauseThought) -> bool:
 def _on_condition(question: ClauseThought, told) -> tuple:
     """No fact answers, but something told under a condition does: the answer with every
     condition it was told under («Петя сидит дома, если идёт дождь»)."""
-    answers = {}
+    answers, offered = {}, []
     for fact in told:
         if not conditional(fact):
             continue
         answer = _answered_by(question, replace(fact, clause_kind="statement"))
+        if answer is not None:
+            offered.append((fact, answer))
         if answer is not None:
             node = next(d for d in fact.dependencies if d.role == CONDITION_ROLE)
             answer = replace(answer, dependencies=(*answer.dependencies, node), evidence=(
                 *question.evidence, f"answer_on:{proposition_key(fact)!r}"),
                 confidence=round(fact.confidence * 0.9, 3))
             answers.setdefault(proposition_key(answer), answer)
+    if len(offered) == len(answers) == 2 and (one := _one_or_other(*offered)) is not None:
+        return (("answer", one),)
     return tuple(("answer", a) for a in answers.values())
+
+
+def _one_or_other(one: tuple, other: tuple) -> ClauseThought | None:
+    """«Вася купил хлеб или молоко»: which of the two is not known, and it is told so."""
+    (fact, answer), (rival, second) = one, other
+    for held, against in ((fact, second), (rival, answer)):
+        # (each is told to hold where the other does not)
+        under = next(d for d in held.dependencies if d.role == CONDITION_ROLE).argument.head.surface
+        words = under.casefold().split()
+        if "не" not in words or not {a.argument.head.surface.casefold() for a in (
+                against.dependencies) if a.role != CONDITION_ROLE} <= {*words}:
+            return None
+    apart = [(d, next((e for e in second.dependencies if e.role == d.role), None))
+             for d in answer.dependencies if d.role != CONDITION_ROLE]
+    apart = [(d, e) for d, e in apart if e is None or (
+        e.argument.head.lemma != d.argument.head.lemma)]
+    if len(apart) != 1 or apart[0][1] is None or answer.negated != second.negated or (
+            answer.predicate.lemma != second.predicate.lemma):
+        return None
+    mine, theirs = apart[0]
+    of = theirs.argument
+    told = (ConceptLexeme("или", "или", "conjunction"), *of.modifiers, of.head, *of.postmodifiers)
+    if of.preposition:
+        told = (told[0], ConceptLexeme(of.preposition, of.preposition, "preposition"), *told[1:])
+    return replace(answer, dependencies=tuple(
+        replace(d, argument=replace(d.argument, postmodifiers=(*d.argument.postmodifiers, *told)))
+        if d is mine else d for d in answer.dependencies if d.role != CONDITION_ROLE), evidence=(
+            *answer.evidence, f"answer_on:{proposition_key(rival)!r}"))
 
 
 def _but_if(answer: ClauseThought, used, told) -> ClauseThought:
@@ -6199,11 +6256,14 @@ def extract_meanings(
         thought_scales_enabled,
     )
     if thought_loose_enabled():
-        from debilgi.language import new_words
+        from debilgi.language import new_words, reading_budget
         from debilgi.language.own_talk import taking
 
-        if taken := new_words.meant(text, lambda line: read_thoughts(
-                line, perspective=perspective, freely=False)):
+        with reading_budget.if_there_is_time(text):
+            taken = {}
+            taken = new_words.meant(text, lambda line: read_thoughts(
+                line, perspective=perspective, freely=False))
+        if taken:
             with taking(taken):
                 return extract_meanings(text, source_event_id, perspective=perspective)
     from debilgi.language.being import state_alone

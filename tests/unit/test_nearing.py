@@ -63,3 +63,11 @@ def test_a_name_is_what_it_asks_for_and_not_how_it_looks(names):
 
     assert worth("lim(x→4) (x^2 - 16)/(x - 4)") == {8}
     assert worth("(x^4 + x)'(2)") == {33}
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ("∫ 5dx/(3 + 2x^2)", "5√6arctg(√6x/3)/6 + C"),
+    ("∫ ((5dx)/(3 + 2x^2))", "5√6arctg(√6x/3)/6 + C"),
+    ("∫ dx/x", "ln|x| + C"), ("∫_0^1 dx/(1 + x^2)", "π/4")])
+def test_the_letter_may_stand_in_what_is_divided(asked, said):
+    assert nearing.answered(asked) == said

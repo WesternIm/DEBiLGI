@@ -27,7 +27,10 @@ _NAMES = {"Name", "Surn", "Patr", "Geox", "Orgn"}
 _KEPT = _NAMES | {"anim", "NUMR", "PRTS", "PRTF", "INFN"}
 _BREAKS = ",;:()—–-"
 _RATE = 0.12
-_OFTEN, _OFTENER = 0.005, 4
+_OFTEN, _OFTENER = 0.001, 4
+_WIDER = 1.5  # an answer so many times longer than others is a long one
+_ENOUGH = 20  # so many answers tell how long they mostly are
+_OFFERS = 0.3  # so much worth a word beside the answer has when it offers one
 
 
 def near(a: str, b: str) -> bool:
@@ -110,6 +113,9 @@ class Reader:
             return {}
         first = max(range(len(words)), key=lambda i: self.asked[words[i]])  # the one that asks
         usual = sorted(words, key=lambda w: -self.asked[w])[:6]
+        # beside which words the question says it («хлеб или молоко?»): what that means is learnt
+        said = [(w, _beside(question.low, i, -1), _beside(question.low, i, 1))
+                for i, w in enumerate(question.low) if question.says(i)]
         held = _held(words, lines)
         order = sorted(range(len(lines)), key=lambda k: -held[k])
         out = {}
@@ -122,7 +128,10 @@ class Reader:
                 if not line.says(n):
                     continue
                 ray = dict.fromkeys(shared, 2.0)
-                ray["*|said" if any(near(w, line.low[n]) for w in words) else "*|new"] = 1.0
+                there = [(b, a) for w, b, a in said if near(w, line.low[n])]
+                ray["*|said" if there else "*|new"] = 1.0
+                for before, after in there:
+                    ray[f"*|said after|{before}"] = ray[f"*|said before|{after}"] = 2.0
                 for name, value in look(n):
                     ray[name] = ray.get(name, 0.0) + value
                 out[k, n] = ray
@@ -212,6 +221,14 @@ class Reader:
                 for at, ray in self.rays(question, lines).items()}
 
 
+def _beside(low, i: int, way: int) -> str:
+    """The word next to this one, past the others of its row («хлеб, молоко или сыр»: «или»)."""
+    i += way
+    while 0 <= i < len(low) and low[i] == ",":
+        i += 2 * way
+    return low[i] if 0 <= i < len(low) else "$"
+
+
 def _held(words, lines):
     """How much of what the question names stands in each line; what few lines have weighs more."""
     held = [0.0] * len(lines)
@@ -228,29 +245,37 @@ def _held(words, lines):
 
 @dataclass
 class Edge:
-    """Whether two words that stand together are one piece of an answer."""
+    """Whether two words that stand together are one piece of an answer to what is asked."""
     worth: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    asks: frozenset[str] = frozenset()  # (words that ask)
+
+    def asked(self, question: Seen) -> tuple[str, str]:
+        """The word that asks and the one after it: «сколько лет», «кто»."""
+        at = next((i for i, w in enumerate(question.low) if w in self.asks), None)
+        return ("", "") if at is None else (question.low[at], "".join(question.low[at + 1:at + 2]))
 
     @staticmethod
-    def rays(line: Seen, i: int):
+    def rays(line: Seen, i: int, asked: tuple[str, str]):
         def of(j):
             return line.parts[j][1:3] if line.parts[j] else (
                 ("?",) if line.says(j) else (line.words[j],))
         a, b = of(i), of(i + 1)
         up = [line.words[j][0].isupper() for j in (i, i + 1)]
-        return ("0", f"pair|{a[0]}|{b[0]}", f"forms|{a}|{b}", f"left|{a}", f"right|{b}",
-                f"same|{len(a) == len(b) == 2 and a[1] == b[1]}", f"up|{up}",
-                f"number|{line.words[i][0].isdigit()}|{b}", f"word|{line.low[i]}",
-                f"next|{line.low[i + 1]}", f"event|{line.event[i] == line.event[i + 1]}")
+        shape = ("0", f"pair|{a[0]}|{b[0]}", f"forms|{a}|{b}", f"left|{a}", f"right|{b}",
+                 f"same|{len(a) == len(b) == 2 and a[1] == b[1]}", f"up|{up}")
+        return *shape, f"number|{line.words[i][0].isdigit()}|{b}", f"word|{line.low[i]}", (
+            f"next|{line.low[i + 1]}"), f"event|{line.event[i] == line.event[i + 1]}", *(
+            f"{asked[0]}|{name}" for name in shape), f"{asked[0]} {asked[1]}|{shape[1]}"
 
-    def mark(self, line, i):
-        return sum(self.worth.get(name, 0.0) for name in self.rays(line, i))
+    def mark(self, line, i, asked):
+        return sum(self.worth.get(name, 0.0) for name in self.rays(line, i, asked))
 
-    def grown(self, line: Seen, n: int) -> tuple[int, int]:
+    def grown(self, line: Seen, n: int, question: Seen) -> tuple[int, int]:
         a = b = n
-        while b + 1 < len(line.words) and self.mark(line, b) > 0:
+        asked = self.asked(question)
+        while b + 1 < len(line.words) and self.mark(line, b, asked) > 0:
             b += 1
-        while a > 0 and self.mark(line, a - 1) > 0:
+        while a > 0 and self.mark(line, a - 1, asked) > 0:
             a -= 1
         while b > n and not line.says(b):
             b -= 1
@@ -258,9 +283,10 @@ class Edge:
             a += 1
         return line.spans[a][0], line.spans[b][1]
 
-    def grown_from(self, text: str, span: tuple[int, int]) -> tuple[int, int]:
+    def grown_from(self, text: str, span: tuple[int, int], question: str) -> tuple[int, int]:
         line = seen(text)
-        return self.grown(line, next(i for i, (_, end) in enumerate(line.spans) if end > span[0]))
+        return self.grown(line, next(i for i, (_, end) in enumerate(line.spans) if end > span[0]),
+                          seen(question))
 
 
 @dataclass
@@ -273,9 +299,35 @@ class Book:
     sure: dict[str, float] = field(default_factory=dict)
     # words that ask: questions say them, or begin with them, far oftener than what is told does
     asks: frozenset[str] = frozenset()
+    # a word that asks → how many words people answered it in; "" for any question
+    usual: dict[str, float] = field(default_factory=dict)
+    # what is seen of a whole piece → how much it speaks for it; how sure → how often right
+    whole: dict[str, float] = field(default_factory=dict)
+    whole_trust: list[tuple[float, float]] = field(default_factory=list)
+    # what is seen of the best piece → how much it speaks for an answer being there at all
+    there: dict[str, float] = field(default_factory=dict)
+
+    def asks_for_more(self, question: str) -> bool:
+        """People answer such a question at length («почему»), not in two words («когда»)."""
+        asked = self.edge.asked(seen(question))[0]
+        return bool(asked) and self.usual.get(asked, 0.0) >= _WIDER * self.usual.get("", math.inf)
+
+    def asks_unmarked(self, text: str) -> bool:
+        """«когда построили мост», as people write it: it opens with a word that asks, past one
+        small word («в каком году»), and nothing closes it. «Когда я пришёл, было темно.» does not
+        ask, and «когда я пришёл было темно» cannot be told apart by this."""
+        said = seen(text.strip())
+        opens = [w for w in said.low[:2] if w.isalpha()]
+        return bool(opens) and said.words[-1] not in {".", "!", "?", "…"} and (
+            opens[0] in self.asks or opens[-1] in self.asks and bool(
+                said.parts[0]) and said.parts[0][1] == "preposition")
 
     def wants_a_piece(self, question: str) -> bool:
-        return not self.asks.isdisjoint(seen(question).low)
+        """It has a word that asks, or one beside which answers were found to stand («или»)."""
+        low = seen(question).low
+        return not self.asks.isdisjoint(low) or any(all(r.worth.get(
+            f"*|said {side}|{w}", 0.0) > _OFFERS for side in ("after", "before")
+            for r in self.readers.values()) for w in low)
 
     def offers(self, question: str, texts: list[str]):
         """(who, which line, the piece of it, how sure) by each reader."""
@@ -285,7 +337,7 @@ class Book:
             if not marks:
                 continue
             k, n = max(marks, key=marks.__getitem__)
-            a, b = self.edge.grown(lines[k], n)
+            a, b = self.edge.grown(lines[k], n, asked)
             rest = max((m for (j, i), m in marks.items() if j != k
                         or not a <= lines[k].spans[i][0] < b), default=0.0)
             spread = math.sqrt(sum((m - marks[k, n]) ** 2 for m in marks.values()) / len(marks))
@@ -296,7 +348,9 @@ class Book:
             json.dump({"readers": {e: [r.questions, r.asked, r.worth]
                                    for e, r in self.readers.items()},
                        "edge": self.edge.worth, "trust": self.trust, "sure": self.sure,
-                       "asks": sorted(self.asks)},
+                       "asks": sorted(self.asks), "usual": self.usual,
+                       "whole": self.whole, "whole_trust": self.whole_trust,
+                       "there": self.there},
                       out, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
@@ -306,8 +360,10 @@ def _read(path) -> Book:
         told = json.load(source)
     return Book({e: Reader(e, worth, Counter(asked), n)
                  for e, (n, asked, worth) in told["readers"].items()},
-                Edge(told["edge"]), {who: tuple(n) for who, n in told["trust"].items()}, told["sure"],
-                frozenset(told["asks"]))
+                Edge(told["edge"], frozenset(told["asks"])),
+                {who: tuple(n) for who, n in told["trust"].items()}, told["sure"],
+                frozenset(told["asks"]), told.get("usual", {}), told.get("whole", {}),
+                told.get("whole_trust", []), told.get("there", {}))
 
 
 def book() -> Book | None:
@@ -375,20 +431,31 @@ def asking(questions: list[Seen], lines: list[Seen]) -> frozenset[str]:
     return frozenset(found)
 
 
-def taught_edge(examples, times: int = 3) -> Edge:
-    """Where an answer goes on and where it stops, from (line, words of the answer in it)."""
+def usual_length(examples, asks: frozenset[str]) -> dict[str, float]:
+    """How many words an answer has, by the word that asks, from what ``taught_edge`` is given."""
+    said = defaultdict(list)
+    for question, _, answer in examples:
+        for name in {"", Edge({}, asks).asked(question)[0]}:
+            said[name].append(max(answer) - min(answer) + 1)
+    return {name: round(sum(n) / len(n), 2) for name, n in said.items() if len(n) >= _ENOUGH}
+
+
+def taught_edge(examples, asks: frozenset[str] = frozenset(), times: int = 3) -> Edge:
+    """Where an answer goes on and where it stops, from (question, line, words of the answer)."""
     worth, total, now = defaultdict(float), defaultdict(float), 0
     for _ in range(times):
-        for line, answer in examples:
+        for question, line, answer in examples:
+            asked = Edge({}, asks).asked(question)
             a, b = min(answer), max(answer)
             for i in range(max(0, a - 1), min(b + 1, len(line.words) - 1)):
                 now, y = now + 1, 1 if a <= i < b else -1
-                rays = Edge.rays(line, i)
+                rays = Edge.rays(line, i, asked)
                 if y * sum(worth.get(name, 0.0) for name in rays) < 1:
                     for name in rays:
                         worth[name] += 0.1 * y
                         total[name] += 0.1 * y * now
-    return Edge({name: round(w - total[name] / max(1, now), 4) for name, w in worth.items()})
+    return Edge({name: round(w - total[name] / max(1, now), 4) for name, w in worth.items()}, asks)
 
 
-__all__ = ["Book", "Edge", "Reader", "Seen", "Taught", "asking", "book", "near", "seen", "taught_edge"]
+__all__ = ["Book", "Edge", "Reader", "Seen", "Taught", "asking", "book", "near", "seen", "taught_edge",
+           "usual_length"]

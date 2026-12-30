@@ -641,7 +641,29 @@ def _marked(thoughts, marks, structure):
         # the word is said more than once: its place in the line tells which one it is
         return mark.count <= len(said) and said[mark.count - 1].semantic_role == role
 
+    def with_marks(clause):
+        """The words of ``clause`` with each mark that stands in there put after its word."""
+        said = clause.surface
+        at, put = structure.text.casefold().find(said.casefold()), []
+        for mark in marks if at >= 0 else ():
+            word = re.compile(rf"(?<![\w-]){re.escape(mark.word)}(?![\w-])", re.I)
+            nth = mark.count - 1 - len(word.findall(structure.text[:at]))
+            inside = [m.end() for m in word.finditer(said)]
+            if 0 <= nth < len(inside):
+                put.append((inside[nth], mark))
+        for end, mark in sorted(put, key=lambda one: -one[0]):  # (from the end: places hold)
+            placed.add(mark)
+            said = f"{said[:end]} {mark.text}{said[end:]}"
+        return replace(clause, surface=said, lemma=said.casefold())
+
+    clauses = {head: with_marks(head) for head in {
+        d.argument.head for t in thoughts for d in t.dependencies}
+        if head.part_of_speech == "clause"}
+    inner = set(placed)
+
     def joined(d):
+        if d.argument.head in clauses:
+            return replace(d, argument=replace(d.argument, head=clauses[d.argument.head]))
         after = []
         described = d.argument.head.part_of_speech in {
             "adjective", "participle", "verb", "pronoun"}
@@ -649,7 +671,8 @@ def _marked(thoughts, marks, structure):
             if word is not d.argument.head:
                 after.append(word)
             for mark in marks:
-                if fits(mark, word, d.role) and not (  # «должна 300»: no name of what she is
+                if mark not in inner and fits(mark, word, d.role) and not (
+                        # («должна 300»: no name of what she is)
                         described and _NUMBER.fullmatch(mark.text)):
                     placed.add(mark)
                     after.append(ConceptLexeme(mark.text.casefold(), mark.text, "mark"))

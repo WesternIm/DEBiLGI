@@ -9,6 +9,7 @@ from pathlib import Path
 from debilgi import config
 from debilgi.language import frames, thinking
 from debilgi.language.discernment import Observation, Review, discover, review
+from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.language.semantic_graph import read_thoughts
 from debilgi.reckoning.measures import _lines, lemma
 
@@ -169,6 +170,29 @@ def _propose(examples, forms):
     return Reflection(forms["confirm"].format(description), reason, result, goal)
 
 
+def _may_differ(query, asked, told):
+    """Whether what is asked of was told at least twice, each time otherwise: with fewer such
+    lines nothing can be drawn from how they differ, and the rest need not be read again. The
+    lines with that doing in them are read first: they are few, and all told may be many."""
+    doing = query.fact.aspect.split("/", 1)[0]
+
+    def has(line):
+        return any(doing in {r.lemma for r in DEFAULT_MORPHOLOGY.parse_word(w)}
+                   for w in dict.fromkeys(frames._WORD.findall(line.casefold())))
+
+    if not has(asked):
+        return True  # (no word of the question says it: it may be unsaid in the others too)
+    values = set()
+    for line in filter(has, told):
+        if not thinking.goes_on():
+            return False
+        if (reading := _read(line)) and reading.fact.aspect == query.fact.aspect:
+            values.add(reading.fact.value)
+            if len(values) > 1:
+                return True
+    return False
+
+
 def consider(asked, before=()):
     if not config.thought_frames_enabled() or not config.thought_language_enabled():
         return None
@@ -183,19 +207,20 @@ def consider(asked, before=()):
     broad = frames._asked(last)[1] in held[0].requests if not query else False
     if not query and not broad:
         return None
+    told = [line for turn in (*before, *inside) for line in frames._SENTENCES.split(turn.strip())
+            if line and "?" not in line]
+    if query and not _may_differ(query, last, told):
+        return None
     examples = []
     priority = None
-    for turn in (*before, *inside):
-        for line in frames._SENTENCES.split(turn.strip()):
-            if not thinking.goes_on():
-                return None
-            if not line or "?" in line:
-                continue
-            if word := held[0].matters(line):
-                priority = word
-                continue
-            if reading := _read(line):
-                examples.append(reading)
+    for line in told:
+        if not thinking.goes_on():
+            return None
+        if word := held[0].matters(line):
+            priority = word
+            continue
+        if reading := _read(line):
+            examples.append(reading)
     try:
         forms = _forms()
     except OSError:

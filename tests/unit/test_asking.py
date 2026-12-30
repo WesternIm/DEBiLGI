@@ -86,3 +86,8 @@ def test_another_lesson_teaches_another_pair(monkeypatch, tmp_path):
     assert _twin("Кот обманул мышь.", "Кто поверил коту?") == [
         "indirect_object=кот, subject=мышь"]
     assert _twin("Тётя подарила Свете шарф.", "Кто получил шарф?") == []
+
+
+@pytest.mark.parametrize("line", ["Решите неравенство x^2 - 7 < 0", "Упростите (b^2 - 9)/(b + 3)"])
+def test_what_is_worked_out_of_signs_is_asked(line):
+    assert asking.heard(line).question == line + "?"

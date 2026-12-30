@@ -5,6 +5,8 @@ there: words everyone says all the time tell nothing, a word hardly ever said te
 itself. How rare a word is comes from the talk the book of forms was counted on, and from the text
 itself. A word counts in any of its forms, and one grown from the same root counts for less. What
 stands in the line before counts for half, for the line may speak of it by «он» or not at all.
+A word asked for may be told by another one («умер» — «скончался»): which go for which was counted
+over questions of people and the lines that answered them (``books/said_for.ru.json``).
 
 Nothing is claimed to be understood here: the place is found, or none is clear.
 """
@@ -12,6 +14,7 @@ Nothing is claimed to be understood here: the place is found, or none is clear.
 from __future__ import annotations
 
 import itertools
+import json
 import math
 import re
 from collections import Counter
@@ -22,6 +25,7 @@ _WORD = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+(?:-[^\W\d_]+)*")
 _ROOT = 5  # so many letters shared from the start, and most of the word, make one root
 _KIN = 0.6
 _BEFORE = 0.5
+_OTHER, _PLAIN = 0.8, 6.0  # another word tells less, all it can when it goes for this one plainly
 COVER, LEAD = 0.4, 0.2  # on texts others wrote questions to: right about 14 times of 15
 MAYBE_COVER, MAYBE_LEAD = 0.3, 0.1  # and so five times of six
 LONG = 7
@@ -123,11 +127,30 @@ def lines_of(texts: Sequence[str], question: str) -> list[str]:
     return [lines[i] for i in sorted(chosen)]
 
 
-def marks(question: str, lines: Sequence[str]) -> list[float]:
-    """How much of the question stands in each line; empty when it is in none or asks too little."""
+@lru_cache(maxsize=1)
+def _goes_for() -> dict[str, dict[str, float]]:
+    """A word of a text → the words it is asked for by, and how much oftener than others."""
+    from debilgi.language.distributional import ready_book
+
+    try:
+        return json.loads(ready_book("said_for.ru.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _told_of(word: str, line: Counter) -> float:
+    """The word stands in the line, or one that goes for it."""
+    return _in_it(word, line) or _OTHER * max(
+        (min(1.0, ways[word] / _PLAIN) for x in line if word in (ways := _goes_for().get(x, {}))),
+        default=0.0)
+
+
+def marks(question: str, lines: Sequence[str], least: int = 2) -> list[float]:
+    """How much of the question stands in each line; empty when it is in none, or names fewer than
+    ``least`` things."""
     asked = list(dict.fromkeys(words_of(question)))
     told = [Counter(words_of(line)) for line in lines]
-    if len(asked) < 2 or not told:
+    if len(asked) < least or not told:
         return []
     worth = {word: _rare(word, told) for word in asked}
     if not (whole := sum(worth.values())):
@@ -135,10 +158,10 @@ def marks(question: str, lines: Sequence[str]) -> list[float]:
     found = []
     for at, line in enumerate(told):
         before = told[at - 1] if at else Counter()
-        found.append(sum(worth[word] * max(_in_it(word, line), _BEFORE * _in_it(word, before))
+        found.append(sum(worth[word] * max(_told_of(word, line), _BEFORE * _in_it(word, before))
                          for word in asked) / whole)
     top = max(range(len(found)), key=found.__getitem__)
-    return found if any(_in_it(word, told[top]) for word in asked) else []
+    return found if any(_told_of(word, told[top]) for word in asked) else []
 
 
 def best(question: str, lines: Sequence[str]) -> tuple[int, float, float] | None:

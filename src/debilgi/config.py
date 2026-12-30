@@ -852,6 +852,8 @@ class Settings:
     response_deliberation_enabled: bool = True
     initiative_enabled: bool = False
     wikipedia_enabled: bool = False
+    # (what is not known here is looked for in articles, by the words of the question alone)
+    encyclopedia_enabled: bool = False
     wikipedia_language: str = "ru"
     wikipedia_timeout_seconds: int = 5
     wikipedia_reply_wait_milliseconds: int = 1800
@@ -1014,6 +1016,7 @@ class Settings:
             ),
             initiative_enabled=_bool_from_env("DEBILGI_INITIATIVE"),
             wikipedia_enabled=_bool_from_env("DEBILGI_WIKIPEDIA_ENABLED"),
+            encyclopedia_enabled=_bool_from_env("DEBILGI_ENCYCLOPEDIA_ENABLED"),
             wikipedia_language=wikipedia_language,
             wikipedia_timeout_seconds=_positive_int_from_env(
                 "DEBILGI_WIKIPEDIA_TIMEOUT_SECONDS", 5

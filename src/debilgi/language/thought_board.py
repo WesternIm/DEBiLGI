@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-LIKELY, MAYBE = 0.75, 0.5
+LIKELY, MAYBE, GUESS = 0.7, 0.4, 0.15  # (each is said with its own word, none as a fact)
+COVER = 0.2  # so much of the question stands in a line when that was told of (one of fifty others)
 LATE = 1.0  # so many seconds are left to it when the time for the whole answer ran out
 LINES = 6  # so many lines are read closely, those that hold most of the question
+
+HEDGES = ("Точно не знаю, догадка:", "Может быть,", "Наверное,")
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,12 @@ class Found:
     text: str
     trust: float
     by: tuple[str, ...]
+    more: str = ""  # what was told next of the same, where the question asks for more
+
+    @property
+    def told(self) -> str:
+        """The line it is from, as it was told, and what goes on from it."""
+        return f"{self.source.strip()} {self.more}".strip().rstrip(".!…")
 
     @property
     def inside(self) -> str:
@@ -45,9 +54,18 @@ class Found:
 
         return small_start(self.text) if self.source.lstrip().startswith(self.text) else self.text
 
+    @property
+    def level(self) -> int:
+        """How sure it is: 2 likely, 1 may be, 0 only a guess."""
+        return (self.trust >= MAYBE) + (self.trust >= LIKELY)
+
     def said(self) -> str:
-        return (f"{'Наверное' if self.trust >= LIKELY else 'Может быть'}, {self.inside}. "
-                f"Ты написал «{self.source.strip().rstrip('.!…')}».")
+        return (f"{HEDGES[self.level]} {self.inside}. "
+                f"Ты написал «{self.told}».")
+
+    def place(self) -> str:
+        """Only where it was told of, for no piece of it is to be trusted."""
+        return f"Точно не знаю. Может быть, ответ тут: «{self.told}»."
 
 
 def who(offers: Sequence[Offer]) -> str:
@@ -143,46 +161,95 @@ def remembered(question: str, lines: Sequence[str], thoughts: Sequence, asks) ->
     return Offer("memory", *best[0], sure=found[best[0]][1])
 
 
+def by_the_rules(question: str, lines: Sequence[str], near: int) -> list[Offer]:
+    from debilgi.language import pointed
+
+    if (piece := pointed.piece(question, lines[near])) is None:
+        return []
+    core = max(piece.split(" или "), key=len)
+    at = lines[near].casefold().find(core.casefold())
+    return [Offer("rules", near, (at, at + len(core)))] if at >= 0 else []
+
+
 def offers(question: str, lines: Sequence[str], near: int | None = None,
            thoughts: Sequence = ()) -> list[Offer]:
     """What everyone finds in these lines. ``near``: the line the rare words of the question
     point at, where the rules look; ``thoughts``: what memory kept of what was told."""
-    from debilgi.language import learnt_reader, pointed
+    from debilgi.language import learnt_reader
 
-    found = []
-    if near is not None and (piece := pointed.piece(question, lines[near])) is not None:
-        core = max(piece.split(" или "), key=len)
-        at = lines[near].casefold().find(core.casefold())
-        if at >= 0:
-            found.append(Offer("rules", near, (at, at + len(core))))
+    found = [] if near is None else by_the_rules(question, lines, near)
     if (book := learnt_reader.book()) is not None:
         found += [Offer(*one, sure=one[-1] >= book.sure.get(one[0], math.inf))
                   for one in book.offers(question, list(lines))]
         if thoughts and (kept := remembered(question, lines, thoughts, book.asks)) is not None:
-            found.append(Offer(kept.by, kept.line, book.edge.grown_from(lines[kept.line], kept.span),
-                               sure=kept.sure))
+            found.append(Offer(kept.by, kept.line, book.edge.grown_from(
+                lines[kept.line], kept.span, question), sure=kept.sure))
     return found
 
 
-def look(question: str, texts: Sequence[str], thoughts: Sequence = ()) -> Found | None:
-    """What was told that answers this, as far as everyone together can say."""
+def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
+         alone: bool = False) -> Found | None:
+    """What was told that answers this, as far as everyone together can say. ``alone``: no one
+    else has read these lines, so what is plain in them has not been answered by it yet."""
     from debilgi.language import learnt_reader, pointed
+    from debilgi.language.semantic_graph import read_thoughts
 
     book = learnt_reader.book()
     if book is None or not book.wants_a_piece(question):
         return None
-    lines = pointed.lines_of(texts, question)
-    marks = pointed.marks(question, lines)
-    if not marks or max(marks) < pointed.MAYBE_COVER:
+    lines = [one for one in pointed.lines_of(texts, question) if not book.asks_unmarked(one)]
+    marks = pointed.marks(question, lines, least=1)  # («Что такое неф?»)
+    if not marks or max(marks) < COVER:
         return None  # it was not told of
     # (in the order they were told, for one may go on from another)
     near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:LINES])
     some = [lines[i] for i in near]
-    found = settle(offers(question, some, near.index(marks.index(max(marks))), thoughts), some, book.trust)
-    # a short line understood whole has answered already with all it says
-    return found if found is not None and not (
-        len(pointed.words_of(some[found.line])) < pointed.LONG
-        and pointed.understood(some[found.line])) else None
+    first = near.index(marks.index(max(marks)))
+    found = fitting(question, some, [marks[i] for i in near], first, book)
+    if found is None or thoughts:
+        by_word = settle(offers(question, some, first, thoughts), some, book.trust)
+        if found is None or by_word is not None and "memory" in by_word.by and (
+                by_word.trust > found.trust):
+            found = by_word
+    # a short line understood whole has answered already with all it says, if the question was too
+    if not alone and found is not None and len(pointed.words_of(some[found.line])) < pointed.LONG and (
+            pointed.understood(some[found.line])) and any(
+            t.clause_kind == "question" for t in read_thoughts(question, perspective="user")):
+        return None
+    if found is not None and book.asks_for_more(question):
+        found = replace(found, more=goes_on(found.source, texts))
+    return found
 
 
-__all__ = ["Found", "Offer", "agreed", "look", "offers", "remembered", "settle", "spoken", "trusted", "who"]
+def fitting(question: str, lines: Sequence[str], told: Sequence[float], first: int,
+            book) -> Found | None:
+    """The piece that, tried on the question whole, fits it best (``whole_piece``)."""
+    from debilgi.language import whole_piece
+    from debilgi.language.learnt_reader import seen
+
+    if not book.whole:
+        return None
+    ruled = [(o.line, *o.span) for o in by_the_rules(question, lines, first)]
+    best = whole_piece.chosen(whole_piece.cut(
+        seen(question), [seen(line) for line in lines], told, book.readers, book.edge, ruled), book)
+    if best is None:
+        return None
+    (at, a, b), trust = best
+    return Found(at, lines[at], lines[at][a:b], trust, ("whole",))
+
+
+def goes_on(line: str, texts: Sequence[str]) -> str:
+    """The sentence told right after this one, if it is of something named in it."""
+    from debilgi.language import pointed
+    from debilgi.language.unread_parts import sentences_of
+
+    for text in texts:
+        told = sentences_of(text)
+        if line in told[:-1]:
+            after = told[told.index(line) + 1]
+            return after if "?" not in after and pointed.starts_of(line) & (
+                pointed.starts_of(after)) else ""
+    return ""
+
+
+__all__ = ["Found", "Offer", "agreed", "goes_on", "look", "offers", "remembered", "settle", "spoken", "trusted", "who"]

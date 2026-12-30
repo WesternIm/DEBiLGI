@@ -1,0 +1,68 @@
+"""A second look: each piece is tried on the question whole (lines of open articles)."""
+
+from debilgi.language import learnt_reader as lr
+from debilgi.language import thought_board as tb
+from debilgi.language import whole_piece as wp
+
+LINE = "Здание из белого и красного кирпича в стиле модерн построено в 1908 году."
+
+
+def _tried(question, *pieces):
+    line = lr.seen(LINE)
+    at = {(0, LINE.index(p), LINE.index(p) + len(p)): {"beside": -float(n)}
+          for n, p in enumerate(pieces)}
+    return wp.Tried(lr.seen(question), [line], [1.0], at)
+
+
+def test_a_piece_is_seen_whole():
+    asks = frozenset({"когда", "каком"})
+    tried = _tried("Когда построено здание?", "в 1908 году", "в стиле модерн")
+    year, style = wp.rays(tried, asks).values()
+    assert "когда|numbers|1" in year and "когда|numbers|0" in style
+    assert "beside|0" in year and "beside|1" in style
+    assert "когда|after|." in year and "когда|before|кирпича" in style
+
+
+def test_what_was_learnt_of_a_piece_can_outweigh_the_first_shot():
+    book = lr.Book({}, lr.Edge(), asks=frozenset({"когда"}))
+    tried = _tried("Когда построено здание?", "в стиле модерн", "в 1908 году")
+    book.whole, book.whole_trust = {"beside|0": 1.0}, [(0.0, 0.3), (0.6, 0.8)]
+    (_, a, b), trust = wp.chosen(tried, book)
+    assert LINE[a:b] == "в стиле модерн" and trust == 0.8
+    book.whole = {"beside|0": 1.0, "когда|numbers|1": 1.2}
+    (_, a, b), trust = wp.chosen(tried, book)
+    assert LINE[a:b] == "в 1908 году" and trust == 0.3
+
+
+def test_the_book_there_is_answers_by_it():
+    # (an open article of Wikipedia)
+    line = "Альбом дуэта Angus & Julia Stone вышел 15 сентября 2017 года в Австралии на лейбле EMI."
+    found = tb.look("В какой стране вышел альбом?", [line], alone=True)
+    assert found is not None and found.by == ("whole",) and found.text == "в Австралии"
+
+
+def test_a_word_asked_for_is_found_by_the_one_said_for_it():
+    # (open articles of Wikipedia; which word goes for which was counted, ``books/said_for.ru.json``)
+    from debilgi.language import pointed
+
+    lines = ["Население города составляет 12 тысяч человек.", "Город стоит на правом берегу реки."]
+    marks = pointed.marks("Какова численность жителей?", lines)
+    assert marks and marks[0] > marks[1]
+
+
+def test_where_the_answer_is_not_told_it_is_less_sure():
+    """The line that answers is taken out of a text of people (XQuAD)."""
+    from debilgi.language import thought_board as board
+
+    told = [
+        "Большую часть своей жизни он прожил в ряде нью-йоркских отелей, до выхода на пенсию.",
+        "Тесла умер 7 января 1943 года.",
+        "С 1990-х годов к Тесле возродился общественный интерес."]
+    said = ("После его смерти его работа была предана относительному забвению, но в 1960 году на "
+            "Генеральной конференции по мерам и весам единицу плотности магнитного потока назвали "
+            "теслой в его честь.")
+    asked = "Что назвали теслой в его честь?"
+    found = board.look(asked, [*told, said], alone=True)
+    assert "единицу плотности магнитного потока" in found.inside and found.trust >= board.MAYBE
+    without = board.look(asked, told, alone=True)
+    assert without is None or without.trust < board.MAYBE

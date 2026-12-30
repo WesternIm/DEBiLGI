@@ -277,15 +277,23 @@ def _how_many_of(line: str, told: Sequence[str]) -> str:
     return line
 
 
+_SIGNS = re.compile(r"[=√∫^*/·<>≤≥]")
+
+
 def _in_numbers(text: str, lines: Sequence[str]) -> bool:
     """«Решите уравнение 3x = 7»: what is asked can be worked out of numbers."""
     from debilgi.config import thought_shares_enabled
 
     if "\n" in text or not re.search(r"\d", text) or not thought_shares_enabled():
         return False
-    from debilgi.reckoning import shares
+    from debilgi.reckoning import holds, like, nearing, shares, shorter
 
-    return shares.answered(text, lines) is not None
+    if shares.answered(text, lines) is not None:
+        return True
+    # («Решите неравенство x^2 < 5», «Упростите …»: it is asked whichever way it is worked out)
+    return _SIGNS.search(text) is not None and any(
+        way(text) is not None for way in (
+            holds.answered, like.answered, nearing.answered, shorter.answered))
 
 
 def _asked(last: str, told: Sequence[str], known: Lesson, chosen: bool):
@@ -376,6 +384,8 @@ def _requested(line: str, words: Sequence[str]) -> str | None:
 def _request(line, rest, words, told, known: Lesson, chosen: bool):
     signs = _EXPRESSION.search(line)
     if signs and _WORKED.search(signs[1]):
+        if re.search(r"[^\w\s.,:;!?»\"—–-]\s*$", line[:signs.start()]):
+            return None  # («Найдите производную t^(2/3)»: a tail of a formula is not what is asked)
         verb = next((_lemma(w) for w in words if _is(w, "verb")), "")
         if verb in known.never or _LONE_MINUS.fullmatch(signs[1].strip()) and (
                 verb not in known.asks):

@@ -53,6 +53,8 @@ def in_general(piece: str) -> str:
         return "://"
     if "@" in piece:
         return "@"
+    if piece.isalpha():
+        return piece
     digits = sum(c.isdigit() for c in piece)
     return piece if not digits else "0" if digits > 4 else re.sub(r"\d", "0", piece)
 

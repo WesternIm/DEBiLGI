@@ -20,12 +20,13 @@ from debilgi.cognition.affect import AffectRepository
 from debilgi.cognition.core_repository import CognitiveRepository
 from debilgi.cognition.dialogue_tasks import DialogueTaskRepository, task_candidate_metadata
 from debilgi.cognition.models import ActionIntent, ActionType
-from debilgi.config import own_word_enabled, thought_roles_enabled
+from debilgi.config import own_word_enabled, thought_numbers_enabled, thought_roles_enabled
 from debilgi.dataset.self_dataset import SelfDatasetRepository
 from debilgi.events.models import Event
 from debilgi.experience.consolidation import ExperienceConsolidator
 from debilgi.experience.meaning_intents import MeaningIntentRepository, delivered_basis
 from debilgi.experience.models import PreparedReply
+from debilgi.knowledge import looked_up
 from debilgi.knowledge.models import KnowledgeGrounding
 from debilgi.knowledge.service import KnowledgeAcquisitionService
 from debilgi.language import reading_budget, thinking
@@ -81,14 +82,18 @@ from debilgi.language.semantic_assimilation import (
     SemanticLessonGuidance,
 )
 from debilgi.language.surface_coherence import evaluate_surface
+from debilgi.language.thought_board import HEDGES
 from debilgi.language.tokenizer import tokenize
 from debilgi.memory.short_term import ShortTermMemory
 from debilgi.personality.expression import PersonalityExpressionEngine
 from debilgi.personality.perspective import build_personality_perspective
+from debilgi.reckoning import coded
 from debilgi.reckoning.written import WRITTEN
 from debilgi.social.models import RelationState, SocialReaction
 from debilgi.social.repository import SocialReactionRepository
 
+_A_FORMULA = 300  # letters: what is longer is no one formula
+_SIGNS_OF_ONE = re.compile(r"[=√∫^+*/×·<>≤≥'→∞]")
 _WHITESPACE_RE = re.compile("\\s+")
 _failure_logger = logging.getLogger("debilgi.reply_failures")
 _identity_logger = logging.getLogger("debilgi.identity_replies")
@@ -416,8 +421,9 @@ def _tells_whose(plan) -> bool:
 
 def _stands_by_itself(plan) -> bool:
     """The reply is no pick of one of the options by its words: it tells whose thought it is, or
-    it was reckoned and is said as it came out («Что дольше, час или минута?» — «Час.»)."""
-    return _tells_whose(plan) or _in_signs(plan)
+    it was reckoned and is said as it came out («Что дольше, час или минута?» — «Час.»), or a
+    piece of what was told is shown (what is offered is a hint: the told may be another thing)."""
+    return _tells_whose(plan) or _in_signs(plan) or "shown" in plan.claim.evidence
 
 
 def _told_here(plan, context) -> bool:
@@ -472,6 +478,8 @@ def _meant_shapes(planning) -> dict:
 
 
 class SafeMentionReplyService:
+    _encyclopedia: looked_up.Encyclopedia | None = None  # (none, unless one is given)
+
     def __init__(
         self,
         repository: CognitiveRepository,
@@ -482,6 +490,7 @@ class SafeMentionReplyService:
         *,
         social_reactions: SocialReactionRepository | None = None,
         knowledge_service: KnowledgeAcquisitionService | None = None,
+        encyclopedia: looked_up.Encyclopedia | None = None,
         lexicon: LexiconService | None = None,
         self_dataset: SelfDatasetRepository | None = None,
         open_questions: OpenLanguageQuestionService | None = None,
@@ -516,6 +525,7 @@ class SafeMentionReplyService:
         self._initiative_policy = initiative_policy
         self._social_reactions = social_reactions
         self._knowledge_service = knowledge_service
+        self._encyclopedia = encyclopedia
         self._lexicon = lexicon
         self._self_dataset = self_dataset
         self._open_questions = open_questions
@@ -590,9 +600,54 @@ class SafeMentionReplyService:
     async def prepare_guaranteed_reply(
         self, event: Event, *, upstream_failure: str | None = None
     ) -> PreparedReply | None:
+        """What can be said by what was told here, and else what the encyclopedia has to it."""
+        reply = await self._prepared_from_here(event, upstream_failure=upstream_failure)
+        unmarked = not str(event.payload.get("content") or "").rstrip().endswith("?")
+        if (reply is None or reply.asks_back or reply.unknown and unmarked) and (
+                upstream_failure is None) and (said := await self._from_the_board(
+                    event, unanswered=True, asks_back=reply is not None and reply.asks_back)
+                ) is not None:
+            # (nothing took it for a question, or no one had a word to it, but it was told of)
+            reply = self._reading_notice(event, said, source="board")
+        return await self._from_the_encyclopedia(event, reply) or reply
+
+    async def _from_the_encyclopedia(
+        self, event: Event, reply: PreparedReply | None
+    ) -> PreparedReply | None:
+        """Only where nothing here answers, or it is no more than a guess, and there is one to
+        look into. It never takes the place of what was told here."""
+        if self._encyclopedia is None or event.payload.get("bot_mentioned") is not True:
+            return None
+        guessed = reply is not None and reply.text.startswith(HEDGES[0])
+        if not (reply is None or reply.unknown or guessed or reply.response_source == "unread"):
+            return None
+        asked = re.sub(r"<[@#:a][^>]*>", " ", str(event.payload.get("content") or "")).strip()
+        told = () if self._proposition_memory is None else (
+            text for _, text in await self._proposition_memory.own_lines(event))
+        people = (str(one.get(key) or "") for one in (
+            event.payload.get("author_identity") or {}, event.payload.get("bot_identity") or {},
+            *(event.payload.get("mentioned_users") or ())) if isinstance(one, dict)
+            for key in ("display_name", "username", "global_name", "name"))
+        try:
+            found = await looked_up.answered(asked, self._encyclopedia, told, people)
+        except Exception as problem:  # (no network is no reason to stay silent)
+            _failure_logger.warning("event=%s reason=encyclopedia_unreachable error=%s",
+                                    event.event_id, type(problem).__name__)
+            return None
+        if found is None or guessed and not found.found.level:
+            return None
+        return self._reading_notice(event, found.said(), source="encyclopedia")
+
+    async def _prepared_from_here(
+        self, event: Event, *, upstream_failure: str | None = None
+    ) -> PreparedReply | None:
         """Guarantee a user-facing response for every direct, enabled mention."""
         from debilgi.language.semantic_graph import HEARD_ISLANDS
 
+        if thought_numbers_enabled() and (
+                said := coded.answered(str(event.payload.get("content") or ""))):
+            # (a function is no sentence: it is told by its own signs, not by the reading of words)
+            return self._reading_notice(event, said, source="coded")
         completion = None
         completion_token = _REPLY_COMPLETION.set(None)
         try:
@@ -616,38 +671,72 @@ class SafeMentionReplyService:
         except reading_budget.Unread:
             text = ("Не успел додумать до конца." if thinking.seconds() <= 0
                     else "Не получилось прочитать сообщение.")
+            if (said := self._by_signs(event)) is not None:
+                return self._reading_notice(event, said, source="by_signs")
             return self._reading_notice(event, await self._from_the_board(event) or text)
         finally:
             if completion is not None:
                 completion.close()
             _REPLY_COMPLETION.reset(completion_token)
 
-    async def _from_the_board(self, event: Event) -> str | None:
+    def _by_signs(self, event: Event) -> str | None:
+        """A formula is no sentence: where the reading of words gave it up, its signs still say
+        what it comes to."""
+        from debilgi.language.generative_planner import _in_signs
+        from debilgi.reckoning.marked import in_signs
+
+        if not thought_numbers_enabled() or thinking.seconds() <= 0:
+            return None
+        asked = in_signs(re.sub(
+            r"<[@#:a][^>]*>", " ", str(event.payload.get("content") or "")).strip())
+        if len(asked) > _A_FORMULA or not _SIGNS_OF_ONE.search(asked):
+            return None
+        try:
+            with reading_budget.reading(reading_budget.Budget(reading_budget.monotonic() + min(
+                    reading_budget.WINDOW / 2, thinking.seconds()))):
+                reading_budget.check()
+                return _in_signs(asked, [])
+        except reading_budget.Unread:
+            return None
+
+    async def _from_the_board(self, event: Event, *, unanswered: bool = False,
+                              asks_back: bool = False) -> str | None:
         """Time ran out before a whole answer was thought through: what lies on the board already
-        is still said. Only for a message the reader had its full time for."""
+        is still said. Only for a message the reader had its full time for. ``unanswered``: time
+        was enough, but no one answered; people ask with no «?» too, and then a mere guess is not
+        said, for it may be no question. Nor is it in place of asking who «он» is (``asks_back``)."""
         from debilgi.config import thought_board_enabled, thought_loose_enabled
-        from debilgi.language import thought_board
+        from debilgi.language import learnt_reader, thought_board
 
         asked = str(event.payload.get("content") or "")
-        if not (thought_board_enabled() and thought_loose_enabled() and self._proposition_memory
+        if event.payload.get("bot_mentioned") is not True or not (thought_board_enabled() and thought_loose_enabled() and self._proposition_memory
                 ) or thinking.seconds() <= 0 or (
                 reading_budget.allowance(asked) < reading_budget.WINDOW):
             return None
         asked = re.sub(r"<[@#:a][^>]*>", " ", asked).strip()
+        least = thought_board.MAYBE if asks_back else thought_board.GUESS
         if not asked.endswith("?"):
-            return None
+            book = learnt_reader.book() if unanswered else None
+            if book is None or not book.asks_unmarked(asked):
+                return None
+            least = thought_board.MAYBE
         try:
             with reading_budget.reading(reading_budget.Budget(
                     reading_budget.monotonic() + thought_board.LATE)):
                 told = await self._proposition_memory.own_lines(event, about=asked)
                 found = thought_board.look(asked, (
                     *await self._proposition_memory.told_long_ago(event, asked),
-                    *(text for _, text in told)))
+                    *(text for _, text in told)), alone=unanswered)
         except reading_budget.Unread:
             return None
-        return found.said() if found is not None and found.trust >= thought_board.MAYBE else None
+        if found is None or found.trust >= least:
+            return found and found.said()
+        # (the piece is not to be trusted at all, and still this is where it was told of)
+        return found.place() if unanswered and least == thought_board.GUESS else None
 
-    def _reading_notice(self, event: Event, text: str) -> PreparedReply | None:
+    def _reading_notice(
+        self, event: Event, text: str, source: str = "unread"
+    ) -> PreparedReply | None:
         if (not self.enabled or event.payload.get("bot_mentioned") is not True
                 or event.payload.get("author_is_bot") is True):
             return None
@@ -655,7 +744,8 @@ class SafeMentionReplyService:
         return PreparedReply(
             text=text, intent_id=intent.intent_id, tokens=tokenize(text),
             genome_signature=self._expression_engine.express(intent).genome_signature,
-            candidate_count=0, fallback=True, response_source="unread",
+            candidate_count=int(source != "unread"), fallback=source == "unread",
+            response_source=source,
         )
 
     async def _prepare_guaranteed_reply(
@@ -851,6 +941,10 @@ class SafeMentionReplyService:
             if arbitration is not None and arbitration.winner is not None
             else None,
             arbitration_weight_version=arbitration.weight_version if arbitration is not None else 0,
+            unknown=arbitration is not None and arbitration.winner is not None
+            and arbitration.winner.metadata.get("epistemic_query") is not None,
+            asks_back=arbitration is not None and arbitration.winner is not None
+            and arbitration.winner.metadata.get("genuine_clarification") is True,
             assertion_experience=arbitration.winner.metadata.get("assertion_experience")
             if arbitration is not None
             and arbitration.winner is not None
@@ -1000,7 +1094,7 @@ class SafeMentionReplyService:
                 proposal=reply.assertion_experience,
                 created_at=created_at,
             )
-        if reply.response_source == "unread":
+        if reply.response_source in {"unread", "coded", "by_signs"}:  # (no speech to learn from)
             return
         prompt_text = self._clean_content(prompt)
         if reply.processing_outcome is not None and self._processing_outcomes is not None:
@@ -3112,9 +3206,9 @@ class SafeMentionReplyService:
         # Windows grow with each visit, up to a bounded unit (the 120 s budget).
         breadth = 1 + min(5, max(0, int(variation.get("visit", 0))))
         tried = set(variation.get("tried", ()))
+        from debilgi.config import night_native_replay_enabled, temporal_coordinate_enabled
         from debilgi.language.dialogue_learning import own_turn_plan
         from debilgi.language.productive_nlg import unresolved_answer_thought
-        from debilgi.config import night_native_replay_enabled, temporal_coordinate_enabled
 
         native = night_native_replay_enabled()
         if self._semantic_assimilation is None or self._proposition_memory is None:

@@ -119,9 +119,19 @@ def told_near(*given) -> frozenset[str]:
     texts = [t for one in given if isinstance(t := getattr(one, "text", one), str)]
     if not told or not texts:
         return told
+    near = [_near(told, text) for text in texts]
+    return near[0] if len(near) == 1 else frozenset().union(*near)
+
+
+@lru_cache(maxsize=32768)
+def _near(told: frozenset[str], text: str) -> frozenset[str]:
     where = _by_letters(told)
-    return frozenset().union(*(where[part] for text in texts for part in _threes(text)
-                               if part in where))
+    return frozenset().union(*(where[part] for part in _threes(text) if part in where))
+
+
+def as_heard_now() -> tuple:
+    """All that what a word is taken for depends on, but the word."""
+    return _SERVER.get(), _TAKEN.get(), _TOLD_OF.get(), id(_TRIED.get())
 
 
 @contextmanager

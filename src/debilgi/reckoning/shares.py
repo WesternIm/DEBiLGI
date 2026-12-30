@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+from typing import ClassVar
 
 from debilgi.language import thinking
 from debilgi.reckoning import measures, polynomial
@@ -36,7 +37,7 @@ from debilgi.reckoning.heaps import SMALL, WAYS, Tree, Turns, Way, trees
 _LESSONS = Path(__file__).resolve().parents[3] / "scripts" / "offline" / "lessons"
 _TOKEN = re.compile(
     r"(?P<num>\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d,.]\d|\d)|\d+(?:[.,]\d+)?)|(?P<mark>[²³])"
-    r"|(?P<word>[^\W\d_²³]+(?:-[^\W\d_]+)*)|(?P<sign>\S)")
+    r"|(?P<word>[A-Za-z](?=-[A-Za-z](?![^\W\d_]))|[^\W\d_²³]+(?:-[^\W\d_]+)*)|(?P<sign>\S)")
 _SPELLED = {"×": "*", "·": "*", "∙": "*", "÷": "/", "−": "-", "–": "-", "—": "-"}
 _ALONE, _BEFORE, _AFTER, _BETWEEN = "alone", "before", "after", "between"
 _OF_TWO = "of two"  # («остаток от деления 17 на 5», «НОД(12, 18)»: words before, words between)
@@ -299,6 +300,7 @@ def _is_letter(token: Token) -> bool:
 
 @dataclass
 class Signs:
+    more: ClassVar[tuple[Way, ...]] = MORE_WAYS
     known: dict[tuple[tuple[str, ...], str], Sign] = field(default_factory=dict)
     first: dict[tuple[tuple[str, ...], tuple[str, ...]], str] = field(default_factory=dict)
     left_of: dict[tuple[str, ...], set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -568,11 +570,11 @@ class Signs:
             return next((s for v in values if true(s := Sign(place, value=v))), None)
         if place == _BETWEEN:
             fit = [s for w in SIGN_WAYS if true(s := Sign(place, w))] or [
-                s for w in MORE_WAYS if true(s := Sign(place, w))]
+                s for w in self.more if true(s := Sign(place, w))]
             return fit[0] if len(fit) == 1 else None
         if len(lines) < 2:
             return None  # one line would do with many a number
-        return next((s for ways in (SIGN_WAYS, MORE_WAYS) for other in range(_FAR + 1)
+        return next((s for ways in (SIGN_WAYS, self.more) for other in range(_FAR + 1)
                      for w in ways for on_left in (False, True)
                      if true(s := Sign(place, w, Fraction(other), on_left))), None)
 
@@ -1287,9 +1289,17 @@ def _plain(text: str) -> str:
     text = re.sub(r"(\d+/\d+) *[:÷] *(?=[\d(])", r"(\1) / ", text)
     text = re.sub(r"(?<=[\d)]) +: +(?=[\d(])", " / ", text)
     text = re.sub(r"(?<=\) / )(\d+/\d+)", r"(\1)", text)
+    # («0,2(3)» is 0,2333…: what stands in brackets goes on for ever)
+    text = re.sub(r"(?<![\d,.])(\d+)[.,](\d*)\((\d+)\)", _for_ever, text)
     text = re.sub(r"\|([^|\n]+)\|", r"модуль (\1)", text)
     text = re.sub(r"\s*=\s*\?", "?", text)  # («17 mod 5 = ?»)
     return re.sub(r"(?<=[a-z])_(?=\d|\()", "", text)
+
+
+def _for_ever(told: re.Match) -> str:
+    whole = Fraction(int(told[1] + told[2] + told[3]) - int(told[1] + told[2]),
+                     10 ** len(told[2]) * (10 ** len(told[3]) - 1))
+    return f"({whole.numerator}/{whole.denominator})"
 
 
 def _said(request: Request, known: Lesson) -> str | None:

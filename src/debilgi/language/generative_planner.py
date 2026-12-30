@@ -2000,10 +2000,10 @@ def resolve_evidence_context(context: ReplyContext) -> ReplyContext:
 
 
 def proposition_sentences(text: str) -> tuple[str, ...]:
-    """Split explicit sentence boundaries; unsupported clauses remain rejected."""
-    return tuple(
-        part.strip() for part in re.split(r"(?<=[.!?])\s+(?=[A-ZА-ЯЁ])", text) if part.strip()
-    )
+    """Split explicit sentence boundaries; unsupported clauses remain rejected. The first letters
+    of a name («В. П. Мишин») and a town («в г. Омске») end nothing."""
+    return tuple(part.strip() for part in re.split(
+        r"(?<=[.!?])(?<!\b[A-ZА-ЯЁ][.])(?<![^\W\d_]\sг[.])\s+(?=[A-ZА-ЯЁ])", text) if part.strip())
 
 
 def plan_from_evidence(
@@ -2938,11 +2938,13 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
     does not change the search order or admit another result after a guard.
     """
     from debilgi.config import night_native_continue_enabled
-    from debilgi.language import taught, thinking
+    from debilgi.language import reading_budget, taught, thinking
     from debilgi.reckoning import abilities, ledgers, listed, nearing, on_table
     from debilgi.reckoning.calls import put_in_full
     from debilgi.reckoning.written import answered, recalled
 
+    if reading_budget.lacks_a_part(asked):
+        return None
     if (said := nearing.answered(asked, own)) is not None:
         if receipt is not None:
             # (what a name was told to be may be of before)
@@ -3022,7 +3024,12 @@ def _in_signs(asked: str, own: list[str], dialogue=(), hedge: str = "навер�
                  (*(taught.lines() if taught.enabled() else ()), *own)) or tried(
         "written_signs", answered, asked, typed=True, source_only=True) or tried(
         "learned_ability", abilities.answered, asked, dialogue, typed=True,
-        check_without_history=True) or tried("shares", _in_shares, asked, own) or tried(
+        check_without_history=True) or tried(
+        "holds", _where_it_holds, asked, True, source_only=True) or tried(
+        "shares", _in_shares, asked, own) or tried(
+        "holds", _where_it_holds, asked, source_only=True) or tried(
+        "shorter", _said_shorter, asked, source_only=True) or tried(
+        "roots", nearing.answered, asked, (), True, source_only=True) or tried(
         "listed", listed.answered, asked, own) or tried("spatial", _on_the_grid, asked, own) or (
         tried("time", _in_time, asked, own, clock_at=clock_at, calendar_zone=calendar_zone,
               anchored_clock=True) if anchored_clock else tried("time", _in_time, asked, own)
@@ -3038,6 +3045,26 @@ def _in_shares(asked: str, before: list[str]) -> str | None:
     from debilgi.reckoning import shares
 
     return shares.answered(asked, before)
+
+
+def _where_it_holds(asked: str, more: bool = False) -> str | None:
+    from debilgi.config import thought_shares_enabled
+
+    if not thought_shares_enabled():
+        return None
+    from debilgi.reckoning import holds, like
+
+    return holds.answered(asked, more) or (like.answered(asked) if more else None)
+
+
+def _said_shorter(asked: str) -> str | None:
+    from debilgi.config import thought_shares_enabled
+
+    if not thought_shares_enabled():
+        return None
+    from debilgi.reckoning import shorter
+
+    return shorter.answered(asked)
 
 
 def _in_frames(asked: str, before: list[str]) -> str | None:
@@ -3542,7 +3569,7 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     kept = [t for record in context.meaning_records for t in record.conclusions]
     board = thought_board.look(asked, (*context.told_long_ago, *told_here), kept) if (
         thought_board_enabled()) else None
-    if board is not None and board.trust >= thought_board.MAYBE:
+    if board is not None and board.trust >= thought_board.GUESS:
         line, clear = board.source, board.trust >= thought_board.LIKELY
         piece = board.inside
     elif found is None:
@@ -3565,8 +3592,9 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if piece is not None:
         # («Наверное, в 1968 году. Ты написал «…».»; where the place is only likely, less sure)
         claim = told(f"Ты написал {shown}.")
-        unsure = _unsure_word(context).capitalize() if clear else "Может быть"
-        plan = MessagePlan(goal, told(f"{unsure}, {piece}."), follow_up=claim)
+        unsure = f"{_unsure_word(context).capitalize()}," if clear else thought_board.HEDGES[
+            board.level if board is not None else 1]
+        plan = MessagePlan(goal, told(f"{unsure} {piece}."), follow_up=claim)
     return (DerivedPlan(plan, "show_place", (SemanticEvidence(
         at, "told_line", line, claim),), goal.question_word),)
 

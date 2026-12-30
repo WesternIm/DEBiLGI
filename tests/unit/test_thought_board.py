@@ -48,10 +48,10 @@ def taught():
             for example in some:
                 one.see(*example)
         readers[eyes] = one.done()
-    return lr.Book(readers, lr.taught_edge([(lines[0], {n for _, n in answer})
-                                            for _, lines, answer in some]),
-                   {"beside+parts": (9, 10)}, {},
-                   lr.asking([q for q, _, _ in some], [ls[0] for _, ls, _ in some]))
+    asks = lr.asking([q for q, _, _ in some], [ls[0] for _, ls, _ in some])
+    return lr.Book(readers, lr.taught_edge([(question, lines[0], {n for _, n in answer})
+                                            for question, lines, answer in some], asks),
+                   {"beside+parts": (9, 10)}, {}, asks)
 
 
 def test_what_was_taught_holds_for_words_never_seen(tmp_path):
@@ -117,3 +117,51 @@ def test_a_piece_that_opened_its_line_is_small_inside_ours_and_a_name_is_not():
     assert inside("В 1943 году решение отменили.", "В 1943 году") == "в 1943 году"
     assert inside("Мария открыла дверь.", "Мария") == "Мария"
     assert inside("Открыли её в Москве.", "в Москве") == "в Москве"
+
+
+def test_a_word_of_a_row_stands_beside_what_ends_the_row():
+    from debilgi.language import learnt_reader
+
+    row = learnt_reader.seen("Хлеб, молоко или сыр?").low
+    assert [learnt_reader._beside(row, i, 1) for i, w in enumerate(row) if w.isalpha()] == [
+        "или", "или", "сыр", "?"]
+
+
+def test_a_piece_is_cut_by_what_is_asked():
+    # (lines of open articles of Wikipedia; the same line, two questions)
+    line = lr.seen("Пётр Ильич родился 7 мая 1840 года в посёлке Воткинск.")
+    when, where = lr.seen("Когда родился Пётр Ильич?"), lr.seen("В каком году родился Пётр Ильич?")
+    asks = frozenset({"когда", "каком"})
+    day, year = {3, 4, 5, 6}, {5, 6}
+    edge = lr.taught_edge([(when, line, day), (where, line, year)] * 6, asks)
+
+    def cut(question):
+        return line.text[slice(*edge.grown(line, 5, question))]
+
+    assert cut(when) == "7 мая 1840 года" and cut(where) == "1840 года"
+
+
+def test_a_question_people_answer_at_length_gets_what_was_told_next():
+    # (an open article of Wikipedia on the telescope named after Hubble)
+    line = "Зеркало телескопа отшлифовали неправильно по краям."
+    after = "Краям зеркала придали слишком плоскую форму."
+    asks = frozenset({"почему", "когда"})
+    some = [(lr.seen("Почему так?"), None, set(range(9)))] * 20 + [
+        (lr.seen("Когда так?"), None, {1, 2})] * 80
+    usual = lr.usual_length(some, asks)
+    book = lr.Book({}, lr.Edge(asks=asks), asks=asks, usual=usual)
+    assert book.asks_for_more("Почему снимки были нечёткими?")
+    assert not book.asks_for_more("Когда запустили телескоп?")
+    assert tb.goes_on(line, [f"{line} {after}"]) == after
+    assert tb.goes_on(line, [f"{line} Запуск стоил дорого."]) == ""
+    assert tb.goes_on(line, [line]) == ""
+
+
+def test_a_question_of_one_thing_is_looked_for_too():
+    # (an open article of Wikipedia)
+    from debilgi.language import pointed
+
+    line = "Неф — вытянутое помещение, часть интерьера, ограниченное рядом колонн."
+    assert pointed.marks("Что такое неф?", [line]) == []
+    assert pointed.marks("Что такое неф?", [line], least=1) == [1.0]
+    assert pointed.marks("Что такое апсида?", [line], least=1) == []

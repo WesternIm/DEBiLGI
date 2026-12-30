@@ -49,6 +49,10 @@ SAME = 4  # and of them, those that end in one kind
 _HARDLY = 0.1  # so often is a word of the dictionary said that nobody was heard to say
 
 
+_WHOLE = 16  # a line of so many words is heard whole
+_BESIDE = 6  # and of a longer one so many beside the place
+
+
 @lru_cache(maxsize=200_000)
 def _in_dictionary(word: str) -> bool:
     from debilgi.language.morphology import DEFAULT_MORPHOLOGY
@@ -209,9 +213,10 @@ def _apart(_stamp, line: str) -> str:
     near = [way for way in ways if way[0] > ways[0][0] - _NEAR]
     if len(near) == 1:  # (nothing to choose from)
         return near[0][1]
-    told = []
+    told, begins, ends = [], *_where_they_part([way[1] for way in near])
     for score, said in near:
-        says, left = _says(said, _new_places(line, said))
+        words = said.split(" ")  # (a long line is heard only near the place in question)
+        says, left = _says(" ".join(words[begins:len(words) - ends]), _new_places(line, said))
         told.append((score + (_TOLD - _LEFT * left if says else 0.0), said, says))
     told.sort(key=lambda way: way[0], reverse=True)
     best, said, says = told[0]
@@ -220,6 +225,18 @@ def _apart(_stamp, line: str) -> str:
     if unclear or said != line and not says and any(way[1] == line and way[2] for way in told):
         return line
     return said
+
+
+def _where_they_part(ways: list[str]) -> tuple[int, int]:
+    """How many words from either end are the same in all of them, but for a few near by."""
+    words = [way.split(" ") for way in ways]
+    if max(map(len, words)) <= _WHOLE:
+        return 0, 0
+    short = min(map(len, words))
+    same = next((i for i in range(short) if len({w[i] for w in words}) > 1), short)
+    after = next((i for i in range(short - same) if len({w[-1 - i] for w in words}) > 1),
+                 short - same)
+    return max(0, same - _BESIDE), max(0, after - _BESIDE)
 
 
 def _new_places(line: str, said: str) -> frozenset[str]:

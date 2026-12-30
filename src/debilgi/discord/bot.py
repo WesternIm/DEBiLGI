@@ -347,6 +347,7 @@ class DebilgiBot(commands.Bot):
             self.initiative_policy,
             social_reactions=self.social_reaction_repository,
             knowledge_service=self.knowledge_service,
+            encyclopedia=self.wikipedia_client if settings.encyclopedia_enabled else None,
             lexicon=self.lexicon,
             self_dataset=self.self_dataset,
             open_questions=self.open_language_questions,

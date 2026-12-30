@@ -54,8 +54,8 @@ def pieces(line: str) -> tuple[str, ...]:
         if len(words) < 3 or words[0].casefold() not in openers():
             continue
         before = re.findall(r"[\w-]+", line[:found.start()])
-        if not before:
-            continue
+        if not before or before[0].casefold() in openers() and "," not in line[:found.start()]:
+            continue  # («Если Вася не купил молоко, то …»: here the line itself goes on)
         back = _pointing_back(words[0], before[-1])
         if back is None:
             continue

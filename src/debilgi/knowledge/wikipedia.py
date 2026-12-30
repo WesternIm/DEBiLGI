@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
+from debilgi.knowledge.looked_up import Page
 from debilgi.knowledge.models import WikipediaResult
 
 
@@ -49,6 +52,40 @@ class WikipediaClient:
     async def search(self, query: str) -> WikipediaResult | None:
         candidates = await self.search_candidates(query)
         return candidates[0] if candidates else None
+
+    async def pages(self, query: str, *, limit: int = 1) -> tuple[Page, ...]:
+        """The articles that fit best, each with its whole text (which is given one at a time)."""
+        found = await self._asked({
+            "action": "query", "list": "search", "srsearch": query, "srnamespace": "0",
+            "srlimit": str(max(1, min(limit + 2, 10))), "srprop": ""})
+        rows = (found.get("query") or {}).get("search") or []
+        titles = [r["title"] for r in rows
+                  if isinstance(r, dict) and isinstance(r.get("title"), str)]
+        texts = await asyncio.gather(*(self._asked({
+            "action": "query", "prop": "extracts|pageprops", "ppprop": "disambiguation",
+            "explaintext": "1", "redirects": "1",
+            "titles": title}) for title in titles), return_exceptions=True)
+        return tuple(
+            Page(page["title"], f"https://{self.language}.wikipedia.org/wiki/"
+                 f"{quote(page['title'].replace(' ', '_'), safe='()_,-')}", page["extract"])
+            for text in texts if isinstance(text, dict)
+            for page in (text.get("query") or {}).get("pages") or []
+            if isinstance(page, dict) and isinstance(page.get("title"), str)
+            and isinstance(page.get("extract"), str)
+            # (a list of what a word may mean is no article)
+            and "disambiguation" not in (page.get("pageprops") or {}))[:limit]
+
+    async def _asked(self, parameters: dict[str, str]) -> dict[str, Any]:
+        await self.start()
+        assert self._session is not None
+        async with self._session.get(self.endpoint, params={
+                **parameters, "format": "json", "formatversion": "2", "utf8": "1"}) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+        if not isinstance(payload, dict) or "error" in payload:
+            raise WikipediaAPIError(str((payload or {}).get("error") if isinstance(
+                payload, dict) else "no answer"))
+        return payload
 
     async def search_candidates(
         self, query: str, *, limit: int = 5

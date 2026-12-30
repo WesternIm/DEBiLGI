@@ -60,3 +60,22 @@ def test_only_the_unread_runs_become_gaps():
     text = f"<@23>Глянь {unknown}. Что это? И {unknown}!"
     assert reading_budget.with_gaps(text) == ("<@23>Глянь …. Что это? И …!", 2)
     assert reading_budget.with_gaps(unknown) == (unknown, 0)
+
+
+def test_a_formula_is_no_noise_however_long():
+    formula = r"\\(7^2-3\\cdot\\left(\\frac14\\right)^{-2}+5\\cdot\\sqrt9-\\cfrac{6}{12}+(-2)^3\\)"
+    text = f"Найдите значение: {formula}"
+    assert len(formula) > 48 and reading_budget.with_gaps(text) == (text, 0)
+    noise = "aGVsbG8gd29ybGQhIHRoaXMgaXMgYmFzZTY0IHRleHQgZm9y9k2w=="
+    assert reading_budget.with_gaps(f"Глянь {noise}") == ("Глянь …", 1)
+
+
+@pytest.mark.parametrize(("text", "lacks"), [
+    ("Найдите значение выражения: … (5/8)+(-1)^4*7.", True), ("Посчитай … 3+4", True),
+    ("1 + 2 + … + 10", False), ("Вася ушёл… 2+2=?", False), ("5 + … = 8", False)])
+def test_what_is_left_of_a_formula_is_not_reckoned(text, lacks):
+    from debilgi.language.generative_planner import _in_signs
+
+    assert reading_budget.lacks_a_part(text) is lacks
+    if lacks:
+        assert _in_signs(text, []) is None

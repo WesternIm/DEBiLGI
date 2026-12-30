@@ -1,0 +1,62 @@
+# Урок слов кода: маленькие функции. Что делает слово, нигде не сказано: бот пробует разные дела
+# и оставляет то, с которым счёт выходит как при настоящем запуске. Функции отделены пустой строкой,
+# первым стоит язык.
+
+python
+def twice(a, b):
+    return a * 2 + b
+
+javascript
+function less(a, b) {
+  if (a < b) { return a; }
+  return b;
+}
+
+python
+def more(a, b):
+    if a > b:
+        a = a - b
+    else:
+        a = b * 2
+    return a
+
+python
+def mark(x):
+    if x < 4:
+        y = 1
+    elif x < 8:
+        y = 2
+    else:
+        y = 3
+    return y * 10
+
+python
+def halved(n):
+    k = 0
+    while n > 1:
+        n = n // 2
+        k += 1
+    return k
+
+javascript
+function total(n) {
+  let sum = 0;
+  for (let i = 1; i <= n; i++) {
+    sum += i;
+  }
+  return sum;
+}
+
+javascript
+function kind(x) {
+  let y = 0;
+  if (x % 3 == 0) { y = 5; } else if (x % 2 == 0) { y = 7; } else { y = 9; }
+  return y;
+}
+
+c
+int grown(int a, int b) {
+  int r = 1;
+  while (b > 0) { r = r * a; b--; }
+  return r;
+}

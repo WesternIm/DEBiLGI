@@ -30,7 +30,7 @@ _THING = frozenset({"noun", "pronoun", "proper_noun", "number", "abbreviation"})
 _DOES = frozenset({"verb", "predicate", "participle", "adjective"})
 _TELLS_MORE = frozenset({"adjective", "participle", "number", "pronoun", "adverb"})
 WHO, WHAT, ELSE = "s", "o", "x"
-_MOST = 40  # words of a line
+_MOST = 110  # words of a line
 
 
 @dataclass(frozen=True, slots=True)

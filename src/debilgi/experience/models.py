@@ -35,6 +35,8 @@ class PreparedReply:
     dialogue_task_id: str | None = None
     dialogue_task_progress: float | None = None
     deliberation_steps: int = 0
+    unknown: bool = False  # it says only that this is not known here
+    asks_back: bool = False  # it asks which of the ones told of is meant
 
 
 @dataclass(frozen=True, slots=True)

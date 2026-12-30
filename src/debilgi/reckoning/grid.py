@@ -250,9 +250,10 @@ def _how_big(asked: str, before: Sequence[str], known: Lesson) -> str | None:
     lines = [b for b in before[-_BACK:] if not things or things & set(_lemmas(b))
              or set(_lemmas(b)) & set(known.counts)]
     told, square = _sizes([*lines, *told_here[:-1]], known)
-    if not told and (told_here := _sizes([asked], known)[0]):
-        told = told_here
     count, word = known.counts[wanted[0]], wanted[0]
+    if not told:
+        # (a number beside the very count that is asked for is of something else)
+        told = {name: n for name, n in _sizes([asked], known)[0].items() if name != count}
     if not told:
         return None
     if count in told:

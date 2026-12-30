@@ -304,11 +304,17 @@ def _line(text: str) -> list[Token]:
     text = re.sub(r"(?<![^\W\d_])d\s*/\s*∂", "∂/∂", text)
     text = re.sub(r"->|⟶", "→", text.replace("′", "'").replace("’", "'"))
     text = re.sub(r"(?<![^\W\d_])бесконечност\w+", FAR, text)
+    # («∫ ((4 dx)/(2 + x^2))»: brackets about all of it say nothing)
+    text = re.sub(r"∫\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)(?=\s*(?:$|[=?.\n]))",
+                  lambda m: f"∫ {m[1]}" if "∂" in m[1] else m[0], text)
     # («∫ (4 dx)/(2 + x^2)»: the letter it goes by stands among what is multiplied)
     text = re.sub(r"(∫[^()]*)\(([^()]*?)\s*∂ (\w)\)\s*/\s*(\((?:[^()]|\([^()]*\))*\)|\w+)",
                   lambda m: f"{m[1]}({m[2].strip() or 1})/{m[4]} ∂ {m[3]}", text)
     # (what stands low and what stands high at the sign: «∫_1^e», «∫₁ᵉ»)
     text = re.sub(rf"∫\s*_\s*({_ONE})\s*\^\s*({_ONE})", r"∫ ⌊ \1 ⌈ \2 ⌋ ", text)
+    # («∫ 4dx/(2 + 3x^2)», «∫ dx/x»: the same with no brackets about what is divided)
+    text = re.sub(rf"([∫⌋]\s*)({_ONE}|\d*\w)?\s*∂ (\w)\s*/\s*({_ONE}|\w+)",
+                  lambda m: f"{m[1]}({m[2] or 1})/({m[4]}) ∂ {m[3]}", text)
     return shares.tokens(text)
 
 
@@ -556,8 +562,9 @@ def _called_by_letters(line: list[Token], known: set[str]) -> tuple[list[Token],
         c: next(t.text for t in line if t.key == w) for w, c in put.items()}
 
 
-def answered(text: str, before: Iterable[str] = ()) -> str | None:
-    """What a line of such signs, or a bidding in words, comes to."""
+def answered(text: str, before: Iterable[str] = (), roots: bool = False) -> str | None:
+    """What a line of such signs, or a bidding in words, comes to; with ``roots`` a line of
+    numbers and roots too, about how much where it has no end."""
     from debilgi.reckoning import calls
 
     if (ready := lesson()) is None or not ready[0].frames:
@@ -584,7 +591,8 @@ def answered(text: str, before: Iterable[str] = ()) -> str | None:
     line, called = _called_by_letters(line, marks | words | {
         n.casefold() for n in smooth.names()})
     asks = any(t.key in marks for t in line)
-    if not asks and not any(t.key in {"π", "e"} or t.text in smooth.names() for t in line):
+    if not asks and not any(t.key in {"π", "e"} or t.text in smooth.names() or (
+            roots and t.key == "√") for t in line):
         return None
     start = 0
     while start < len(line) and line[start].kind == "word" and line[start].key in words and (

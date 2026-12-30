@@ -8,7 +8,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, wraps
 from itertools import pairwise
 from os.path import commonprefix
 from typing import Any, Protocol
@@ -35,6 +35,8 @@ _MESSAGE_TYPES = {EventType.MESSAGE_CREATED, EventType.MESSAGE_REPLIED}
 morphology_logger = logging.getLogger("debilgi.morphology_disambiguation")
 spelling_logger = logging.getLogger("debilgi.spelling_correction")
 _RUSSIAN_ALPHABET = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+_ASKED_IN_FULL = {"че": "что", "чё": "что", "каков": "какой", "какова": "какая",
+                  "каково": "какое", "каковы": "какие"}
 _NUMERIC_LITERAL_RE = re.compile(r"^[+-]?\d+(?:(?:\.\d+)+|,\d+)?(?:[%‰])?$")
 _INFINITIVE_GOVERNOR_LEMMAS = frozenset(
     {
@@ -356,6 +358,23 @@ class SentenceAnalysis:
         return tuple(reading.case for reading in self.readings if reading and reading.case)
 
 
+def _once_a_line(work):
+    """What is asked of a whole line is worked out once for it, not for each reading of a word."""
+    held = ((), None)
+
+    @wraps(work)
+    def told(*line):
+        nonlocal held
+        of, made = held
+        if len(of) != len(line) or any(a is not b for a, b in zip(of, line, strict=True)):
+            made = work(*line)
+            held = line, made
+        return made
+
+    return told
+
+
+@_once_a_line
 def _existential_holder_index(
     tokens: tuple[str, ...],
     alternatives: tuple[tuple[MorphologicalReading, ...], ...],
@@ -374,6 +393,7 @@ def _existential_holder_index(
     return None
 
 
+@_once_a_line
 def _existential_predicate_index(
     tokens: tuple[str, ...],
     alternatives: tuple[tuple[MorphologicalReading, ...], ...],
@@ -406,6 +426,17 @@ class RussianMorphology:
         return self._analyzer is not None and self._analyzer.word_is_known(normalize_word(word))
 
     def parse_word(self, word: str) -> tuple[MorphologicalReading, ...]:
+        """What a word may be: worked out once for a message, however many times it is read."""
+        from debilgi.language.own_talk import as_heard_now
+
+        if (told := reading_budget.words()) is None:
+            return self._told_of_word(word)
+        key = id(self), word, as_heard_now()
+        if key not in told:
+            told[key] = self._told_of_word(word)
+        return told[key]
+
+    def _told_of_word(self, word: str) -> tuple[MorphologicalReading, ...]:
         from debilgi.language.own_talk import UNCHANGING, is_told, lemma_told, taken_for
 
         said = normalize_word(word)
@@ -543,7 +574,9 @@ class RussianMorphology:
         )
         # Colloquial interrogatives retain their surface, but share the
         # grammatical reading of the full form throughout the meaning IR.
-        analysis_form = {"че": "что", "чё": "что"}.get(chat_form.canonical, chat_form.canonical)
+        # («Какова масса?» is «Какая масса?»: the dictionary has it as a form of «каковой», which
+        # nobody asks by)
+        analysis_form = _ASKED_IN_FULL.get(chat_form.canonical, chat_form.canonical)
         parsed = self._analyzer.parse(analysis_form)
         corrected_form: str | None = analysis_form if analysis_form != normalized else None
         if corrected_form is not None:
@@ -1343,6 +1376,7 @@ def _governs_next(index: int, alternatives) -> bool:
         None, "nominative"} for r in alternatives[index + 1])
 
 
+@_once_a_line
 def _has_likely_finite_predicate(
     alternatives: tuple[tuple[MorphologicalReading, ...], ...],
 ) -> bool:
@@ -1944,6 +1978,9 @@ def _by_form_and_place(index, candidate, alternatives) -> float:
     the doing goes rather than describing a thing («больше не думает»), unless a noun follows
     for it to describe. Grammar alone: no word is named."""
     options = alternatives[index]
+    if candidate.part_of_speech != "adverb" and (
+            candidate.part_of_speech != "noun" or any(r.is_known for r in options)):
+        return 0.0
     after = [i for i in range(index + 1, len(alternatives)) if alternatives[i]
              and not any(r.lemma == "не" for r in alternatives[i])]
     if (candidate.part_of_speech == "adverb" and after

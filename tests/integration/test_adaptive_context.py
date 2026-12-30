@@ -4,6 +4,7 @@ import pytest
 
 from debilgi import config
 from debilgi.language.adaptive_context import consider, grounds, resume
+from debilgi.language.semantic_graph import read_thoughts
 from tests.integration.test_scene_talk import chat  # noqa: F401
 
 CASES = "Вера любит спорт. Вера выбирает поезд. Олег любит музыку. Олег выбирает автобус."
@@ -60,3 +61,16 @@ def test_negative_evidence_is_not_absence_and_modality_is_not_observation(monkey
     assert consider("Петя бегает?", [facts]) is None
     monkeypatch.setenv("DEBILGI_THOUGHT_FRAMES", "0")
     assert consider(GOAL, [CASES, "Петя любит спорт."]) is None
+
+
+def test_what_was_told_of_other_things_is_not_read_again(monkeypatch):
+    from debilgi.language import adaptive_context
+
+    read = []
+    monkeypatch.setattr(adaptive_context, "read_thoughts", lambda line: read.append(
+        line) or read_thoughts(line))
+    # (Wikipedia: an observatory, its first years)
+    told = ["Обсерватория основана в 1881 году.", "Во время войны она прекратила наблюдения.",
+            "Астрономы открыли спутник."]
+    assert consider("Что открыли астрономы?", told) is None
+    assert read == ["Что открыли астрономы?", "Астрономы открыли спутник."]

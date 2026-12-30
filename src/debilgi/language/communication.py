@@ -626,8 +626,10 @@ def heard_issues(thought: ClauseThought, text: str) -> tuple[str, ...]:
         issues = []
         if back.negated != thought.negated:
             issues.append("heard_other_negation")
-        on_condition = all(any(d.role == "condition" for d in t.dependencies)
-                           for t in (thought, back))
+        # («в зале или в подвале» is heard as «в зале, если не в подвале»: the same thing told)
+        on_condition = any(d.role == "condition" for d in back.dependencies) and any(
+            d.role == "condition" or any(p.lemma == "или" for p in d.argument.postmodifiers)
+            for d in thought.dependencies)
         if thought.clause_kind in {"statement", "question"} and back.clause_kind != (
                 thought.clause_kind) and not (
                 on_condition and thought.clause_kind == "statement"):

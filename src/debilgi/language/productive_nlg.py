@@ -1374,7 +1374,11 @@ def _render_argument(
         and (head_features.get("number") == "plural" or head_features.get("gender") == "masculine")
     ):
         modifier_features["animacy"] = head_features["animacy"]
-    modifiers = tuple(
+    # («равна 3 метрам»: a short form tells of who it is said of, and what it asks for follows it)
+    short = tuple(item for item in argument.modifiers if item.part_of_speech == "adjective" and (
+        found := DEFAULT_MORPHOLOGY.parse_word(item.surface)) and all(
+            "ADJS" in r.grammemes for r in found))
+    modifiers = tuple(item.surface for item in short) + tuple(
         # («ни один волк», «ни одна кошка»)
         f"ни {DEFAULT_MORPHOLOGY.inflect('один', **modifier_features) or 'один'}" if (
             item.surface.startswith("ни ")) else
@@ -1384,7 +1388,7 @@ def _render_argument(
                 r.lemma == item.lemma and r.case == case
                 for r in DEFAULT_MORPHOLOGY.parse_word(item.surface))) else
         DEFAULT_MORPHOLOGY.inflect(_degree_kept(item), **modifier_features) or item.surface
-        for item in argument.modifiers
+        for item in argument.modifiers if item not in short
     )
     postmodifiers = tuple(item.surface for item in argument.postmodifiers)
     if thought_inference_enabled():  # «брат Оли»: a possessor's name keeps its capital
