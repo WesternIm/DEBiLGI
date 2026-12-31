@@ -31,3 +31,15 @@ def test_a_measure_of_two_words_stays_whole():
     read = _read({"Нуры": "114 квадратных километров", "Талгара": "20 квадратных километров"})
     assert twice.answered("На сколько площадь Нуры больше площади Талгара?", (), read)[0] == (
         "94 квадратных километра")
+
+
+def test_a_unit_of_signs_is_kept_and_the_year_stays_with_its_name():
+    from debilgi.reckoning import twice
+
+    told = {"2019": "74,03 ± 1,42 (км/с)/Мпк", "2018": "67,4 ± 0,5 (км/с)/Мпк"}
+    read = lambda half: next((v, .8) for k, v in told.items() if k in half)  # noqa: E731
+    got = twice.answered("На сколько значение Нортона в 2019 году больше значения Веги в 2018 году?",
+                         ["Нортон получил значение 74,03."], read)
+    assert got == ("6,63 (км/с)/Мпк", .8)
+    assert twice.with_its_unit("67,4 ± 0,5", "Вышло 67,4 ± 0,5 (км/с)/Мпк.") == "67,4 ± 0,5 (км/с)/Мпк"
+    assert twice.with_its_unit("67,4", "Вышло 67,4 метра.") == "67,4"

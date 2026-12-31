@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 LIKELY, MAYBE, GUESS = 0.7, 0.4, 0.15  # (each is said with its own word, none as a fact)
 LATE = 1.0  # so many seconds are left to it when the time for the whole answer ran out
@@ -62,9 +63,14 @@ class Found:
         """How sure it is: 2 likely, 1 may be, 0 only a guess."""
         return (self.trust >= MAYBE) + (self.trust >= LIKELY)
 
+    @property
+    def by_itself(self) -> bool:
+        """It was reckoned of the whole, and stands in no line."""
+        return self.by == ("steps",)
+
     def said(self) -> str:
-        return (f"{HEDGES[self.level]} {self.inside}. "
-                f"Ты написал «{self.told}».")
+        found = f"{HEDGES[self.level]} {self.inside}."
+        return found if self.by_itself else f"{found} Ты написал «{self.told}»."
 
     def place(self) -> str:
         """Only where it was told of, for no piece of it is to be trusted."""
@@ -190,13 +196,26 @@ def offers(question: str, lines: Sequence[str], near: int | None = None,
     return found
 
 
+@lru_cache(maxsize=1)
+def ready() -> bool:
+    """The books of the readers are open: the first look of a run takes no longer than the next."""
+    look("Где стоит дом?", ["Большой дом стоит на берегу реки."], alone=True)
+    return True
+
+
 def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
          alone: bool = False) -> Found | None:
     """What was told that answers this, as far as everyone together can say. ``alone``: no one
     else has read these lines, so what is plain in them has not been answered by it yet."""
+    from debilgi.config import thought_steps_enabled
     from debilgi.language import learnt_reader, pointed
     from debilgi.language.semantic_graph import read_thoughts
+    from debilgi.reckoning import by_steps
 
+    if thought_steps_enabled() and by_steps.is_task(question, texts):
+        # (what is to be reckoned stands in no line, so no line of it is an answer)
+        got = by_steps.answered(question, texts)
+        return got and Found(0, question, got.text, got.trust, ("steps",), reckoned=got.text)
     book = learnt_reader.book()
     if book is None:
         return None
@@ -245,7 +264,7 @@ def _asked_twice(question: str, texts: Sequence[str]) -> Found | None:
         if found is None or found.trust < GUESS:
             return None
         seen.append(found)
-        return found.text, found.trust
+        return twice.with_its_unit(found.text, found.source), found.trust
 
     got = twice.answered(question, texts, read)
     return replace(seen[0], reckoned=got[0], trust=got[1]) if got else None

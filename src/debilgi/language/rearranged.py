@@ -78,6 +78,9 @@ def _orders(line: str) -> Iterator[str]:
     # «Оле уже 7 лет», «Анне было всего 27 лет»
     plain = [w for i, w in enumerate(words) if not (small[i] in _SEEMS and i + 1 < len(words) and (
         words[i + 1][:1].isdigit() or _counts(small[i + 1])))]
+    # «Всего у неё 7 марок», «Сколько марок всего у двоих»: all of them together, and as many
+    if "всего" in small[:2] and any(w == "сколько" or w[:1].isdigit() or _counts(w) for w in small):
+        plain = [w for i, w in enumerate(plain) if i > 1 or w.casefold() != "всего"]
     if plain != words:
         yield _large(" ".join(plain)) + end
     # «Детей у Оли двое», «Сиропа осталось мало»: how many goes before what is counted
@@ -86,6 +89,7 @@ def _orders(line: str) -> Iterator[str]:
             if (not i or not _is(plain[i - 1], "preposition")) and _only_of(word, last):
                 rest = [*plain[:i], last, *plain[i:-1]]
                 yield _large(" ".join(rest)) + end
+    yield from (_large(other) + end for other in _many_done(plain))
     yield from (_large(other) + end for other in _doer_first(words, small))
     # «Стало меньше очередей»: what there is less of goes first
     if len(words) == 3 and _is(words[0], "verb") and small[1] in {"больше", "меньше"} and (
@@ -102,6 +106,25 @@ def _orders(line: str) -> Iterator[str]:
                 break
             if not i or not (_is(words[i - 1], "preposition") or _is(words[i - 1], "adjective")):
                 yield _large(" ".join([*words[:i], *doing, *words[i:start]])) + end
+
+
+def _many_done(words: list[str]) -> Iterator[str]:
+    """«Сколько карт он получил», «5 карт Вася получил»: the doing before the one who does it,
+    where what is counted stands first and is no doer itself."""
+    small = [w.casefold() for w in words]
+    if len(words) < 4 or not (small[0] == "сколько" or small[0][:1].isdigit() or _counts(small[0])):
+        return
+    thing = next((i for i in range(1, len(words)) if not _is(small[i], "adjective")), 0)
+    if not thing or not any(r.case == "genitive" and r.part_of_speech == "noun"
+                            for r in _reads(small[thing])):
+        return
+    doing = next((i for i in range(thing + 1, len(words)) if _is(small[i], "verb") and (
+        "INFN" not in _reads(small[i])[0].grammemes)), 0)
+    start = doing - (doing and small[doing - 1] == "не")
+    for who in range(thing + 1, start):
+        if _may_do_it(small, who, doing) and not _is(small[who - 1], "preposition"):
+            yield " ".join([*words[:who], *words[start:doing + 1], *words[who:start],
+                            *words[doing + 1:]])
 
 
 def _doer_first(words: list[str], small: list[str]) -> Iterator[str]:

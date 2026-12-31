@@ -3557,8 +3557,9 @@ def _does_not_go(denied, follows, held, goal) -> tuple[DerivedPlan, ...]:
 def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     """(``DEBILGI_THOUGHT_LOOSE``) «Ты писал: «…».»: nothing understood answers, but the place in
     what they told where this stands is clear, and it is shown as it was written."""
-    from debilgi.config import thought_board_enabled, thought_loose_enabled
+    from debilgi.config import thought_board_enabled, thought_loose_enabled, thought_steps_enabled
     from debilgi.language import pointed, thought_board
+    from debilgi.reckoning.by_steps import is_task
 
     asked = (context.written_prompt or context.prompt).strip()
     if not thought_loose_enabled() or not asked.endswith("?") or (
@@ -3572,8 +3573,9 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
     if board is not None and board.trust >= thought_board.GUESS:
         line, clear = board.source, board.trust >= thought_board.LIKELY
         piece = board.inside
-    elif found is None:
-        return ()
+    elif found is None or thought_steps_enabled() and is_task(
+            asked, (*context.told_long_ago, *told_here)):
+        return ()  # (a task he could not reckon: no line of it is an answer)
     else:
         line, clear = found
         # (where all were asked and no one is to be trusted, only the place is shown)
@@ -3594,7 +3596,8 @@ def _plan_shown(context: ReplyContext, goal) -> tuple[DerivedPlan, ...]:
         claim = told(f"Ты написал {shown}.")
         unsure = f"{_unsure_word(context).capitalize()}," if clear else thought_board.HEDGES[
             board.level if board is not None else 1]
-        plan = MessagePlan(goal, told(f"{unsure} {piece}."), follow_up=claim)
+        plan = MessagePlan(goal, told(f"{unsure} {piece}."), follow_up=None if (
+            board is not None and board.by_itself) else claim)
     return (DerivedPlan(plan, "show_place", (SemanticEvidence(
         at, "told_line", line, claim),), goal.question_word),)
 

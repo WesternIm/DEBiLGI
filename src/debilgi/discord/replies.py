@@ -732,7 +732,8 @@ class SafeMentionReplyService:
         if found is None or found.trust >= least:
             return found and found.said()
         # (the piece is not to be trusted at all, and still this is where it was told of)
-        return found.place() if unanswered and least == thought_board.GUESS else None
+        return found.place() if unanswered and least == thought_board.GUESS and (
+            not found.by_itself) else None
 
     def _reading_notice(
         self, event: Event, text: str, source: str = "unread"

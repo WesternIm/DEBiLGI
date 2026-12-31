@@ -498,8 +498,8 @@ class HeardForms:
 
     def without_asides(self, text: str) -> str:
         """The line without the words at its edges that people say on their own («Петя умный,
-        ага»), and without a small word after a name that also looks like whose it is («Петя типа
-        умный»)."""
+        ага»), and without a small word that also looks like whose it is, where nothing before it
+        could have an owner («Петя типа умный», «купил типа хлеб», but «нового типа»)."""
         from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 
         words = list(_WORD.finditer(text))
@@ -518,9 +518,11 @@ class HeardForms:
                         if not r.grammemes & {"Abbr", "Init"} and len(word.group()) > 1]
             if text[before.end():word.start()].strip(" ,") == "" and any(
                     r.part_of_speech == "particle" for r in readings) and any(
-                    r.part_of_speech == "noun" and r.case == "genitive" for r in readings) and any(
-                    "Name" in r.grammemes for r in DEFAULT_MORPHOLOGY.parse_word(
-                        before.group().casefold())[:1]):
+                    r.part_of_speech == "noun" and r.case == "genitive"
+                    # (a form of a word: «ли» is a coin that never bends, and asks)
+                    and r.lemma != word.group().casefold() for r in readings) and all(
+                    "Name" in r.grammemes or r.part_of_speech in _OWNS_NOTHING
+                    for r in DEFAULT_MORPHOLOGY.parse_word(before.group().casefold())[:1]):
                 after = re.compile(r"\s*,?").match(text, word.end()).end()
                 cut.append((before.end(), after))
         for start, end in sorted(cut, reverse=True):
@@ -602,6 +604,7 @@ class HeardForms:
 
 
 _OFTEN, _HARDLY = 40, 0.006
+_OWNS_NOTHING = frozenset({"verb", "adverb", "particle", "conjunction"})
 
 
 def said_alone(lines: Sequence[Sequence[str]], known) -> frozenset[str]:

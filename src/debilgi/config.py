@@ -554,6 +554,29 @@ def thought_apart_enabled() -> bool:
         "1", "true", "yes", "on"}
 
 
+def thought_steps_enabled() -> bool:
+    """``DEBILGI_THOUGHT_STEPS``: a task told in words is reckoned step by step, from the numbers
+    as the learnt ties of the line hold them (``reckoning/by_steps.py``), and the board does not
+    answer it with a piece of its text. Off: as before."""
+    return thought_board_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_STEPS", "").strip().lower() in _ON
+
+
+def thought_lost_doings_enabled() -> bool:
+    """``DEBILGI_THOUGHT_LOST_DOINGS``: a doing that stands in no thought of its line is found
+    again by the learnt ties and read with those who hang on it (``language/lost_doings.py``).
+    Off: as before."""
+    return thought_loose_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_LOST_DOINGS", "").strip().lower() in _ON
+
+
+def thought_who_it_is_enabled() -> bool:
+    """``DEBILGI_THOUGHT_WHO_IT_IS``: a line that only says «он» is known to be of the one meant
+    (``language/who_it_is.py``) when an answer is looked for. Off: as before."""
+    return thought_board_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_WHO_IT_IS", "").strip().lower() in _ON
+
+
 def thought_board_enabled() -> bool:
     """``DEBILGI_THOUGHT_BOARD=1``: everyone who can find an answer in what was told puts it on one
     board, and what they agree on is said as far as such an agreement is to be trusted. Needs the
@@ -733,10 +756,13 @@ THOUGHT_FLAGS = (
 )
 # still being tried: ``DEBILGI_THOUGHT=all`` leaves these off, each is turned on by its own name
 THOUGHT_EXPERIMENTS = (
-    "BOARD", "EVENT_HOLE", "TURN_SCOPE",
+    "BOARD", "EVENT_HOLE", "LOST_DOINGS", "STEPS", "TURN_SCOPE", "WHO_IT_IS",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
+    "STEPS": ("LANGUAGE", "BOARD"),
+    "WHO_IT_IS": ("LANGUAGE", "BOARD"),
+    "LOST_DOINGS": ("LANGUAGE", "LOOSE"),
     "ANSWER": ("LANGUAGE", "INFERENCE"),
     "APART": ("LANGUAGE", "PARTS", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),

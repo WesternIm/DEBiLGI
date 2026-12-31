@@ -45,14 +45,34 @@ _SENTENCE = re.compile(
     r"|(?<=[^\W_]\s\d{4}[.]))\s+(?!(?<=\d[.]\s)\d)"  # «5. 45» is one number
     r"|(?:(?<=\d\sг[.])|(?<=\dг[.]))\s+(?=[А-ЯЁA-Z])"  # «… 2026 г. Оплата …»
     r"|(?:(?<=[)»”\"][.])|(?<=г[.][.]))\s+(?=[«А-ЯЁA-Z])")  # «… (1288). Регион …»
+_TO_NUMBER = re.compile(r"(?<!\d)\s\(?[^\W\d_]{1,5}\.$")  # (no «24 см.»)
+_ITS_NUMBER = re.compile(r"\d+(?!\.\s+[A-ZА-ЯЁ])\b")  # (no «4. Счёт …», the next of a list)
 _WORD_BEFORE = re.compile(r"[^\W\d_][\w-]*$")
 _BOUND = frozenset({"verb", "conjunction", "particle", "predicate", "interjection", "gerund",
                     "participle", "adverb"})
 
 
+def _none_open(text: str) -> list[str]:
+    """The text at its full stops, but for one within brackets, or between a short word and its
+    number («как видно (рис. 3), …», «в табл. 2 дано …»)."""
+    found, start = [], 0
+    for end in _SENTENCE.finditer(text):
+        said = text[start:end.start()]
+        if (said.count("(") > said.count(")") and ")" in text[end.end():end.end() + 60]
+                or _TO_NUMBER.search(said) and _ITS_NUMBER.match(text, end.end())):
+            continue
+        found.append(said)
+        start = end.end()
+    return [*found, text[start:]]
+
+
 def sentences_of(text: str) -> tuple[str, ...]:
     """The sentences of a text, each without its number in a list; «А.С.» ends none."""
-    return tuple(_ORDER.sub("", s) for s in _SENTENCE.split(text.strip()))
+    from debilgi.language.pages import unbroken
+    from debilgi.language.torn import mended
+
+    text = mended(unbroken(text.strip()))
+    return tuple(_ORDER.sub("", s) for s in _none_open(text))
 
 
 def kept_whole(thought) -> bool:
@@ -407,7 +427,7 @@ def _read_sentence(text: str, read, analyze, say_back, perspective: str) -> tupl
         if placed != set(every):
             return ()  # a mark whose thing was not read has nothing to stay with
         if held:
-            thoughts = tuple(_holding(t, held) for t in thoughts)
+            thoughts = tuple(holding(t, held) for t in thoughts)
         return tuple(_as_written(t, as_written) for t in thoughts) if as_written else thoughts
     return ()
 
@@ -446,7 +466,7 @@ def nothing_lost(thoughts, text: str, say_back, perspective: str) -> tuple:
         lost.setdefault(id(min(told, key=lambda t: abs(at[id(t)] - found.start()))), []).append(
             said)
     # one piece not read stays with a thought; two leave too little of it read
-    return tuple(_holding(t, lost[id(t)]) if id(t) in lost else t for t in thoughts
+    return tuple(holding(t, lost[id(t)]) if id(t) in lost else t for t in thoughts
                  if id(t) not in lost or len(lost[id(t)]) == 1 and not any(
                      d.role == UNREAD for d in t.dependencies))
 
@@ -718,7 +738,60 @@ def _with_marks(piece: str, marks) -> str:
     return piece
 
 
-def _holding(thought, pieces):
+_LINKED = re.compile(r"(?:\s*,\s*(?:а также\s+)?|\s+(?:и|или|либо)\s+)([^\W\d_]+(?:-[^\W\d_]+)*)")
+
+
+def of_a_kind(thought, line: str = ""):
+    """«Газы называются тяжёлыми», «поля делятся на слабые и сильные»: a quality with no thing
+    named after it is what is told of the doer, and is understood; so are those in a row with it."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.productive_nlg import ConceptArgument, ConceptLexeme
+
+    roles = {d.role for d in thought.dependencies}
+    if "subject" not in roles or "predicate_complement" in roles or UNREAD not in roles:
+        return thought
+
+    def cases(word):
+        return {r.case for r in DEFAULT_MORPHOLOGY.parse_word(word.casefold()) if r.case
+                and r.part_of_speech in {"adjective", "participle"}}
+
+    def told(one):
+        said = one.argument.head.surface if one.role == UNREAD else ""
+        if "direct_object" in roles and "indirect_object" not in roles and said.isalpha() and (
+                re.search(rf"(?i)\b{re.escape(thought.predicate.surface)}\s+{said}\b", line)) and (
+                    who := next((r for r in DEFAULT_MORPHOLOGY.parse_word(said.casefold())
+                                 if r.part_of_speech == "noun" and r.case == "dative"
+                                 and r.animacy == "animate"), None)):
+            # («отдала матери хлеб»: the form is that of another case as well)
+            return replace(one, role="indirect_object", argument=ConceptArgument(
+                ConceptLexeme(who.lemma, said, "noun", (
+                    ("animacy", "animate"), ("case", "dative"), ("gender", who.gender),
+                    ("number", who.number))), grammatical_case="dative"))
+        first, _, after = said.partition(" ")
+        best = DEFAULT_MORPHOLOGY.best(first) if after and first.isalpha() else None
+        ruled = best is not None and best.part_of_speech == "preposition"
+        case = "accusative" if ruled else "instrumental"
+        start = line.find(said) if said else -1
+        if start < 0:
+            return one
+        begin = start + (len(first) + 1 if ruled else 0)
+        word = re.match(r"[^\W\d_]+(?:-[^\W\d_]+)*", line[begin:])
+        if word is None or case not in cases(word[0]):
+            return one
+        end = begin + word.end()
+        while (more := _LINKED.match(line, end)) and case in cases(more[1]):
+            end = more.end()
+        if end < start + len(said) or re.match(r"\s+[^\W\d_]", line[end:]):
+            return one  # («тяжёлыми газами …»: a thing is named after it)
+        whole = line[start:end]
+        return replace(one, role="topic" if ruled else "predicate_complement",
+                       argument=replace(one.argument, head=replace(
+                           one.argument.head, lemma=whole.casefold(), surface=whole)))
+
+    return replace(thought, dependencies=tuple(told(one) for one in thought.dependencies))
+
+
+def holding(thought, pieces):
     from debilgi.language.productive_nlg import (
         ConceptArgument,
         ConceptLexeme,

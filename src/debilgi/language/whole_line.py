@@ -212,6 +212,10 @@ def _read_clause(tokens, alternatives, chosen, likely, governed, w, start, end, 
             continue
         named = [r for r in options[i] if NAMES & r.grammemes or not any(
             o.is_known for o in alternatives[i])]  # a surname no dictionary holds
+        if len(named) < len(options[i]):
+            # («подарила Анне цветы»: «Цвета» is a name too, but the word is a thing as well, so
+            # nothing is thrown out before the whole line has been weighed)
+            continue
         shared = {r.case for r in named} & {
             r.case for r in options[i - 1] if NAMES & r.grammemes}
         if shared and any("Fixd" in r.grammemes for r in (*named, *options[i - 1])):

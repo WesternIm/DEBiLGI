@@ -1730,6 +1730,7 @@ class PropositionMemory:
             thought_being_enabled,
             thought_beliefs_enabled,
             thought_parts_enabled,
+            thought_who_it_is_enabled,
         )
         from debilgi.language.semantic_graph import as_written
 
@@ -1749,7 +1750,15 @@ class PropositionMemory:
 
             sentences = sentences_of(_written(event) or structure.text)
             held = {proposition_key(t) for t in thoughts}
-            for sentence in sentences if 1 < len(sentences) <= 12 else ():
+            of_whom = {}
+            if thought_who_it_is_enabled():
+                # («Там он женился»: he keeps it of the one meant, as far as that is plain)
+                from debilgi.language.who_it_is import PLAIN, with_the_names
+
+                of_whom = {line: said for line, said, _ in with_the_names(
+                    _written(event) or structure.text, PLAIN)}
+            for line in sentences if 1 < len(sentences) <= 12 else ():
+                sentence = of_whom.get(line, line)
                 part = replace(event, payload={**event.payload, "content": sentence})
                 # («Все врачи умные. Олег врач.»: the rule beside its fact is told as much as alone)
                 for t in self._told_in(part) or _concluded(

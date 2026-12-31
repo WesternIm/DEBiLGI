@@ -334,7 +334,8 @@ def by_the_same(line: str, thoughts, read, has) -> tuple:
     thoughts = tuple(thoughts)
     said = line.strip().rstrip(" .!…)")
     pieces = _JOINS.split(said)
-    if not thoughts or len(pieces) < 2 or re.search(r"[?:;—–«»\"(]|[.!]\s", said) or any(
+    if not thoughts or len(pieces) < 2 or re.search(
+            r"[?:;—–«»\"(]|[.!]\s", re.sub(r"\b[^\W\d_]\.(?=\s)", "", said)) or any(
             t.clause_kind != "statement" for t in thoughts):
         return thoughts
     who, found = None, list(thoughts)
@@ -382,7 +383,13 @@ def by_the_same(line: str, thoughts, read, has) -> tuple:
             who = None
             continue
         name = " ".join(w.surface for w in (*who.modifiers, who.head, *who.postmodifiers))
+        at = line.casefold().find(name.casefold())
+        name = line[at:at + len(name)] if at >= 0 else name  # (a name keeps its capital)
         told = read(f"{name} {piece}.")
+        if not told and len(own) == 1 and any(d.role == "subject" for d in own[0].dependencies):
+            told = (replace(own[0], dependencies=tuple(  # (it was read, only the one was not told)
+                replace(d, argument=who) if d.role == "subject" else d
+                for d in own[0].dependencies)),)
         if len(told) != 1 or told[0].clause_kind != "statement" or not any(
                 d.role == "subject" and d.argument.head.lemma == who.head.lemma
                 for d in told[0].dependencies):

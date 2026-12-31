@@ -78,7 +78,10 @@ def _told_in_words(text: str) -> str:
 def sentences(text: str) -> list[str]:
     """The sentences of a printed text: its lines may break anywhere, its paragraphs do not."""
     from debilgi.config import thought_loose_enabled
+    from debilgi.language.pages import unbroken
+    from debilgi.language.torn import mended
 
+    text = mended(unbroken(text))
     if thought_loose_enabled():
         text = _told_in_words(text)
     found = []

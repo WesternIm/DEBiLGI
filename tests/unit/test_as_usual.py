@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from debilgi.config import THOUGHT_FLAGS
+from debilgi.language.lost_doings import BY_TIES
 from debilgi.language.semantic_graph import read_thoughts
 
 
@@ -18,7 +19,8 @@ def all_on(monkeypatch):
 def _told(line: str) -> list[str]:
     return [" ".join([("не " if t.negated else "") + t.predicate.lemma, *(
         f"{d.role}:{d.argument.head.lemma}" for d in t.dependencies)])
-        for t in read_thoughts(line, perspective="user")]
+        for t in read_thoughts(line, perspective="user")
+        if BY_TIES not in t.evidence or t.clause_kind != "content"]  # (understood, not told)
 
 
 @pytest.mark.parametrize("line, told", [

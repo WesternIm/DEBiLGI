@@ -538,6 +538,13 @@ class RussianMorphology:
         readings = self.parse_word(word) if meant else ()
         return meant if readings and readings[0].corrected_form == meant else None
 
+    def _is_said(self, form: str) -> bool:
+        from debilgi.language.heard_forms import form_key, heard
+
+        return (book := heard()) is not None and any(
+            form_key(one) in book.common for one in (
+                form, *(str(item.normal_form) for item in self._analyzer.parse(form)[:1])))
+
     def _is_used(self, reading: MorphologicalReading) -> bool:
         """A word no dictionary has is a slip for a known one only when people use that one:
         «кортошка» is «картошка», and «воркер» is a word of its own, since nobody talks of any
@@ -551,7 +558,12 @@ class RussianMorphology:
         if book is None:  # nothing is known of what people say; a surname is no slip even so
             return not all("Surn" in item.tag
                            for item in self._analyzer.parse(reading.corrected_form))
-        return form_key(reading.corrected_form) in book.common
+        # (two letters of a word that changed places make no new word, used or not, «катаолг»;
+        # unless people say this one too: «пикча» is no «пичка»)
+        said = form_key(reading.surface_form)
+        return form_key(reading.corrected_form) in book.common or (
+            sorted(form_key(reading.corrected_form)) == sorted(said)
+            and len(said) >= _LONG_ENOUGH and said not in book.chain.worn)
 
     @by_voice(50_000)
     def _parse_word(self, word: str, corrected: bool = True) -> tuple[MorphologicalReading, ...]:
@@ -1087,6 +1099,13 @@ class RussianMorphology:
         }
         if len(candidates) == 1:
             return next(iter(candidates))
+        # «прделожил»: of several, the one with all its letters, only two of them out of place,
+        # if people do say that one and none of the others («стеклой» may well be «стеклом»)
+        swapped = [one for one in candidates if sorted(one) == sorted(word)]
+        if len(swapped) == 1 and len(word) >= _LONG_ENOUGH and self._is_said(
+                swapped[0]) and not any(
+                self._is_said(one) for one in candidates if one != swapped[0]):
+            return swapped[0]
         if candidates:
             spelling_logger.info(
                 "word=%r correction=none reason=ambiguous_single_edit candidates=%s",
@@ -1710,6 +1729,11 @@ def _numeric_reading(surface: str) -> MorphologicalReading:
         grammemes=frozenset({"NUMB", "LITR", numeric_kind}),
         is_known=True,
     )
+
+
+# two letters out of place tell a slip only in a word this long: a short one is as likely a word of
+# its own («винда» — «видна», «репак» — «репка»)
+_LONG_ENOUGH = 7
 
 
 def _single_edit_candidates(word: str) -> frozenset[str]:

@@ -113,6 +113,7 @@ async def answered(question: str, source: Encyclopedia, told: Iterable[str] = ()
         return None
     try:
         pages = await asyncio.wait_for(source.pages(query, limit=PAGES), WAIT)
+        thought_board.ready()  # (opening the books the first time is no reading)
         with reading_budget.reading(reading_budget.Budget(reading_budget.monotonic() + READING)):
             return read(question, pages)
     except reading_budget.Unread:

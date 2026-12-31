@@ -776,12 +776,251 @@ def read_thoughts(
     """
     if _TRIES.get() is not None:
         return _read_freely(text, **named)
+    if isinstance(text, str):
+        from debilgi.config import thought_loose_enabled
+        from debilgi.language.pages import unbroken
+        from debilgi.language.torn import mended
+        text = mended(unbroken(text))
+        if (": " in text or text.startswith("«") and "»" in text[1:-1]) and named.get("freely") is not False and thought_loose_enabled():
+            from debilgi.language import spoken
+
+            around = {k: v for k, v in named.items() if k != "before"}
+            if told := spoken.read(text, lambda line, before: one_told_of(
+                    read_thoughts(line, **around), line, before)):
+                return told
     said = text.text if isinstance(text, StructuredUtterance) else text
     token = _TRIES.set([0, _MOST_TRIES * max(1, len(re.findall(r"[.!?…]+(?=\s|$)", said)))])
     try:
-        return one_told_of(_in_time(text, **named), text, named.get("before") or ())
+        said, found = _marked_or_not(text, **named)
+        from debilgi.language.unread_parts import of_a_kind
+
+        found = _as_two(said, found, **named) or found
+        found = _piece_by_piece(said, found, **named) or found
+        found = _with_the_lost(said, found, **named)
+        return tuple(of_a_kind(t, said) for t in found)
     finally:
         _TRIES.reset(token)
+
+
+def _marked_or_not(text, **named) -> tuple:
+    """The line as it was read (with the marks nobody put, or as it is) and its thoughts."""
+    put = _as_if_marked(text, **named)
+    for said in dict.fromkeys((put, text)) if put else (text,):
+        found = one_told_of(_in_time(said, **named), said, named.get("before") or ())
+        past = _with_brackets_aside(said, **named)
+        if past and found and {t.predicate.lemma for t in past} - {
+                t.predicate.lemma for t in found}:
+            found = past  # («Напряжение (рис. 3) растёт»: the brackets hid what it does)
+        if isinstance(said, str) and _lame(found, said) and (both := _by_one_of_two(said, **named)):
+            found = both
+        if found := found or past or _by_number(said, **named) or _by_plain_number(
+                said, **named):
+            return said, found
+    return text, ()
+
+
+_NUMBERED = re.compile(r"(?<=[^\W\d_]) (\d{1,4})(?= ([^\W\d_]+))")
+
+
+def _by_number(text, **named) -> tuple[ClauseThought, ...]:
+    """«Схема 1 показывает работу насоса»: which one it is stays beside what is told of it."""
+    from debilgi.config import thought_loose_enabled
+
+    if not isinstance(text, str) or named.get("freely") is False or not thought_loose_enabled():
+        return ()
+    held = []
+
+    def aside(match):
+        word = DEFAULT_MORPHOLOGY.best(match[2])
+        if word is None or word.part_of_speech != "verb" or not word.tense:
+            return match[0]  # (nor «24 см», as in «см. ниже»)
+        held.append(match[1])
+        return ""
+
+    past = _NUMBERED.sub(aside, text)
+    if not held or not (found := _in_time(past, **named)):
+        return ()
+    from debilgi.language.unread_parts import holding
+
+    return (holding(found[0], held), *found[1:])
+
+
+_SPANNED = re.compile(r"(?<![\w.,-])(\d+)(?:\s?[-–]\s?(\d+)|-[^\W\d_]{1,2})(?=\s+[^\W\d_]{3})")
+
+
+def _by_plain_number(text, **named) -> tuple[ClauseThought, ...]:
+    """«Состоят из 2-3 частей», «из 4-х»: read with the last number alone, told as it was said."""
+    from debilgi.config import thought_loose_enabled
+
+    if not isinstance(text, str) or named.get("freely") is False or not thought_loose_enabled():
+        return ()
+    spans = {m[2] or m[1]: m[0] for m in _SPANNED.finditer(text)}
+    if not spans or len(spans) != len(_SPANNED.findall(text)) or any(
+            re.search(rf"\b{number}\b", _SPANNED.sub("", text)) for number in spans):
+        return ()
+
+    def said(lexeme):
+        whole = spans.get(lexeme.surface)
+        return lexeme if whole is None else replace(lexeme, lemma=whole, surface=whole)
+
+    def told(argument):
+        return replace(argument, head=said(argument.head),
+                       modifiers=tuple(map(said, argument.modifiers)),
+                       postmodifiers=tuple(map(said, argument.postmodifiers)))
+
+    plain = _SPANNED.sub(lambda m: m[2] or m[1], text)
+    return tuple(replace(t, dependencies=tuple(
+        replace(d, argument=told(d.argument)) for d in t.dependencies))
+        for t in _in_time(plain, **named))
+
+
+_PAIRED = re.compile(r"(?<![\w-])([^\W\d_]+(?:-[^\W\d_]+)*)( и | или |, )([^\W\d_]+(?:-[^\W\d_]+)*)"
+                     r"(?= +[^\W\d_])")
+
+
+def _by_one_of_two(text, **named) -> tuple[ClauseThought, ...]:
+    """«Разработал и изложил теорию», «лавинную и стримерную форму»: two words of one form side
+    by side hold one place. The line is read with the last alone, and the other is put to it."""
+    from debilgi.config import thought_loose_enabled
+
+    if not isinstance(text, str) or named.get("freely") is False or not thought_loose_enabled():
+        return ()
+    for pair in _PAIRED.finditer(text):
+        one, other = (DEFAULT_MORPHOLOGY.best(pair[k].casefold()) for k in (1, 3))
+        if one is None or other is None or one.part_of_speech != other.part_of_speech:
+            continue
+        rest = text[:pair.start()] + pair[3] + text[pair.end():]
+        if one.part_of_speech == "verb" and pair[2] != ", " and one.tense and all(
+                getattr(one, k) == getattr(other, k) for k in ("tense", "number", "gender")) and (
+                "tran" in one.grammemes and "tran" in other.grammemes):
+            found = _in_time(rest, **named)
+            first = _in_time(text[:pair.start()] + pair[1] + text[pair.end():], **named)
+            does = [next((t for t in read if t.predicate.surface.casefold() == word.casefold()
+                          and {"subject", "direct_object"} <= {d.role for d in t.dependencies}),
+                         None) for read, word in ((first, pair[1]), (found, pair[3]))]
+            if None not in does and len(found) == len(first):
+                return (*(t for t in found if t is not does[1]), *does)
+        elif one.part_of_speech in {"adjective", "participle"}:
+            found = _in_time(rest, **named)
+            low = pair[3].casefold()
+            both = f"{pair[1]}{pair[2]}{pair[3]}"
+
+            def whole(argument, low=low, both=both):
+                return replace(argument, modifiers=tuple(
+                    replace(m, lemma=both.casefold(), surface=both, part_of_speech="as_said")
+                    if m.surface.casefold() == low else m for m in argument.modifiers))
+
+            if any(m.surface.casefold() == low for t in found for d in t.dependencies
+                   for m in d.argument.modifiers) and not any(
+                       d.role == "unread" for t in found for d in t.dependencies):
+                return tuple(replace(t, dependencies=tuple(replace(
+                    d, argument=whole(d.argument)) for d in t.dependencies)) for t in found)
+    return ()
+
+
+def _lame(thoughts, line: str) -> bool:
+    """Something of the line was left over, or it was taken for the hearer's doing."""
+    return not thoughts or any(
+        d.role == "unread" or d.role == "subject" and d.argument.head.lemma == "ты"
+        and not re.search(r"(?i)\bты\b", line)
+        or d.role == "subject" and len(t.dependencies) == 1 and " и " in line
+        or d.argument.head.part_of_speech in {"adjective", "participle"}
+        and re.search(rf"(?i)\b{re.escape(d.argument.head.surface)}, ", line)
+        for t in thoughts for d in t.dependencies)
+
+
+def _as_if_marked(text, **named) -> str | None:
+    """A line whose writer puts no commas is read as if they stood there."""
+    from debilgi.config import thought_loose_enabled
+    from debilgi.language import commas
+
+    if not isinstance(text, str) or named.get("freely") is False or not thought_loose_enabled():
+        return None
+    return commas.put_back(text)
+
+
+def _as_two(text, found, **named) -> tuple[ClauseThought, ...]:
+    """Words were left over: were it two lines with no full stop between, is more of it read?"""
+    from debilgi.config import thought_loose_enabled
+    from debilgi.language import stops
+
+    if not isinstance(text, str) or named.get("freely") is False or not thought_loose_enabled():
+        return ()
+    def read(said):
+        token = _TRIES.set([0, _MOST_TRIES * 2])
+        try:
+            return _marked_or_not(said, **named)[1]
+        finally:
+            _TRIES.reset(token)
+
+    put = stops.parted(text, found, read)
+    return read(put) if put else ()
+
+
+def _piece_by_piece(text, found, **named) -> tuple[ClauseThought, ...]:
+    """Words were left over: is more of the line read when each doing is taken by itself?"""
+    from debilgi.config import thought_loose_enabled
+    from debilgi.language.clauses import taken_apart
+
+    if not isinstance(text, str) or named.get("freely") is False or named.get("heard") or (
+            not thought_loose_enabled()):
+        return ()
+
+    def read(said):
+        token = _TRIES.set([0, _MOST_TRIES])
+        try:
+            return _marked_or_not(said, **{k: v for k, v in named.items() if k != "before"})[1]
+        finally:
+            _TRIES.reset(token)
+
+    return taken_apart(text, found, read)
+
+
+_LOST = ContextVar("looking for the lost doings", default=False)
+
+
+def _with_the_lost(text, found, **named) -> tuple[ClauseThought, ...]:
+    """A doing stands in no thought: the ties of the line tell who hangs on it, and it is read."""
+    from debilgi.config import thought_lost_doings_enabled
+    from debilgi.language import lost_doings
+
+    if not isinstance(text, str) or _LOST.get() or named.get("freely") is False or (
+            named.get("heard") or not thought_lost_doings_enabled()):
+        return tuple(found)
+    token = _LOST.set(True)
+    try:
+        return lost_doings.found_again(text, tuple(found), lambda said: read_thoughts(
+            said, **{k: v for k, v in named.items() if k != "before"}))
+    finally:
+        _LOST.reset(token)
+
+
+_GLUED = re.compile(r"(?<=\S)\[[^\[\]]{1,12}\]")  # («убийства|[20]|»: a mark at a word, no words)
+_BRACKETS = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])")
+
+
+def _with_brackets_aside(text, **named) -> tuple[ClauseThought, ...]:
+    """«Имя Сальери стало нарицательным[20]»: the line is read past its brackets, and the words
+    in them stay with the first thought as not understood."""
+    from debilgi.config import thought_loose_enabled
+
+    if not isinstance(text, str) or named.get("freely") is False or not thought_loose_enabled():
+        return ()
+    bare = _GLUED.sub("", text)
+    past, held = bare, []
+    for _ in range(3):  # (one within another)
+        held += [m[0].strip() for m in _BRACKETS.finditer(past)]
+        past = _BRACKETS.sub("", past)
+    if past == text or not past.strip():
+        return ()
+    found = _in_time(past, **named)
+    if not found or any(t.clause_kind == "question" for t in found) and held:
+        return ()
+    from debilgi.language.unread_parts import holding
+
+    if held:
+        found = (holding(found[0], held), *found[1:])
+    return tuple(replace(t, evidence=(*t.evidence, "brackets_aside")) for t in found)
 
 
 def _in_time(text, **named) -> tuple[ClauseThought, ...]:
@@ -899,6 +1138,9 @@ def _read_freely(
         _STRICTLY.reset(strictly)
     found = found or freely and _read_turn(
         text, perspective=perspective, heard=heard, before=before, freely=True) or ()
+    if not found and freely and isinstance(text, str) and (
+            asked := _asked_under(text, perspective, heard, before)):
+        return asked
     if not found and freely and isinstance(text, str) and (led := _LED_IN.match(text)):
         # («а что такое любовь?»: the small word only leads in)
         return read_thoughts(led[1], perspective=perspective, heard=heard, before=before)
@@ -1602,6 +1844,27 @@ def _words_of(text: str) -> frozenset[str]:
 CONDITION_ROLE = "condition"
 _CONDITIONAL = frozenset(k for k, v in _SUBORDINATE_MARKERS.items() if v == "advcl:condition")
 _WHENEVER = frozenset(k for k, v in _SUBORDINATE_MARKERS.items() if v == "advcl:time")
+
+
+def _asked_under(text: str, perspective: str, heard, before) -> tuple[ClauseThought, ...]:
+    """«Если у Пети осталось 4 ящика, сколько ящиков он купил?»: the question whole, and what it
+    is asked under kept with it, word for word."""
+    line = text.strip()
+    if not line.endswith("?") or not re.match(r"(?i)если\s", line):
+        return ()
+    for comma in reversed([m.start() for m in re.finditer(r",\s", line)]):
+        condition, rest = line[:comma], re.sub(r"(?i)^то\s+", "", line[comma + 1:].strip())
+        if not _can_be_so(condition) or (said := _said_to_speaker(condition, perspective)) is None:
+            continue
+        asked = read_thoughts(rest[:1].upper() + rest[1:], perspective=perspective, heard=heard,
+                              before=before)
+        if len(asked) == 1 and asked[0].clause_kind == "question" and not any(
+                d.role == CONDITION_ROLE for d in asked[0].dependencies):
+            said = _written_as(said, line)
+            node = SemanticDependency(CONDITION_ROLE, ConceptArgument(ConceptLexeme(
+                said.casefold(), said[:1].lower() + said[1:], "clause")))
+            return (replace(asked[0], dependencies=(*asked[0].dependencies, node)),)
+    return ()
 
 
 def _under_conditions(structure: StructuredUtterance, thoughts, perspective: str) -> tuple:

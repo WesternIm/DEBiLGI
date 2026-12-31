@@ -12,13 +12,17 @@ from debilgi.language.morphology import DEFAULT_MORPHOLOGY
 from debilgi.reckoning import measures
 
 _WORD = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
+_TOKEN = re.compile(r"\d+|[^\W\d_]+(?:[-’'][^\W\d_]+)*")  # («в |2019| году» is of the name too)
+_SIGNED = re.compile(
+    r"\s*(?:±\s*[\d.,]+\s*)?"
+    r"((?:\([^\W\d_]+(?:[/·*][^\W\d_]+)+\)|[^\W\d_]+)(?:[/·*][^\W\d_]+)*)")
 _MANY = re.compile(r"\d[\d\s\u00a0]*(?:[.,]\d+)?")
 _ROOT = 4  # («длин|нее» and «длин|а»: so much of a word is its root)
 
 
 def answered(question: str, lines: Sequence[str],
              read: Callable[[str], tuple[str, float] | None]) -> tuple[str, float] | None:
-    words = _WORD.findall(question)
+    words = _TOKEN.findall(question)
     low = [w.casefold() for w in words]
     if low[:2] not in (["на", "сколько"], ["во", "сколько"]):
         return None
@@ -90,6 +94,9 @@ def _number(piece: str) -> tuple[Fraction, str] | None:
     if found is None:
         return None
     many = measures.number(re.sub(r"\s", "", found[0]))
+    signed = _SIGNED.match(piece, found.end())
+    if many is not None and signed and "/" in signed[1]:
+        return many, signed[1]  # («74,03 ± 1,42 |(км/с)/Мпк|»: signs are kept as they stand)
     unit = _WORD.findall(piece, found.end())[:2]  # («797 |квадратных километров|»)
     while len(unit) > 1 and measures.lemma(unit[0])[1] == "noun":
         unit.pop()
@@ -98,12 +105,21 @@ def _number(piece: str) -> tuple[Fraction, str] | None:
     return many, " ".join(unit)
 
 
+def with_its_unit(piece: str, line: str) -> str:
+    """«74,03 ± 1,42| (км/с)/Мпк»: the piece was cut before what it is counted in."""
+    at = line.find(piece)
+    signed = _SIGNED.match(line, at + len(piece)) if at >= 0 and piece[-1:].isdigit() else None
+    return line[at:signed.end()] if signed and "/" in signed[1] else piece
+
+
 def _of(many: Fraction, unit: str) -> str:
     """«114 квадратных километров»."""
+    if "/" in unit:
+        return f"{measures.so_many(many, 'раз').rsplit(' ', 1)[0]} {unit}"
     forms = [DEFAULT_MORPHOLOGY.inflect(measures.lemma(w)[0], case="genitive", number="plural") or w
              for w in unit.split()]
     count, last = measures.so_many(many, forms[-1]).rsplit(" ", 1)
     return " ".join((count, *forms[:-1], last))
 
 
-__all__ = ["answered"]
+__all__ = ["answered", "with_its_unit"]

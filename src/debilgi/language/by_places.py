@@ -14,7 +14,7 @@ same doubts. It comes out as a guess and never as something told for sure."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import pairwise
@@ -102,8 +102,50 @@ class Line:
 def seen(text: str) -> Line:
     words = pieces_as_written(text)
     low = tuple(w.casefold() for w in words)
-    looks = tuple(map(look, low))
+    looks = _in_rows(low, tuple(
+        _as_name(look(w)) if i and words[i][0].isupper() and words[i - 1] not in _STARTS
+        else look(w) for i, w in enumerate(low)))
     return Line(words, low, looks, tuple(i for i, one in enumerate(looks) if one.doing))
+
+
+_STARTS = frozenset(".!?…:«\"“—–-")
+
+
+def _as_name(one: Look) -> Look:
+    """«Из работ Рамсея»: with a capital inside a line it is a name, and no doing."""
+    return replace(one, part="noun", doing=None) if one.doing is not None and one.cases else one
+
+
+def _in_rows(low: Sequence[str], looks: tuple[Look, ...]) -> tuple[Look, ...]:
+    """«Из учеников Рихтера, Леонарда Майера и других»: what stands in one row stands in one case, so
+    «Леонарда» there is no name of one who does it."""
+    done, at = list(looks), 0
+    while at < len(looks):
+        row, x, last = [], at, False
+        while x < len(looks):
+            size = x
+            while x < len(looks) and x - size < 4 and looks[x].cases and looks[x].doing is None:
+                x += 1
+            if x == size:
+                break
+            row.append((size, x))
+            if last or x >= len(looks):
+                break
+            if looks[x].part == "conjunction":
+                last = True
+            elif low[x] != ",":
+                break
+            x += 1
+        if last and len(row) > 2:
+            # (the first may begin with what the row hangs on: its last word is of the row)
+            ends = [looks[row[0][1] - 1], *(looks[a] for a, _ in row[1:])]
+            shared = frozenset.intersection(*(one.cases for one in ends))
+            for a in (row[0][1] - 1, *(a for a, _ in row[1:])) if shared else ():
+                one = looks[a]
+                done[a] = replace(one, cases=shared, named=(
+                    one.named if "nominative" in shared else frozenset()))
+        at = max(at + 1, row[0][1] if row else at + 1)
+    return tuple(done)
 
 
 def brought_by(line: Line, at: int) -> int | None:
@@ -445,7 +487,7 @@ def read(text: str, whole: Callable[[str], tuple[ClauseThought, ...]],
     from debilgi.language.leading_in import asking_words
     from debilgi.language.loose_reading import LOOSE
     from debilgi.language.parted import _BOUND, _turns
-    from debilgi.language.unread_parts import _holding, sentences_of
+    from debilgi.language.unread_parts import holding, sentences_of
 
     if "?" in text or not weights():
         return ()
@@ -512,7 +554,7 @@ def read(text: str, whole: Callable[[str], tuple[ClauseThought, ...]],
             continue
         left = " ".join(w for i, w in enumerate(line.words) if i not in heard
                         and w[0].isalnum() and w.casefold() not in told_already)
-        told += [_holding(t, [left]) for t in here] if left else here
+        told += [holding(t, [left]) for t in here] if left else here
     return tuple(dict.fromkeys(told))
 
 

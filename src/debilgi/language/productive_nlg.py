@@ -572,7 +572,16 @@ def realize_thought(
         under = condition.argument.head.surface
         return tuple(replace(s, text=f"{s.text.rstrip(' .!?…')}, {under}.")
                      for s in realize_thought(bare, patterns, limit=limit))
-    unread = next((d for d in thought.dependencies if d.role in {"unread", "time"} and (
+    speech = next((d for d in thought.dependencies if d.role == "content"
+                   and d.argument.head.part_of_speech == "speech"), None)
+    if speech is not None:
+        bare = replace(thought, dependencies=tuple(
+            d for d in thought.dependencies if d is not speech))
+        return tuple(replace(
+            s, text=f"{s.text.rstrip(' .!?…')}: «{speech.argument.head.surface}»")
+            for s in realize_thought(bare, patterns, limit=limit))
+    unread = next((d for d in thought.dependencies if d.role in {
+            "unread", "time", "topic", "predicate_complement"} and (
         d.argument.head.part_of_speech == "clause")), None)
     if unread is not None:
         # when it was, and the piece no one understood, are said as they were heard
