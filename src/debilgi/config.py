@@ -570,6 +570,14 @@ def thought_lost_doings_enabled() -> bool:
         "DEBILGI_THOUGHT_LOST_DOINGS", "").strip().lower() in _ON
 
 
+def thought_network_enabled() -> bool:
+    """``DEBILGI_THOUGHT_NETWORK``: those who know little by themselves (what sort a name is, which
+    words stand near, what is done with what, who «он» is) speak of each piece too, and are heard
+    beside the others (``language/voices.py``). Off: as before."""
+    return thought_board_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_NETWORK", "").strip().lower() in _ON
+
+
 def thought_who_it_is_enabled() -> bool:
     """``DEBILGI_THOUGHT_WHO_IT_IS``: a line that only says «он» is known to be of the one meant
     (``language/who_it_is.py``) when an answer is looked for. Off: as before."""
@@ -756,12 +764,13 @@ THOUGHT_FLAGS = (
 )
 # still being tried: ``DEBILGI_THOUGHT=all`` leaves these off, each is turned on by its own name
 THOUGHT_EXPERIMENTS = (
-    "BOARD", "EVENT_HOLE", "LOST_DOINGS", "STEPS", "TURN_SCOPE", "WHO_IT_IS",
+    "BOARD", "EVENT_HOLE", "LOST_DOINGS", "NETWORK", "STEPS", "TURN_SCOPE", "WHO_IT_IS",
 )
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "STEPS": ("LANGUAGE", "BOARD"),
     "WHO_IT_IS": ("LANGUAGE", "BOARD"),
+    "NETWORK": ("LANGUAGE", "BOARD"),
     "LOST_DOINGS": ("LANGUAGE", "LOOSE"),
     "ANSWER": ("LANGUAGE", "INFERENCE"),
     "APART": ("LANGUAGE", "PARTS", "HEARD"),

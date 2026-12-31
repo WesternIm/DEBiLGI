@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import combinations
 
+from debilgi.config import thought_network_enabled
+from debilgi.language import voices
 from debilgi.language.learnt_reader import Book, Edge, Reader, Seen, near
 
 TRIED = 5  # so many pieces of each reader are tried
@@ -415,19 +417,61 @@ def weighed(rays_: Mapping[Piece, Mapping[str, float]], book: Book) -> dict[Piec
     get, both = book.whole.get, book.both.get
     marks = {piece: sum(get(name, 0.0) * v for name, v in ray.items())
              for piece, ray in rays_.items()}
-    if book.both and marks:
-        top = max(marks.values())
-        best = {piece: m + sum(both(name, 0.0) for name in heard_together(rays_[piece]))
-                for piece, m in marks.items() if m > top - _BEHIND}
-        # (pairs only say which of the best it is: how good the best one is stays as it was)
-        over = max(best.values()) - top
-        marks.update((piece, m - over) for piece, m in best.items())
-    return marks
+    if not book.both:
+        return marks
+    return heard(marks, lambda piece: sum(
+        both(name, 0.0) for name in heard_together(rays_[piece])))
+
+
+def heard(marks: Mapping[Piece, float], more: Callable[[Piece], float]) -> dict[Piece, float]:
+    """The best of the pieces, weighed again with what else is said of them. That only tells which
+    of them it is: how good the best one is stays as it was."""
+    if not marks:
+        return {}
+    top = max(marks.values())
+    best = {piece: m + more(piece) for piece, m in marks.items() if m > top - _BEHIND}
+    over = max(best.values()) - top
+    return {**marks, **{piece: m - over for piece, m in best.items()}}
+
+
+def with_the_voices(rays_: Mapping[Piece, Mapping[str, float]], tried: Tried,
+                    book: Book) -> dict[Piece, float]:
+    """(``DEBILGI_THOUGHT_NETWORK``) All are heard at once: the old signs each by itself and by
+    two, and those who know other things than the line."""
+    get, both, worth = book.whole.get, book.both.get, voices.worth().get
+    marks = {piece: sum(get(name, 0.0) * v for name, v in ray.items())
+             for piece, ray in rays_.items()}
+    asked = voices.Asked(tried.question, tried.lines, book.asks)
+
+    def more(piece: Piece) -> float:
+        (at, a, b), ray = piece, rays_[piece]
+        return sum((both(name, 0.0) + worth(name, 0.0)) * v for name, v in said_of(
+            asked, ray, at, tried.lines[at].text[a:b]))
+
+    return heard(marks, more)
+
+
+def said_of(asked: voices.Asked, ray: Mapping[str, float], at: int,
+            text: str) -> Iterator[tuple[str, float]]:
+    """All that anyone at the table says of a piece: each sign, and how much of it there is."""
+    yield from ray.items()
+    for name in heard_together(ray):
+        yield name, 1.0
+    for name in voices.company(voices.signs(asked, at, text), known(ray)):
+        yield name, 1.0
+
+
+def known(ray: Iterable[str]) -> list[str]:
+    """The signs of those who have long sat at the table."""
+    begins = tuple(one for those in _KIN.values() for one in those)
+    return [name for name in ray if name.startswith(begins)]
 
 
 def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
     """The piece that fits best, and how often such a one was right."""
-    marks = weighed(rays(tried, book.asks), book)
+    seen_ = rays(tried, book.asks)
+    marks = (with_the_voices(seen_, tried, book) if thought_network_enabled() and voices.worth()
+             else weighed(seen_, book))
     if not marks:
         return None
     best = max(marks, key=marks.__getitem__)
@@ -439,4 +483,5 @@ def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
     return best, next((right for least, right in reversed(book.whole_trust) if sure >= least), 0.0)
 
 
-__all__ = ["Piece", "Tried", "chosen", "cut", "heard_together", "rays", "same", "there", "weighed"]
+__all__ = ["Piece", "Tried", "chosen", "cut", "heard", "heard_together", "known", "rays",
+           "said_of", "same", "there", "weighed", "with_the_voices"]

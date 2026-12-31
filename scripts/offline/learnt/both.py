@@ -3,8 +3,8 @@ r"""Learn what two signs of a piece say together, beyond each alone (``heard_tog
     python scripts/offline/learnt/both.py READER.json.gz OUT.json.gz TAUGHT.json [...]
 
 The marks the book already gives stay as they are; pairs of signs from different ones (readers,
-ties, the look of the piece) learn only what those marks still get wrong. Half of what they come to is
-kept: they are many, and each was seen seldom.
+ties, the look of the piece) learn only what those marks still get wrong. Half of what they come to
+is kept: they are many, and each was seen seldom.
 """
 
 import sys
