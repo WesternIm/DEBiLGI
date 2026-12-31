@@ -49,3 +49,15 @@ def test_on_all_are_heard_at_once(monkeypatch):
     assert voices.worth()
     (at, a, b), trust = whole_piece.chosen(tried, book)
     assert at == 0 and "1901" in lines[0].text[a:b] and trust > 0
+
+
+def test_he_is_less_sure_where_no_answer_is(monkeypatch):
+    monkeypatch.setenv("DEBILGI_THOUGHT_BOARD", "1")
+    monkeypatch.setenv("DEBILGI_THOUGHT_NETWORK", "1")
+    from debilgi.language import thought_board
+
+    asked = "Когда построили мост?"
+    there = thought_board.look(asked, ["Мост построили в 1901 году. Река тут широкая."], alone=True)
+    gone = thought_board.look(asked, ["Мост построили из камня. Река тут широкая."], alone=True)
+    assert "1901" in there.text and there.trust > 0.5
+    assert gone is None or gone.trust < there.trust - 0.2

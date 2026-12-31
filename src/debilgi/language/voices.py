@@ -65,13 +65,23 @@ def _over(value: float, steps: Sequence[float]) -> int:
 
 
 @lru_cache(maxsize=1)
-def worth() -> Mapping[str, float]:
-    """What each sign is worth when all are heard at once, beyond what the reader's book says."""
+def _network() -> Mapping[str, Mapping[str, float]]:
     path = _BOOKS / "network.ru.json.gz"
     if not path.exists():
-        return {}
+        return {"signs": {}, "sure": {}}
     with gzip.open(path, "rt", encoding="utf-8") as told:
         return json.load(told)
+
+
+def worth() -> Mapping[str, float]:
+    """What each sign is worth when all are heard at once, beyond what the reader's book says."""
+    return _network()["signs"]
+
+
+def sure() -> Mapping[str, float]:
+    """What tells, once all were heard, that the best piece is the answer. Learnt from questions
+    with their answer in the text, and with it taken or cut out."""
+    return _network()["sure"]
 
 
 class Asked:
@@ -144,4 +154,4 @@ def company(said: Sequence[str], others: Iterable[str]) -> Iterator[str]:
             yield f"{one}&{other}"
 
 
-__all__ = ["Asked", "company", "signs", "worth"]
+__all__ = ["Asked", "company", "signs", "sure", "worth"]

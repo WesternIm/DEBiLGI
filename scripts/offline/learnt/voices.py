@@ -5,6 +5,7 @@ r"""Learn what every sign is worth when all at the table are heard at once (``la
 What the reader's book says of a sign stays; learnt is only what is still got wrong with it: by the
 old signs each by itself, by two of them, and by those who know other things than the line. A sign
 is pulled to nothing until many questions have borne it out, so what was seen seldom weighs little.
+How sure one may be then is learnt after it (``sure.py``).
 """
 
 import gzip
@@ -104,7 +105,8 @@ def main():
                 for one in part]
     worth = learnt(some)
     with gzip.GzipFile(out, "wb", mtime=0) as told:
-        told.write(json.dumps(worth, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        told.write(json.dumps({"signs": worth, "sure": {}}, ensure_ascii=False,
+                              separators=(",", ":")).encode("utf-8"))
     print(len(some), "questions,", len(worth), "signs")
 
 

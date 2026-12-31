@@ -29,6 +29,21 @@ PASSES, STEP, FADE, SEEN, BINS = 6, 0.06, 0.002, 8, 12
 NOT_THERE = 0.5  # to one question with an answer, so many without
 
 
+def asked(book, question, lines):
+    """(which line, from, to) that the bot itself would take."""
+    marks = pointed.marks(question, lines, least=1)
+    if not marks or not book.wants_a_piece(question):
+        return None
+    near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:thought_board.LINES])
+    some = [lines[i] for i in near]
+    found = thought_board.fitting(question, some, [marks[i] for i in near],
+                                  near.index(marks.index(max(marks))), book)
+    if found is None:
+        return None
+    a = some[found.line].find(found.text)
+    return near[found.line], a, a + len(found.text)
+
+
 def best_of(book, question, lines):
     """(which line, from, to), and what tells that it answers."""
     marks = pointed.marks(question, lines, least=1)

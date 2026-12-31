@@ -401,6 +401,10 @@ def there(marks: Mapping[Piece, float], best: Piece, tried: Tried) -> dict[str, 
     return ray
 
 
+def _likely(worth: Mapping[str, float], ray: Mapping[str, float]) -> float:
+    return 1.0 / (1.0 + math.exp(-sum(worth.get(name, 0.0) * v for name, v in ray.items())))
+
+
 def heard_together(ray: Iterable[str]) -> Iterable[str]:
     """What different ones say of a piece, taken two at a time: that a reader points here and that
     it hangs on the doing asked of may say more, or less, than both said apart. Two that look at
@@ -471,17 +475,16 @@ def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
     """The piece that fits best, and how often such a one was right."""
     seen_ = rays(tried, book.asks)
     # (what the voices are worth was learnt on top of a book that hears pairs already)
-    marks = (with_the_voices(seen_, tried, book)
-             if book.both and thought_network_enabled() and voices.worth()
-             else weighed(seen_, book))
+    network = bool(book.both and thought_network_enabled() and voices.worth())
+    marks = with_the_voices(seen_, tried, book) if network else weighed(seen_, book)
     if not marks:
         return None
     best = max(marks, key=marks.__getitem__)
+    if network and voices.sure():
+        return best, _likely(voices.sure(), there(marks, best, tried))
     sure = 1.0 / sum(math.exp(m - marks[best]) for m in marks.values())
     if book.there:
-        ray = there(marks, best, tried)
-        likely = sum(book.there.get(name, 0.0) * v for name, v in ray.items())
-        sure = 1.0 / (1.0 + math.exp(-likely))
+        sure = _likely(book.there, there(marks, best, tried))
     return best, next((right for least, right in reversed(book.whole_trust) if sure >= least), 0.0)
 
 

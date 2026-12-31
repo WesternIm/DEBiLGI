@@ -41,6 +41,9 @@ def examples(path):
                     to = a + len(line)
             for asked in paragraph["qas"]:
                 told = asked["answers"][0]
+                start, text_ = told["answer_start"], paragraph["context"]
+                if start < 0 or text_[start:start + len(told["text"])] != told["text"]:
+                    raise ValueError(f"the key stands elsewhere in the text: {told['text']!r}")
                 a = len(without_accents(paragraph["context"][:told["answer_start"]]))
                 b = a + len(without_accents(told["text"]))
                 at = next((k for k, (start, line) in enumerate(pieces)
