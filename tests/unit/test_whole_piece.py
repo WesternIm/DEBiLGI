@@ -88,3 +88,23 @@ def test_pieces_that_give_one_answer_stand_up_for_each_other():
     assert together["sure"] == apart["sure"]
     assert together["one"] > 0.8 > apart["one"]
     assert together["against"] > apart["against"]
+
+
+def test_two_who_agree_are_heard_together_and_nobody_else_wins_by_it():
+    from types import SimpleNamespace
+
+    from debilgi.language.whole_piece import heard_together, weighed
+
+    here, there_, far = (0, 0, 5), (0, 6, 9), (0, 10, 12)
+    seen_ = {here: {"beside|0": 1.0, "v|3": 1.0}, there_: {"beside|1": 1.0, "v|0": 1.0},
+             far: {"line|3": 1.0}}
+    assert list(heard_together(seen_[here])) == ["beside|0&v|3"]
+    assert not list(heard_together({"beside|0": 1.0, "parts|1": 1.0}))  # (both are readers)
+    alone = SimpleNamespace(whole={"beside|1": 1.0, "beside|0": 0.5, "line|3": -5.0}, both={})
+    marks = weighed(seen_, alone)
+    assert max(marks, key=marks.get) == there_
+    both = SimpleNamespace(whole=alone.whole, both={"beside|0&v|3": -0.2, "beside|1&v|0": -2.0})
+    marks = weighed(seen_, both)
+    assert max(marks, key=marks.get) == here
+    assert marks[here] == 1.0  # how good the best one is stays as it was
+    assert marks[far] == -5.0

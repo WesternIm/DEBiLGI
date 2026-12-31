@@ -323,6 +323,8 @@ class Book:
     whole_trust: list[tuple[float, float]] = field(default_factory=list)
     # what is seen of the best piece → how much it speaks for an answer being there at all
     there: dict[str, float] = field(default_factory=dict)
+    # two things seen of one piece at once → how much they say beyond what each says alone
+    both: dict[str, float] = field(default_factory=dict)
 
     def asks_for_more(self, question: str) -> bool:
         """People answer such a question at length («почему»), not in two words («когда»)."""
@@ -367,7 +369,7 @@ class Book:
                        "edge": self.edge.worth, "trust": self.trust, "sure": self.sure,
                        "asks": sorted(w for w in self.asks if "ё" not in w), "usual": self.usual,
                        "whole": self.whole, "whole_trust": self.whole_trust,
-                       "there": self.there},
+                       "there": self.there, "both": self.both},
                       out, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
@@ -380,7 +382,7 @@ def _read(path) -> Book:
                 Edge(told["edge"], dotted(told["asks"])),
                 {who: tuple(n) for who, n in told["trust"].items()}, told["sure"],
                 dotted(told["asks"]), told.get("usual", {}), told.get("whole", {}),
-                told.get("whole_trust", []), told.get("there", {}))
+                told.get("whole_trust", []), told.get("there", {}), told.get("both", {}))
 
 
 def book() -> Book | None:

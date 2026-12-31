@@ -18,6 +18,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import combinations
 
 from debilgi.language.learnt_reader import Book, Edge, Reader, Seen, near
 
@@ -31,6 +32,12 @@ _NEAR = 40  # letters; a bracket shut further away is another story
 _LONG = 160  # letters; a branch longer than that is no answer
 _FULL = 12.0  # one word goes for another plainly (``said_for``)
 _SOME = 0.2  # and so little is still something
+
+_BEHIND, _PLAIN = 3.0, 2  # pieces so far behind the best are out; signs of more parts go alone
+# who says it: the ties and doings, the look of the piece, the readers
+_KIN = {"ties": ("v|", "d|", "same doing", "first thing", "c|"),
+        "looks": ("said|", "ends said", "sides", "g|", "e|"),
+        "readers": ("beside|", "parts|", "rules|", "who|", "line|")}
 
 Piece = tuple[int, int, int]  # (which line, from, to)
 
@@ -392,11 +399,35 @@ def there(marks: Mapping[Piece, float], best: Piece, tried: Tried) -> dict[str, 
     return ray
 
 
+def heard_together(ray: Iterable[str]) -> Iterable[str]:
+    """What different ones say of a piece, taken two at a time: that a reader points here and that
+    it hangs on the doing asked of may say more, or less, than both said apart. Two that look at
+    the same thing are not paired."""
+    said = sorted((name, kin) for name in ray for kin, begins in _KIN.items()
+                  if name.startswith(begins) and name.count("|") <= _PLAIN and "far" not in name)
+    for (one, kin), (other, else_) in combinations(said, 2):
+        if kin != else_:
+            yield f"{one}&{other}"
+
+
+def weighed(rays_: Mapping[Piece, Mapping[str, float]], book: Book) -> dict[Piece, float]:
+    """How much all that is seen speaks for each piece; pairs are heard only among the best."""
+    get, both = book.whole.get, book.both.get
+    marks = {piece: sum(get(name, 0.0) * v for name, v in ray.items())
+             for piece, ray in rays_.items()}
+    if book.both and marks:
+        top = max(marks.values())
+        best = {piece: m + sum(both(name, 0.0) for name in heard_together(rays_[piece]))
+                for piece, m in marks.items() if m > top - _BEHIND}
+        # (pairs only say which of the best it is: how good the best one is stays as it was)
+        over = max(best.values()) - top
+        marks.update((piece, m - over) for piece, m in best.items())
+    return marks
+
+
 def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
     """The piece that fits best, and how often such a one was right."""
-    get = book.whole.get
-    marks = {piece: sum(get(name, 0.0) * v for name, v in ray.items())
-             for piece, ray in rays(tried, book.asks).items()}
+    marks = weighed(rays(tried, book.asks), book)
     if not marks:
         return None
     best = max(marks, key=marks.__getitem__)
@@ -408,4 +439,4 @@ def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
     return best, next((right for least, right in reversed(book.whole_trust) if sure >= least), 0.0)
 
 
-__all__ = ["Piece", "Tried", "chosen", "cut", "rays", "same", "there"]
+__all__ = ["Piece", "Tried", "chosen", "cut", "heard_together", "rays", "same", "there", "weighed"]
