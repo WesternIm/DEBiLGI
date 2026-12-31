@@ -470,7 +470,9 @@ def known(ray: Iterable[str]) -> list[str]:
 def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
     """The piece that fits best, and how often such a one was right."""
     seen_ = rays(tried, book.asks)
-    marks = (with_the_voices(seen_, tried, book) if thought_network_enabled() and voices.worth()
+    # (what the voices are worth was learnt on top of a book that hears pairs already)
+    marks = (with_the_voices(seen_, tried, book)
+             if book.both and thought_network_enabled() and voices.worth()
              else weighed(seen_, book))
     if not marks:
         return None
