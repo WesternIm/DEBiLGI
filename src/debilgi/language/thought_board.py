@@ -15,6 +15,7 @@ from functools import lru_cache
 
 LIKELY, MAYBE, GUESS = 0.7, 0.4, 0.15  # (each is said with its own word, none as a fact)
 LATE = 1.0  # so many seconds are left to it when the time for the whole answer ran out
+_SHOWN = 200  # letters of a line, about
 LINES = 6  # so many lines are read closely, those that hold most of the question
 
 HEDGES = ("Точно не знаю, догадка:", "Может быть,", "Наверное,")
@@ -49,6 +50,17 @@ class Found:
         return f"{self.source.strip()} {self.more}".strip().rstrip(".!…")
 
     @property
+    def shown(self) -> str:
+        """The same, but of a very long line only what stands around the piece."""
+        whole, at = self.told, self.source.strip().find(self.text)
+        if len(whole) <= _SHOWN or at < 0 or self.more:
+            return whole
+        first = whole.rfind(" ", 0, max(0, at - _SHOWN // 3)) + 1
+        last = whole.find(" ", max(at + len(self.text), first + _SHOWN))
+        return ("… " if first else "") + (whole[first:] if last < 0 else whole[
+            first:last].rstrip(",;:—- ") + " …")
+
+    @property
     def inside(self) -> str:
         """The piece as it stands inside a line («в 1943 году», where it opened its own), or what
         was reckoned of it."""
@@ -70,7 +82,7 @@ class Found:
 
     def said(self) -> str:
         found = f"{HEDGES[self.level]} {self.inside}."
-        return found if self.by_itself else f"{found} Ты написал «{self.told}»."
+        return found if self.by_itself else f"{found} Ты написал «{self.shown}»."
 
     def place(self) -> str:
         """Only where it was told of, for no piece of it is to be trusted."""
@@ -204,18 +216,68 @@ def ready() -> bool:
 
 
 def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
-         alone: bool = False) -> Found | None:
+         alone: bool = False, passed: int = 0) -> Found | None:
     """What was told that answers this, as far as everyone together can say. ``alone``: no one
     else has read these lines, so what is plain in them has not been answered by it yet."""
+    from debilgi.config import thought_who_it_is_enabled
+    from debilgi.language import learnt_reader, own_task, who_it_is
+
+    if not passed and (asked := own_task.turned_down(question, texts)) is not None:
+        # («неправильно»: the same is asked once more, and what was shown is not it)
+        other = look(asked[0], own_task.told_only(texts), thoughts, alone=alone, passed=asked[1])
+        return other and replace(other, trust=min(max(other.trust, GUESS), MAYBE - .01))
+    if (book := learnt_reader.book()) is not None and not book.wants_a_piece(question) and (
+            asks := own_task.set_by(question, texts)):
+        # (it asks in no word that he was taught to look for: he says to himself what to find)
+        texts = own_task.told_only(texts)
+        found = [one for ask in asks if (
+            one := look(ask, texts, thoughts, alone=alone, passed=passed))]
+        return max(found, key=lambda one: one.trust, default=None)
+    if not thought_who_it_is_enabled():
+        return _looked(question, texts, thoughts, alone=alone, passed=passed)
+    found = _looked(first := who_it_is.asked_of(question, texts), texts, thoughts, alone=alone,
+                    passed=passed)
+    # («на что похожи их кости?»: whose, the penguins' or the birds', is told by what is found)
+    second = who_it_is.asked_of(question, texts, other=True) if first != question else first
+    if second in (question, first) or found is not None and (
+            found.trust >= LIKELY or _names_what(second, question, found.text)):
+        return found
+    other = _looked(second, texts, thoughts, alone=alone, passed=passed)
+    return other if other is not None and (
+        found is None or other.trust > found.trust) else found
+
+
+def _names_what(second: str, question: str, found: str) -> bool:
+    """Whoever is found to be the answer is not the one asked about: «их кости похожи на кости
+    млекопитающих» is not said of the mammals."""
+    said, answer = question.casefold().split(), found.casefold().split()
+    return any(word.strip("?!.,") in {one.strip("?!.,«»()") for one in answer}
+               for word in second.casefold().split() if word not in said)
+
+
+def _looked(question: str, texts: Sequence[str], thoughts: Sequence, *,
+            alone: bool, passed: int = 0) -> Found | None:
+    """What answers a question that has no «он» left open in it."""
     from debilgi.config import thought_steps_enabled
-    from debilgi.language import learnt_reader, pointed
-    from debilgi.language.semantic_graph import read_thoughts
     from debilgi.reckoning import by_steps
 
-    if thought_steps_enabled() and by_steps.is_task(question, texts):
-        # (what is to be reckoned stands in no line, so no line of it is an answer)
-        got = by_steps.answered(question, texts)
-        return got and Found(0, question, got.text, got.trust, ("steps",), reckoned=got.text)
+    if not (thought_steps_enabled() and by_steps.is_task(question, texts)):
+        return _read_off(question, texts, thoughts, alone=alone, passed=passed)
+    # (what is to be reckoned stands in no line. But «сколько весила бомба?» may be taken for a sum
+    # where the answer is told; then the reader is sure of it, as of a real sum he hardly ever is)
+    got = by_steps.answered(question, texts)
+    told = _read_off(question, texts, thoughts, alone=True, passed=passed)
+    if told is not None and told.trust >= max(MAYBE, got.trust if got else 0.0):
+        return told
+    return got and Found(0, question, got.text, got.trust, ("steps",), reckoned=got.text)
+
+
+def _read_off(question: str, texts: Sequence[str], thoughts: Sequence, *,
+              alone: bool, passed: int = 0) -> Found | None:
+    """The answer as it stands in the lines."""
+    from debilgi.language import learnt_reader, pointed
+    from debilgi.language.semantic_graph import read_thoughts
+
     book = learnt_reader.book()
     if book is None:
         return None
@@ -223,7 +285,9 @@ def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
         return _yes_or_no(question, texts, book)
     if (both := _asked_twice(question, texts)) is not None:
         return both
-    lines = [one for one in pointed.lines_of(texts, question) if not book.asks_unmarked(one)]
+    told = [one for one in pointed.lines_of(texts, question) if not book.asks_unmarked(one)]
+    named = _named(texts)
+    lines = [named[one][0] if one in named else one for one in told]
     marks = pointed.marks(question, lines, least=1)  # («Что такое неф?»)
     if not marks:
         return None  # it was not told of
@@ -231,7 +295,7 @@ def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
     near = sorted(sorted(range(len(lines)), key=lambda i: -marks[i])[:LINES])
     some = [lines[i] for i in near]
     first = near.index(marks.index(max(marks)))
-    found = fitting(question, some, [marks[i] for i in near], first, book)
+    found = fitting(question, some, [marks[i] for i in near], first, book, passed)
     if found is None or thoughts:
         by_word = settle(offers(question, some, first, thoughts), some, book.trust)
         if found is None or by_word is not None and "memory" in by_word.by and (
@@ -250,7 +314,23 @@ def look(question: str, texts: Sequence[str], thoughts: Sequence = (), *,
         if (long := how_long.told_by(question, found.text, found.source)) is not None:
             # (two dates where a length is asked for: 69 of 77 such were right, however unsure the piece)
             found = replace(found, reckoned=long, trust=max(found.trust, GUESS))
+        # (what he shows is the line as it was written; a name he put there himself is no surer
+        # than who it is)
+        line = told[near[found.line]]
+        found = replace(found, source=line, trust=found.trust if found.text in line or (
+            line not in named) else found.trust * named[line][1])
     return found
+
+
+def _named(texts: Sequence[str]) -> dict[str, tuple[str, float]]:
+    """A line that only points at someone → the same with the name put there, where he is sure
+    enough who it is, and how sure: «Кто выписал таблетки?» is asked of a name, not of «она»."""
+    from debilgi.config import thought_who_it_is_enabled
+    from debilgi.language import who_it_is
+
+    return {line: (said, min(one.trust for one in put)) for text in texts
+            for line, said, put in who_it_is.with_the_names(text, LIKELY)
+            } if thought_who_it_is_enabled() else {}
 
 
 def _asked_twice(question: str, texts: Sequence[str]) -> Found | None:
@@ -283,7 +363,7 @@ def _yes_or_no(question: str, texts: Sequence[str], book) -> Found | None:
 
 
 def fitting(question: str, lines: Sequence[str], told: Sequence[float], first: int,
-            book) -> Found | None:
+            book, passed: int = 0) -> Found | None:
     """The piece that, tried on the question whole, fits it best (``whole_piece``)."""
     from debilgi.language import whole_piece
     from debilgi.language.learnt_reader import seen
@@ -292,7 +372,7 @@ def fitting(question: str, lines: Sequence[str], told: Sequence[float], first: i
         return None
     ruled = [(o.line, *o.span) for o in by_the_rules(question, lines, first)]
     best = whole_piece.chosen(whole_piece.cut(
-        seen(question), [seen(line) for line in lines], told, book.readers, book.edge, ruled), book)
+        seen(question), [seen(line) for line in lines], told, book.readers, book.edge, ruled), book, passed)
     if best is None:
         return None
     (at, a, b), trust = best

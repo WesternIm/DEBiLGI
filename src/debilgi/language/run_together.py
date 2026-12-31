@@ -184,6 +184,9 @@ def as_written() -> Iterator[None]:
         _CHOOSING.reset(token)
 
 
+_ENDED = re.compile(r"(?<=[.!?…])(\s+)(?=[A-ZА-ЯЁ«\"—])")
+
+
 def apart(line: str) -> str:
     """The line with its words set apart, when it says something then and it is clear what."""
     from debilgi.config import thought_apart_enabled
@@ -193,7 +196,10 @@ def apart(line: str) -> str:
         return line
     from debilgi.language.own_talk import told_near
 
-    return _apart((book.built_at, told_near(line)), line)
+    # (what was run together is a matter of its own sentence, the rest need not be heard for it)
+    stamp = (book.built_at, told_near(line))
+    return "".join(part if part.isspace() else _apart(stamp, part)
+                   for part in _ENDED.split(line) if part)
 
 
 @lru_cache(maxsize=4096)

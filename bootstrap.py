@@ -153,7 +153,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "command",
-        choices=("setup", "run", "test"),
+        choices=("setup", "run", "chat", "test"),
         nargs="?",
         default="run",
         help="Что выполнить (по умолчанию: run).",
@@ -181,6 +181,11 @@ def main() -> int:
         return 0
     if args.command == "test":
         return run([str(environment_python()), "-m", "pytest"])
+    if args.command == "chat":
+        # (in this console, with no Discord and no tokens)
+        talk = PROJECT_ROOT / "scripts" / "offline" / "seed_harness.py"
+        return run([str(environment_python()), str(talk), "chat", "--whole", "--in-place",
+                    str(PROJECT_ROOT / "chat.sqlite3")])
     if not local_config_existed:
         print(
             "Впиши DISCORD_TOKEN в .env.local и снова запусти проект.",

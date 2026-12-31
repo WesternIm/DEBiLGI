@@ -66,13 +66,24 @@ def _none_open(text: str) -> list[str]:
     return [*found, text[start:]]
 
 
-def sentences_of(text: str) -> tuple[str, ...]:
-    """The sentences of a text, each without its number in a list; «А.С.» ends none."""
+# «композитора . В монографии», «ушёл.Потом»: a stop is by its word, and the next line apart
+_AWAY = re.compile(r"(?<=[^\W_]|[)»”\"])[ \t\xa0]+(?=[.,;!?](?:\s|$))")
+_GLUED = re.compile(r"(?<=[а-яё]{3})\s?([.!?…])(?=[А-ЯЁ][а-яё])")
+
+
+def set_right(text: str) -> str:
+    """The text as its lines are told apart in it: whole pages, whole words, stops in place."""
     from debilgi.language.pages import unbroken
     from debilgi.language.torn import mended
 
-    text = mended(unbroken(text.strip()))
-    return tuple(_ORDER.sub("", s) for s in _none_open(text))
+    return _GLUED.sub(r"\1 ", _AWAY.sub("", mended(unbroken(text.strip()))))
+
+
+def sentences_of(text: str) -> tuple[str, ...]:
+    """The sentences of a text, each without its number in a list; «А.С.» ends none."""
+    from debilgi.language.pages import entries
+
+    return tuple(_ORDER.sub("", s) for one in entries(set_right(text)) for s in _none_open(one))
 
 
 def kept_whole(thought) -> bool:

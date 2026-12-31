@@ -17,6 +17,7 @@ _CLOSED = re.compile(r"[.!?…:;][»\")]*$")
 _GOES_ON = re.compile(r"[а-яёa-z]")
 _BETWEEN, _AGAIN = 6, 3                   # lines that may come between; times a head comes
 _SAYS = 3                                 # words of a line that is a piece of a sentence
+_OPEN, _ROOM = ",-–—(«", .85              # what leaves a line open; how full a full line is
 
 
 def _heads(lines: Sequence[str]) -> frozenset[str]:
@@ -61,6 +62,25 @@ def unbroken(text: str) -> str:
         else:
             at += 1
     return "\n".join(told + held)
+
+
+def entries(text: str) -> list[str]:
+    """The text parted where its writer began a new line though there was room on the old one («Вес:
+    от 1 до 37 кг⏎Окрас: чёрный»). Where a line is only full, the sentence goes on in the next."""
+    if "\n" not in text:
+        return [text]
+    lines = text.split("\n")
+    width = max(map(len, lines))
+    told, held = [], [lines[0]]
+    for before, line in zip(lines, lines[1:], strict=False):
+        first = line.split(maxsplit=1)[:1]
+        if not line.strip() or not before.strip() or first and not _GOES_ON.match(line.lstrip()) and (
+                before.rstrip()[-1] not in _OPEN and (
+                    len(before) + 1 + len(first[0]) < width * _ROOM)):
+            told.append("\n".join(held))
+            held = []
+        held.append(line)
+    return [one for one in (*told, "\n".join(held)) if one.strip()]
 
 
 def _after(lines: Sequence[str], at: int) -> int | None:

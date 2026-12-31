@@ -750,6 +750,22 @@ class RussianMorphology:
                 # «у Аружан»: a woman's name on a consonant keeps one form in every case
                 result[i] = tuple(replace(r, case=case, grammemes=r.grammemes | {"Fixd"})
                                   for r in result[i] for case in sorted(asked))
+        for i in _double_names(text, tokens):
+            # «Прокудин-Горский»: two capitals in one word are a name of somebody, though its end
+            # is that of «горский»; before a thing it agrees with it only says what kind
+            after = alternatives[i + 1] if i + 1 < len(alternatives) else ()
+            if (options := result[i]) and not any(r.is_known and r.part_of_speech == "noun"
+                                                  for r in options) and (named := tuple(
+                    replace(r, part_of_speech="noun", animacy="animate", is_known=True,
+                            grammemes=r.grammemes | {"Surn", "Name"})
+                    for r in options if r.part_of_speech in {"adjective", "noun"} and r.case
+                    and not (r.case == "accusative" and r.gender == "masculine" and any(
+                        n.case == "nominative" and n.surface_form == r.surface_form
+                        for n in options))  # (somebody met is «Горского»)
+                    and r.number == "singular" and not any(
+                        n.part_of_speech == "noun" and n.is_known and not _feature_mismatches(
+                            r, n, ("case", "number", "gender")) for n in after))):
+                result[i] = named
         for i, options in enumerate(alternatives[:-1]):
             # «белые медведи», «красные рыбки»: before the thing it agrees with, a word that is
             # also said for a thing by itself («больной», «некоторые») only says what that thing
@@ -1324,6 +1340,15 @@ def _capitals(text: str, tokens) -> frozenset[int]:
         if text[at:at + 1].isupper():
             found.add(i)
     return frozenset(found)
+
+
+def _double_names(text: str, tokens) -> frozenset[int]:
+    """«Прокудин-Горский», «Ллойд-Уэббер»: words with a capital after their hyphen too."""
+    double = {found[0].casefold() for found in _DOUBLE.finditer(text)}
+    return frozenset(i for i, token in enumerate(tokens) if token.casefold() in double)
+
+
+_DOUBLE = re.compile(r"\b[^\W\d_a-zа-яё][^\W\d_]+-[^\W\d_a-zа-яё][^\W\d_]+")
 
 
 def _nearest_verb(

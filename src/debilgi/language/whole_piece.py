@@ -21,7 +21,7 @@ from functools import lru_cache
 from itertools import combinations
 
 from debilgi.config import thought_network_enabled
-from debilgi.language import voices
+from debilgi.language import answer_kinds, voices
 from debilgi.language.learnt_reader import Book, Edge, Reader, Seen, near
 
 TRIED = 5  # so many pieces of each reader are tried
@@ -52,6 +52,7 @@ class Tried:
     pieces: Mapping[Piece, Mapping[str, float]]  # piece → who came to it, how far from their best
     tops: Mapping[str, float] = field(default_factory=dict)  # how much each reader's best is worth
     heard: Reader | None = None  # who knows how often questions say a word
+    waited: str = ""  # the word that says what kind of answer is waited for
 
 
 @lru_cache(maxsize=2048)
@@ -179,7 +180,8 @@ def cut(question: Seen, lines: Sequence[Seen], told: Sequence[float], readers: M
             kept = whole.setdefault(_told_on(piece, question, lines, edge), {})
             kept[name] = max(far, kept.get(name, -math.inf))
     pieces = whole
-    return Tried(question, lines, told, pieces, tops, readers.get("beside"))
+    return Tried(question, lines, told, pieces, tops, readers.get("beside"),
+                 answer_kinds.head(question.text, edge.asks))
 
 
 def _step(value: float, steps: Sequence[float]) -> int:
@@ -214,6 +216,7 @@ def rays(tried: Tried, asks: frozenset[str]) -> dict[Piece, dict[str, float]]:
         ray["line told"] = 2.0 * tried.told[at] / max(tried.told)
         ray.update(dict.fromkeys(_shape(line, inside, named, word, after), 1.0))
         ray.update(_hangs(tried, piece, inside, asked))
+        ray.update(answer_kinds.signs(tried.waited, line.text[a:b]))
         out[piece] = ray
     return out
 
@@ -395,6 +398,9 @@ def there(marks: Mapping[Piece, float], best: Piece, tried: Tried) -> dict[str, 
            "one": 2 * one - 1, "line": 2 * line - 1, "against": min(against, 5) / 3,
            f"one|{_step(one, _AGREE)}": 1.0, f"line|{_step(line, _AGREE)}": 1.0,
            f"against|{_step(against, (.2, .5, 1, 1.5, 2, 3, 4))}": 1.0}
+    if tried.waited and (fits := answer_kinds.fits(
+            tried.waited, tried.lines[at].text[best[1]:best[2]])) is not None:
+        ray["fits"], ray[f"fits|{round(fits)}"] = fits / 3, 1.0
     for who, top in tried.tops.items():
         ray[f"{who}|top"] = top / 5
         ray[f"{who}|top|{math.floor(top / 1.5)}"] = 1.0
@@ -450,18 +456,18 @@ def with_the_voices(rays_: Mapping[Piece, Mapping[str, float]], tried: Tried,
     def more(piece: Piece) -> float:
         (at, a, b), ray = piece, rays_[piece]
         return sum((both(name, 0.0) + worth(name, 0.0)) * v for name, v in said_of(
-            asked, ray, at, tried.lines[at].text[a:b]))
+            asked, ray, at, tried.lines[at].text, a, b))
 
     return heard(marks, more)
 
 
 def said_of(asked: voices.Asked, ray: Mapping[str, float], at: int,
-            text: str) -> Iterator[tuple[str, float]]:
+            line: str, a: int, b: int) -> Iterator[tuple[str, float]]:
     """All that anyone at the table says of a piece: each sign, and how much of it there is."""
     yield from ray.items()
     for name in heard_together(ray):
         yield name, 1.0
-    for name in voices.company(voices.signs(asked, at, text), known(ray)):
+    for name in voices.company(voices.signs(asked, at, line[a:b], line, a), known(ray)):
         yield name, 1.0
 
 
@@ -471,12 +477,18 @@ def known(ray: Iterable[str]) -> list[str]:
     return [name for name in ray if name.startswith(begins)]
 
 
-def chosen(tried: Tried, book: Book) -> tuple[Piece, float] | None:
-    """The piece that fits best, and how often such a one was right."""
+def chosen(tried: Tried, book: Book, passed: int = 0) -> tuple[Piece, float] | None:
+    """The piece that fits best, and how often such a one was right. ``passed``: so many of his
+    best were turned down, and what stands elsewhere is looked at."""
     seen_ = rays(tried, book.asks)
     # (what the voices are worth was learnt on top of a book that hears pairs already)
-    network = bool(book.both and thought_network_enabled() and voices.worth())
+    network = bool((book.both or book.from_asks) and thought_network_enabled() and voices.worth())
     marks = with_the_voices(seen_, tried, book) if network else weighed(seen_, book)
+    for _ in range(passed):
+        if marks:
+            line, a, b = max(marks, key=marks.__getitem__)
+            marks = {one: mark for one, mark in marks.items()
+                     if one[0] != line or one[2] <= a or one[1] >= b}
     if not marks:
         return None
     best = max(marks, key=marks.__getitem__)

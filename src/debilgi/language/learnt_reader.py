@@ -122,13 +122,16 @@ class Reader:
     worth: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     asked: Counter = field(default_factory=Counter)  # how often questions say a word
     questions: int = 0
+    asks: frozenset[str] = frozenset()  # words that ask, as ``asking`` found them
 
     def rays(self, question: Seen, lines: list[Seen]) -> dict[tuple[int, int], dict[str, float]]:
         words = [w for i, w in enumerate(question.low) if question.says(i)]
         if not words:
             return {}
-        first = max(range(len(words)), key=lambda i: self.asked[words[i]])  # the one that asks
-        usual = sorted(words, key=lambda w: -self.asked[w])[:6]
+        # the one that asks: questions say «в» oftener than «когда», and yet «в» asks nothing
+        first = max(range(len(words)), key=lambda i: (
+            words[i] in self.asks, 0 if words[i] in self.asks else self.asked[words[i]]))
+        usual = sorted(words, key=lambda w: (w not in self.asks, -self.asked[w]))[:6]
         # beside which words the question says it («хлеб или молоко?»): what that means is learnt
         said = [(w, _beside(question.low, i, -1), _beside(question.low, i, 1))
                 for i, w in enumerate(question.low) if question.says(i)]
@@ -325,6 +328,13 @@ class Book:
     there: dict[str, float] = field(default_factory=dict)
     # two things seen of one piece at once → how much they say beyond what each says alone
     both: dict[str, float] = field(default_factory=dict)
+    # its readers were taught to start from the word that asks, not from the most usual one
+    from_asks: bool = False
+
+    def __post_init__(self):
+        if self.from_asks:
+            for reader in self.readers.values():
+                reader.asks = self.asks
 
     def asks_for_more(self, question: str) -> bool:
         """People answer such a question at length («почему»), not in two words («когда»)."""
@@ -369,7 +379,8 @@ class Book:
                        "edge": self.edge.worth, "trust": self.trust, "sure": self.sure,
                        "asks": sorted(w for w in self.asks if "ё" not in w), "usual": self.usual,
                        "whole": self.whole, "whole_trust": self.whole_trust,
-                       "there": self.there, "both": self.both},
+                       "there": self.there, "both": self.both,
+                       "from_asks": self.from_asks},
                       out, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
@@ -382,7 +393,8 @@ def _read(path) -> Book:
                 Edge(told["edge"], dotted(told["asks"])),
                 {who: tuple(n) for who, n in told["trust"].items()}, told["sure"],
                 dotted(told["asks"]), told.get("usual", {}), told.get("whole", {}),
-                told.get("whole_trust", []), told.get("there", {}), told.get("both", {}))
+                told.get("whole_trust", []), told.get("there", {}), told.get("both", {}),
+                told.get("from_asks", False))
 
 
 def book() -> Book | None:
@@ -395,8 +407,8 @@ def book() -> Book | None:
 class Taught:
     """Learning by examples: (question, lines, {(line, word) of the answer})."""
 
-    def __init__(self, eyes: str):
-        self.reader = Reader(eyes)
+    def __init__(self, eyes: str, asks: frozenset[str] = frozenset()):
+        self.reader = Reader(eyes, asks=asks)
         self._sum: dict[str, float] = defaultdict(float)
         self._pulled: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
         self._time = 0
@@ -434,7 +446,8 @@ class Taught:
             w = self._worth(name, w - self._sum[name] / max(1, self._time))
             if abs(w) > least:
                 worth[name] = round(w, 4)
-        return Reader(self.reader.eyes, worth, self.reader.asked, self.reader.questions)
+        return Reader(self.reader.eyes, worth, self.reader.asked, self.reader.questions,
+                      self.reader.asks)
 
 
 def asking(questions: list[Seen], lines: list[Seen]) -> frozenset[str]:

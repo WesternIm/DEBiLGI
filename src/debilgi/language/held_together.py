@@ -17,6 +17,7 @@ import gzip
 import json
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import accumulate
 
 from debilgi.language import by_places as places
 from debilgi.language.tokenizer import in_general
@@ -41,10 +42,6 @@ def weights() -> dict[str, float]:
         return {}
 
 
-def _apart(line, a: int, b: int) -> int:
-    return sum(not line.low[x][0].isalnum() for x in range(min(a, b) + 1, max(a, b)))
-
-
 def _short(line, i: int) -> str:
     if i < 0:
         return "TOP"
@@ -57,27 +54,46 @@ def _form(line, i: int) -> str:
         sorted(c[:3] for c in line.looks[i].cases))[:14]
 
 
-def signs(line: places.Line, i: int, j: int):
+class _Seen:
+    """What is asked of each word again for every other one it may go with, looked at once."""
+
+    __slots__ = ("by", "doings", "forms", "low", "marks", "short")
+
+    def __init__(self, line: places.Line) -> None:
+        self.low = [in_general(word) for word in line.low]
+        # (the last one stands for the top, which is asked for as -1)
+        every = [*range(len(self.low)), TOP]
+        self.short = [_short(line, i) for i in every]
+        self.forms = [_form(line, i) for i in every]
+        self.marks = [0, *accumulate(not word[0].isalnum() for word in line.low)]
+        doings = set(line.doings)
+        self.doings = [0, *accumulate(i in doings for i in range(len(self.low)))]
+        small = [places.brought_by(line, i) if one.thing else None
+                 for i, one in enumerate(line.looks)]
+        self.by = ["" if at is None else self.low[at] for at in small]
+
+
+def signs(line: places.Line, i: int, j: int, seen: _Seen | None = None):
     """What is seen of a word and of the one it may go with."""
-    looks, low = line.looks, [in_general(word) for word in line.low]
+    seen = seen or _Seen(line)
+    looks, low, short = line.looks, seen.low, seen.short
     one, two = looks[i], looks[j] if j >= 0 else None
-    small = places.brought_by(line, i) if one.thing else None
-    by = "" if small is None else low[small]
-    a, b, form, onto = _short(line, i), _short(line, j), _form(line, i), _form(line, j)
+    by, a, b, form, onto = seen.by[i], short[i], short[j], seen.forms[i], seen.forms[j]
     word, other = low[i], low[j] if j >= 0 else "TOP"
     name = two.doing.lemma if two is not None and two.doing else other
     side, far, marks, past, between = "0", 0, 0, 0, ""
     if two is not None:
         side, far = "R" if j > i else "L", min(7, abs(i - j))
-        marks = min(2, _apart(line, i, j))
-        past = min(2, sum(min(i, j) < x < max(i, j) for x in line.doings))
-        between = "+".join(sorted({_short(line, x) for x in range(min(i, j) + 1, max(i, j))}))[:60]
+        first, last = min(i, j) + 1, max(i, j)
+        marks = min(2, seen.marks[last] - seen.marks[first])
+        past = min(2, seen.doings[last] - seen.doings[first])
+        between = "+".join(sorted(set(short[first:last])))[:60]
     like = "-" if two is None or not one.cases or not two.cases else bool(one.cases & two.cases)
     goes = "-" if two is None or two.doing is None or not one.named else places._goes(
         one.named, two.doing)
 
     def at(x):
-        return _short(line, x) if 0 <= x < len(low) else "^"
+        return short[x] if 0 <= x < len(low) else "^"
 
     left, right = at(i - 1), at(i + 1)
     to_left, to_right = (at(j - 1), at(j + 1)) if j >= 0 else ("^", "^")
@@ -97,7 +113,8 @@ def pulls(line: places.Line, book: dict[str, float] | None = None) -> dict[int, 
     """How much each word pulls to each other one, and to be the top."""
     book = weights() if book is None else book
     words = [i for i, one in enumerate(line.looks) if one.part != "mark"]
-    return {i: {j: sum(book.get(s, 0.0) for s in signs(line, i, j))
+    seen, worth = _Seen(line), book.get
+    return {i: {j: sum([worth(s, 0.0) for s in signs(line, i, j, seen)])
                 for j in (TOP, *words) if j != i} for i in words}
 
 

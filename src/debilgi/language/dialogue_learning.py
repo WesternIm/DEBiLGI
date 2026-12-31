@@ -6795,7 +6795,9 @@ async def own_turn_history(database, guild_id: int, actor_id: int, before, limit
             and not plan.get("knowledge_limit")
             # (roles) a guess put to the person to confirm («…, потому что …?») is no position
             and not (plan.get("clarification") and _roles_on_now())
-            and not (basis_of(row) or {}).get("fantasy") else None,
+            and not (basis_of(row) or {}).get("fantasy")
+            # a line of theirs shown back is no word of his own
+            and "Ты написал «" not in (row["response_text"] or "") else None,
             "basis": basis_of(row) or {},
             # (knowledge) the records the position rested on, when it kept them
             "grounds": tuple(((plan.get("deliberation") or {}).get("grounds") or {}).get(

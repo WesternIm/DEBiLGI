@@ -773,7 +773,11 @@ def read_thoughts(
     last thought turned to the hearer, or the hearer's question put back when that thought
     answered it; a bare «Учителем.» fills the role the hearer's question asked. ``before`` are
     the speaker's own thoughts of an earlier turn, in the same view: «я люблю читать» … «а ты?».
+
+    ``guessed``: one who can bear a guess gets, where nothing sound was read, what the ties of the
+    line hold (``from_ties``). Who counts or answers by what was read must know when it was not.
     """
+    guessed = named.pop("guessed", False)
     if _TRIES.get() is not None:
         return _read_freely(text, **named)
     if isinstance(text, str):
@@ -797,7 +801,10 @@ def read_thoughts(
         found = _as_two(said, found, **named) or found
         found = _piece_by_piece(said, found, **named) or found
         found = _with_the_lost(said, found, **named)
-        return tuple(of_a_kind(t, said) for t in found)
+        if guessed:
+            found = (*found, *_from_ties(said, found, **named))
+        line = said.text if isinstance(said, StructuredUtterance) else said
+        return tuple(of_a_kind(t, line) for t in found)
     finally:
         _TRIES.reset(token)
 
@@ -807,6 +814,11 @@ def _marked_or_not(text, **named) -> tuple:
     put = _as_if_marked(text, **named)
     for said in dict.fromkeys((put, text)) if put else (text,):
         found = one_told_of(_in_time(said, **named), said, named.get("before") or ())
+        shaped = _by_shape(said, **named)
+        if shaped and (not found or voices_head(said)):
+            told = {(t.predicate.lemma, t.dependencies) for t in shaped}
+            return said, (*shaped, *(t for t in found if t.predicate.lemma not in {
+                one for one, _ in told}))
         past = _with_brackets_aside(said, **named)
         if past and found and {t.predicate.lemma for t in past} - {
                 t.predicate.lemma for t in found}:
@@ -817,6 +829,51 @@ def _marked_or_not(text, **named) -> tuple:
                 said, **named):
             return said, found
     return text, ()
+
+
+def _from_ties(text, found, **named) -> tuple[ClauseThought, ...]:
+    """What the ties of the line hold, where nothing was read or all that was read is doubted:
+    understood so far, and told as no fact."""
+    from debilgi.config import thought_from_ties_enabled
+
+    if not isinstance(text, str) or named.get("freely") is False or _SHAPING.get() or _LOST.get() or (
+            not thought_from_ties_enabled()):
+        return ()
+    from debilgi.language import from_ties
+    from debilgi.language.soundness import sound
+
+    if found and (any(t.clause_kind in {"question", "command"} for t in found)
+                  or sound(found, text)):
+        return ()
+    thoughts = tuple(replace(t, clause_kind="content") for t in from_ties.made(text))
+    return tuple(map(turned_thought, thoughts)) if named.get(
+        "perspective", "user") == "user" else thoughts
+
+
+def voices_head(text) -> bool:
+    from debilgi.language import voices
+
+    return isinstance(text, str) and voices.head(text.strip()) is not None
+
+
+_SHAPING = ContextVar("reads the plain lines of a shape", default=False)
+
+
+def _by_shape(text, **named) -> tuple[ClauseThought, ...]:
+    """What the shape of the line tells with no doing named (``by_shape``)."""
+    from debilgi.config import thought_shape_enabled
+
+    if not isinstance(text, str) or named.get("freely") is False or _SHAPING.get() or (
+            not thought_shape_enabled()) or text.rstrip().endswith("?"):
+        return ()
+    from debilgi.language import by_shape
+
+    token = _SHAPING.set(True)
+    try:
+        return by_shape.told(text, lambda line: read_thoughts(
+            line, perspective=named.get("perspective", "user")))
+    finally:
+        _SHAPING.reset(token)
 
 
 _NUMBERED = re.compile(r"(?<=[^\W\d_]) (\d{1,4})(?= ([^\W\d_]+))")

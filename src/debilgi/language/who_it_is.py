@@ -13,7 +13,7 @@ import json
 import math
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -159,12 +159,23 @@ class Text:
         for at in range(len(self.words) - 1):
             a, b = self.words[at], self.words[at + 1]
             if a.mark == b.mark == "w" and a.line == b.line and b.text[0].isupper():
-                same = next(((p, q) for p in self.looks[at].things for q in self.looks[
-                    at + 1].things if p.kind == q.kind != "plural" and p.case == q.case), None)
+                agree = [(p, q) for p in self.looks[at].things for q in self.looks[
+                    at + 1].things if p.kind == q.kind != "plural" and p.case == q.case]
+                if not agree:
+                    # («врач Ирина Орлова»: what she is called by her work has a kind of its own)
+                    agree = [(replace(p, kind=q.kind), q) for p in self.looks[at].things
+                             for q in self.looks[at + 1].things if p.alive and p.case == q.case
+                             and "plural" not in {p.kind, q.kind} and q.alive]
+                same = agree[0] if agree else None
                 if same and (a.text[0].isupper() or same[0].alive):
                     one, other = self.name(same[0].lemma), self.name(same[1].lemma)
                     if one != other:
                         self._up[one] = other
+                    # («Павла Тихонова»: beside him «Тихонова» is no woman)
+                    self.looks[at] = replace(self.looks[at], things=tuple(
+                        dict.fromkeys(p for p, _ in agree)))
+                    self.looks[at + 1] = replace(self.looks[at + 1], things=tuple(
+                        dict.fromkeys(q for _, q in agree)))
 
     def doing_of(self, at: int) -> int | None:
         """The doing the word at this place hangs on, as the learnt ties of its line hold it: they
@@ -291,8 +302,9 @@ def shares(text: Text, at: int, those: list[One], worth: Mapping[str, float]) ->
 
 
 @lru_cache(maxsize=256)
-def meant(text: str) -> tuple[Meant, ...]:
-    """Each word of the text that stands for someone, with the one meant."""
+def meant(text: str, other_from: int | None = None) -> tuple[Meant, ...]:
+    """Each word of the text that stands for someone, with the one meant; from ``other_from`` on
+    the second likely one is taken instead."""
     known = book()
     if known is None:
         return ()
@@ -309,6 +321,11 @@ def meant(text: str) -> tuple[Meant, ...]:
             continue
         likely = shares(here, at, those, worth)
         best = max(range(len(those)), key=likely.__getitem__)
+        if other_from is not None and here.words[at].start >= other_from:
+            rest = [i for i, one in enumerate(those) if one.lemma != those[best].lemma]
+            if not rest:
+                continue
+            best = max(rest, key=likely.__getitem__)
         held[at] = who = those[best].lemma
         places = names.get(who, [those[best].at])
         named = places[max(0, bisect.bisect_left(places, at) - 1)]
@@ -321,10 +338,9 @@ def meant(text: str) -> tuple[Meant, ...]:
 def with_the_names(text: str, least: float = 0.0) -> list[tuple[str, str, tuple[Meant, ...]]]:
     """Each sentence that has «он» in it, the same with the name in its place («Там он женился» →
     «Там Иванов женился»), and those put there. Whose it is («его сестра») is left as it is said."""
-    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
-    from debilgi.language.unread_parts import sentences_of
+    from debilgi.language.unread_parts import sentences_of, set_right
 
-    told, start = [], 0
+    told, start, text = [], 0, set_right(text)
     for line in sentences_of(text):
         begin = text.find(line, start)
         if begin < 0:
@@ -332,15 +348,9 @@ def with_the_names(text: str, least: float = 0.0) -> list[tuple[str, str, tuple[
         start = begin + len(line)
         put, said = [], line
         for one in reversed([m for m in meant(text) if begin <= m.start < start]):
-            kind, case = STANDS[one.word.casefold()]
             if one.trust < least or one.whose:
                 continue
-            name = text[slice(*one.named)]
-            as_one = {"number": "plural"} if kind == "plural" else {
-                "number": "singular", "gender": kind}  # («Сорокина» of a man is «Сорокин»)
-            form = DEFAULT_MORPHOLOGY.inflect(
-                name, case=case, **as_one) or DEFAULT_MORPHOLOGY.inflect(
-                name, case=case, number=as_one["number"])
+            name, form = text[slice(*one.named)], _in_place(text, one)
             if form is None:
                 continue
             form = form.capitalize() if name[0].isupper() or one.start == begin else form
@@ -349,6 +359,44 @@ def with_the_names(text: str, least: float = 0.0) -> list[tuple[str, str, tuple[
         if put:
             told.append((line, said, tuple(reversed(put))))
     return told
+
+
+def _in_place(text: str, one: Meant) -> str | None:
+    """The name of the one meant, in the form its «он» stands in («их кости» → «пингвинов»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+
+    kind, case = STANDS[one.word.casefold()]
+    name = text[slice(*one.named)]
+    as_one = {"number": "plural"} if kind == "plural" else {
+        "number": "singular", "gender": kind}  # («Сорокина» of a man is «Сорокин»)
+    case = "genitive" if one.whose else case
+    return DEFAULT_MORPHOLOGY.inflect(name, case=case, **as_one) or DEFAULT_MORPHOLOGY.inflect(
+        name, case=case, number=as_one["number"])
+
+
+def asked_of(question: str, before: Sequence[str], *, other: bool = False) -> str:
+    """The question with a name for each «он» in it, by what was spoken of last («На что похожи
+    их кости?» → «… пингвинов кости?»)."""
+    from debilgi.language.morphology import DEFAULT_MORPHOLOGY
+    from debilgi.language.unread_parts import sentences_of
+
+    if not any(word.casefold() in STANDS for word in _WORD.findall(question)):
+        return question
+    last = [line for text in before[-_BACK - 1:] for line in sentences_of(text) if line][-_BACK:]
+    talk = " ".join(line if line[-1:] in ".!?…" else line + "." for line in last)
+    text, start = f"{talk} {question}", len(talk) + 1
+    said = question
+    for one in reversed([m for m in meant(text, start if other else None) if m.start >= start]):
+        kind = STANDS[one.word.casefold()][0]
+        if any(form.kind == kind for word in _WORD.findall(text[start:one.start])
+               for form in look(word.casefold()).things):
+            continue  # («учеников старого мастера и его сына»: it is of the question itself)
+        if one.named[0] < start and (name := _in_place(text, one)) is not None:
+            named = DEFAULT_MORPHOLOGY.parse_word(text[slice(*one.named)].casefold())
+            if named and named[0].part_of_speech != "proper_noun":
+                name = name.lower()
+            said = said[:one.start - start] + name + said[one.end - start:]
+    return said
 
 
 def with_names(lines: Sequence[str], texts: Sequence[str], least: float = 0.0) -> list[str]:
@@ -366,5 +414,5 @@ def with_names(lines: Sequence[str], texts: Sequence[str], least: float = 0.0) -
     return told
 
 
-__all__ = ["STANDS", "Meant", "One", "Text", "book", "meant", "shares", "with_names",
+__all__ = ["STANDS", "Meant", "One", "Text", "asked_of", "book", "meant", "shares", "with_names",
            "with_the_names"]

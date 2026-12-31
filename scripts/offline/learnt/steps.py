@@ -388,12 +388,43 @@ def learn_mine(tasks, learn, asked, book: Learnt) -> None:
     random.Random(1).shuffle(asked)
     lessons += [(steps.mine_signs(one["context"][:1200], one["question"]), 0)
                 for one in [*asked[:6000], *many]]
+    # (tasks are short: of texts he is shown short pieces with numbers too, else «short» is a task)
+    lessons += [(steps.mine_signs(piece, one["question"]), 0) for one in [*asked[:12000], *many]
+                for piece in pieces(one["context"], one["question"])]
     order = random.Random(1)
     for _ in range(3):
         order.shuffle(lessons)
         for f, mine in lessons:
             found = book.book.mine[f].sum() * len(f) ** -0.5
             book.move("mine", f, (1 / (1 + math.exp(-found)) - mine) * len(f) ** -0.5)
+
+
+def draw_the_line(tasks, check, asked, book: steps.Book) -> None:
+    """Where between them the line goes: fewest tasks lost and short texts taken, on those that
+    were not learnt from."""
+    def worth(told, question):
+        return float(book.mine[steps.mine_signs(told, question)].sum())
+
+    ours = np.array([worth(*halves(tasks[i]["question"])) for i in check])
+    not_ours = np.array([worth(piece, one["question"]) for one in asked[-6000:]
+                         for piece in pieces(one["context"], one["question"])])
+    # (a sum comes out right half as often as a piece is found, so a text lost costs twice as much)
+    line = max(np.arange(-8, 8.5, .5),
+               key=lambda at: (ours > at).mean() - 2 * (not_ours > at).mean())
+    book.mine[steps.ids(["G0"])] -= line
+    print("a task known", round((ours > line).mean(), 3), "a short text taken for one",
+          round((not_ours > line).mean(), 3), flush=True)
+
+
+def pieces(text: str, question: str) -> list[str]:
+    """A few lines of the text with two numbers or more in them, as short as a task is."""
+    lines = [one for one in re.split(r"(?<=[.!?])\s+|\n+", text) if one]
+    chance, found = random.Random(question), []
+    for at in chance.sample(range(len(lines)), min(len(lines), 6)):
+        piece = " ".join(lines[at:at + chance.randint(1, 4)])
+        if len(re.findall(r"\d+", piece)) >= 2:
+            found.append(piece)
+    return found[:1]
 
 
 def halves(task: str) -> tuple[str, str]:
@@ -490,6 +521,7 @@ def main() -> None:
         if one.get("question")]
     if asked:
         learn_mine(tasks, learn, asked, book)
+        draw_the_line(tasks, check, asked, book.book)
     # how often he is right, by how sure he is: counted where he was not taught, and never falling
     book.book.trust[:] = (np.arange(BINS) + 0.5) / BINS
     found = marks(check, read, tasks, book.book, "check")

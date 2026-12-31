@@ -93,6 +93,8 @@ from debilgi.social.models import RelationState, SocialReaction
 from debilgi.social.repository import SocialReactionRepository
 
 _A_FORMULA = 300  # letters: what is longer is no one formula
+_A_TEXT = 150  # letters: what is longer, and of more than one line, is told to be asked about
+_ENDS = re.compile(r"[.!…](?=\s|$)")
 _SIGNS_OF_ONE = re.compile(r"[=√∫^+*/×·<>≤≥'→∞]")
 _WHITESPACE_RE = re.compile("\\s+")
 _failure_logger = logging.getLogger("debilgi.reply_failures")
@@ -609,7 +611,11 @@ class SafeMentionReplyService:
                 ) is not None:
             # (nothing took it for a question, or no one had a word to it, but it was told of)
             reply = self._reading_notice(event, said, source="board")
-        return await self._from_the_encyclopedia(event, reply) or reply
+        reply = await self._from_the_encyclopedia(event, reply) or reply
+        if reply is None and (kept := self._told_to_keep(event, thought_over=True)) is not None:
+            # (silence after a whole text looks as if it was not heard)
+            return self._reading_notice(event, kept)
+        return reply
 
     async def _from_the_encyclopedia(
         self, event: Event, reply: PreparedReply | None
@@ -673,11 +679,24 @@ class SafeMentionReplyService:
                     else "Не получилось прочитать сообщение.")
             if (said := self._by_signs(event)) is not None:
                 return self._reading_notice(event, said, source="by_signs")
-            return self._reading_notice(event, await self._from_the_board(event) or text)
+            return self._reading_notice(
+                event, await self._from_the_board(event) or self._told_to_keep(event) or text)
         finally:
             if completion is not None:
                 completion.close()
             _REPLY_COMPLETION.reset(completion_token)
+
+    def _told_to_keep(self, event: Event, *, thought_over: bool = False) -> str | None:
+        """A long text he had no time to think through is no failure: it is kept as it was told,
+        and is read when it is asked about."""
+        from debilgi.config import thought_board_enabled
+
+        told = str(event.payload.get("content") or "").strip()
+        if not (thought_board_enabled() and self._proposition_memory) or told.endswith("?") or (
+                len(_ENDS.findall(told)) < 2 or len(told) < _A_TEXT):
+            return None
+        return ("Запомнил" if thought_over else "Весь сразу не осмыслил, но запомнил"
+                ) + ". Спрашивай по тексту."
 
     def _by_signs(self, event: Event) -> str | None:
         """A formula is no sentence: where the reading of words gave it up, its signs still say
@@ -706,7 +725,7 @@ class SafeMentionReplyService:
         was enough, but no one answered; people ask with no «?» too, and then a mere guess is not
         said, for it may be no question. Nor is it in place of asking who «он» is (``asks_back``)."""
         from debilgi.config import thought_board_enabled, thought_loose_enabled
-        from debilgi.language import learnt_reader, thought_board
+        from debilgi.language import learnt_reader, own_task, thought_board
 
         asked = str(event.payload.get("content") or "")
         if event.payload.get("bot_mentioned") is not True or not (thought_board_enabled() and thought_loose_enabled() and self._proposition_memory
@@ -714,19 +733,27 @@ class SafeMentionReplyService:
                 reading_budget.allowance(asked) < reading_budget.WINDOW):
             return None
         asked = re.sub(r"<[@#:a][^>]*>", " ", asked).strip()
+        sets_a_task = False
         least = thought_board.MAYBE if asks_back else thought_board.GUESS
         if not asked.endswith("?"):
             book = learnt_reader.book() if unanswered else None
-            if book is None or not book.asks_unmarked(asked):
+            if book is None:
                 return None
-            least = thought_board.MAYBE
+            if not book.asks_unmarked(asked):
+                sets_a_task = True  # («найди вес»: it is seen below, by what was told)
+            else:
+                least = thought_board.MAYBE
         try:
             with reading_budget.reading(reading_budget.Budget(
                     reading_budget.monotonic() + thought_board.LATE)):
                 told = await self._proposition_memory.own_lines(event, about=asked)
-                found = thought_board.look(asked, (
-                    *await self._proposition_memory.told_long_ago(event, asked),
-                    *(text for _, text in told)), alone=unanswered)
+                texts = (*await self._proposition_memory.told_long_ago(event, asked),
+                         *(text for _, text in told))
+                if sets_a_task:
+                    if not (own_task.turned_down(asked, texts) or own_task.set_by(asked, texts)):
+                        return None
+                    least = thought_board.GUESS
+                found = thought_board.look(asked, texts, alone=unanswered)
         except reading_budget.Unread:
             return None
         if found is None or found.trust >= least:

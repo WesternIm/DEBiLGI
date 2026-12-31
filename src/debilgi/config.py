@@ -570,6 +570,21 @@ def thought_lost_doings_enabled() -> bool:
         "DEBILGI_THOUGHT_LOST_DOINGS", "").strip().lower() in _ON
 
 
+def thought_shape_enabled() -> bool:
+    """``DEBILGI_THOUGHT_SHAPE``: what a line tells by its shape alone («Имя (1863, Тверь — 1944,
+    Париж) — художник, гравёр») is told in thoughts too (``language/by_shape.py``). Off: as
+    before."""
+    return thought_loose_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_SHAPE", "").strip().lower() in _ON
+
+
+def thought_from_ties_enabled() -> bool:
+    """``DEBILGI_THOUGHT_FROM_TIES``: a line that nobody read gives the thought its ties hold
+    (``language/from_ties.py``), marked as less sure. Off: such a line gives none."""
+    return thought_loose_enabled() and os.environ.get(
+        "DEBILGI_THOUGHT_FROM_TIES", "").strip().lower() in _ON
+
+
 def thought_network_enabled() -> bool:
     """``DEBILGI_THOUGHT_NETWORK``: those who know little by themselves (what sort a name is, which
     words stand near, what is done with what, who «он» is) speak of each piece too, and are heard
@@ -764,14 +779,18 @@ THOUGHT_FLAGS = (
 )
 # still being tried: ``DEBILGI_THOUGHT=all`` leaves these off, each is turned on by its own name
 THOUGHT_EXPERIMENTS = (
-    "BOARD", "EVENT_HOLE", "LOST_DOINGS", "NETWORK", "STEPS", "TURN_SCOPE", "WHO_IT_IS",
+    "BOARD", "EVENT_HOLE", "FROM_TIES", "LOST_DOINGS", "NETWORK", "SHAPE", "STEPS", "TURN_SCOPE", "WHO_IT_IS",
 )
+# of these, the ones measured to pay on texts nobody taught: ``DEBILGI_THOUGHT=whole`` is all with them
+THOUGHT_MEASURED = ("BOARD", "FROM_TIES", "LOST_DOINGS", "NETWORK", "SHAPE", "STEPS", "WHO_IT_IS")
 # a flag → the flags it does nothing without
 THOUGHT_NEEDS = {
     "STEPS": ("LANGUAGE", "BOARD"),
     "WHO_IT_IS": ("LANGUAGE", "BOARD"),
     "NETWORK": ("LANGUAGE", "BOARD"),
     "LOST_DOINGS": ("LANGUAGE", "LOOSE"),
+    "SHAPE": ("LANGUAGE", "LOOSE"),
+    "FROM_TIES": ("LANGUAGE", "LOOSE"),
     "ANSWER": ("LANGUAGE", "INFERENCE"),
     "APART": ("LANGUAGE", "PARTS", "HEARD"),
     "APPLY": ("LANGUAGE", "INFERENCE"),
@@ -811,11 +830,14 @@ _ON = frozenset({"1", "true", "yes", "on"})
 
 def apply_thought_profile() -> None:
     """``DEBILGI_THOUGHT=all`` turns every flag of thought on; one set by hand stays as it was
-    set, so a single part can still be turned off beside it (``DEBILGI_THOUGHT_WEIGHT=0``)."""
-    if os.environ.get("DEBILGI_THOUGHT", "").strip().lower() != "all":
+    set, so a single part can still be turned off beside it (``DEBILGI_THOUGHT_WEIGHT=0``).
+    ``whole`` turns on the measured experiments too."""
+    asked = os.environ.get("DEBILGI_THOUGHT", "").strip().lower()
+    if asked not in {"all", "whole"}:
         return
+    more = THOUGHT_MEASURED if asked == "whole" else ()
     for name in ("DEBILGI_THINKING", "DEBILGI_THINKING_GENERALIZE", "DEBILGI_TEMPORAL_COORDINATE",
-                 *(f"DEBILGI_THOUGHT_{flag}" for flag in THOUGHT_FLAGS)):
+                 *(f"DEBILGI_THOUGHT_{flag}" for flag in (*THOUGHT_FLAGS, *more))):
         os.environ.setdefault(name, "1")
 
 

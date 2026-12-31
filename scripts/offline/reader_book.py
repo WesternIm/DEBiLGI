@@ -65,18 +65,18 @@ def teach(some):
                   and told[k].says(n)}
         if answer:
             seen.append((lr.seen(question), told, k, answer))
+    asks = lr.asking([one[0] for one in seen], list({
+        line.text: line for one in seen for line in one[1]}.values()))
     readers = {}
     for eyes in lr.EYES:
-        taught = lr.Taught(eyes)
+        taught = lr.Taught(eyes, asks)
         for _ in range(TIMES):
             for question, told, k, answer in seen:
                 taught.see(question, told, {(k, n) for n in answer})
         readers[eyes] = taught.done(least=0.002)
-    asks = lr.asking([one[0] for one in seen], list({
-        line.text: line for one in seen for line in one[1]}.values()))
     pieces = [(question, told[k], answer) for question, told, k, answer in seen]
     return lr.Book(readers, lr.taught_edge(pieces, asks), asks=asks,
-                   usual=lr.usual_length(pieces, asks))
+                   usual=lr.usual_length(pieces, asks), from_asks=True)
 
 
 @lru_cache(maxsize=None)

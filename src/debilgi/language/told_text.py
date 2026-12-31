@@ -56,7 +56,7 @@ def read(text: str, sentences=None) -> tuple[Told, ...]:
     for line in whole(sentences if sentences is not None else shelf.sentences(text)):
         said = _QUOTED.sub("", line)
         here = []
-        for thought in read_thoughts(line):
+        for thought in read_thoughts(line, guessed=True):
             subject = next((d for d in thought.dependencies if d.role == "subject"), None)
             if subject is None:
                 here.append(thought)

@@ -599,7 +599,8 @@ def _task(question: str, texts: tuple[str, ...]) -> tuple[Told, ...]:
     before = " ".join(one.text for i, one in enumerate(lines) if i != at)
     if len(numbers(lines, known.words)) < 2:
         # (the message only asks: what it is of was told last)
-        before = " ".join([*texts[-_TOLD_LAST:], before]).strip()
+        told = [text for text in texts if not text.rstrip().endswith("?")]
+        before = " ".join([*told[-_TOLD_LAST:], before]).strip()
         lines = sentences(f"{before} {lines[at].text}")
     if len(lines) > _MOST_LINES or len(numbers(lines, known.words)) < 2:
         return ()

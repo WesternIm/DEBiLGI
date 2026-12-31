@@ -189,7 +189,9 @@ def analyze_turn_form(
     has_predicate = any(t.part_of_speech == "verb" for t in tokens)
     from debilgi.config import own_word_enabled
 
-    before = {t.casefold().replace("ё", "е") for t in tokenize(previous_bot_text or "")}
+    # (a line of theirs shown back in quotes is not what he said himself)
+    his_own = re.sub(r"Ты написал «.*", " ", previous_bot_text or "", flags=re.S)
+    before = {t.casefold().replace("ё", "е") for t in tokenize(his_own)}
     # («Что такое тень?» after «Я не знаю, что такое соль»: it names a thing not spoken of yet)
     of_its_own = own_word_enabled() and any(
         t.part_of_speech == "noun" and t.surface.casefold().replace("ё", "е") not in before

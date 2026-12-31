@@ -164,12 +164,14 @@ async def seed(path: Path, jsonl: Path, limit: int) -> dict:
 class LocalTransport:
     """A local send: the receipt proves only simulated delivery, never Discord delivery."""
 
+    FIRST = 2_900_000_000_000_000_000
+
     def __init__(self):
         self.count = 0
 
     async def send(self, event, reply):
         self.count += 1
-        return SimpleNamespace(id=2_900_000_000_000_000_000 + self.count,
+        return SimpleNamespace(id=self.FIRST + self.count,
                                created_at=event.utc_timestamp + timedelta(seconds=1))
 
 
@@ -361,11 +363,25 @@ class OfflineChat:
 
         _, self.database, _, self.bot = build(str(self.path))
         await self.database.initialize()
+        await self._go_on()
         await self.bot.pipeline.start()
         self.workflow = ReplyWorkflow(SimpleNamespace(user=SimpleNamespace(id=BOT_ID)),
                                       self.bot.pipeline, self.bot.reply_service,
                                       self.bot.context_gate, self.bot.response_traces)
         return self
+
+    async def _go_on(self):
+        """A talk begun before goes on: no number is given twice, and no word is said earlier than
+        the last one was (said so close together, a talk runs ahead of the clock on the wall)."""
+        last = await self.database.fetchone(
+            "SELECT MAX(message_id) id, MAX(observed_at) at FROM language_discourse_turns "
+            "WHERE guild_id=? AND channel_id=? AND message_id BETWEEN ? AND ?",
+            (GUILD, CHANNEL, self.message_id, LocalTransport.FIRST))
+        if last is None or last["id"] is None:
+            return
+        self.transport.count = last["id"] - self.message_id
+        self.message_id = last["id"]
+        self.clock = max(self.clock, datetime.fromisoformat(last["at"]))
 
     async def __aexit__(self, *exc):
         await self.bot.pipeline.stop()
@@ -422,6 +438,29 @@ class OfflineChat:
         return True
 
 
+def _more_waits(seconds: float = .15) -> bool:
+    """Whether the next line is already there: a text put in whole comes line by line at once."""
+    if not sys.stdin.isatty():
+        return False
+    if os.name == "nt":
+        import msvcrt
+        from time import sleep
+
+        sleep(seconds)
+        return bool(msvcrt.kbhit())
+    import select
+
+    return bool(select.select([sys.stdin], [], [], seconds)[0])
+
+
+def _said() -> str:
+    """What was said: one line, or the whole text put in at once."""
+    lines = [input("> ")]
+    while _more_waits():
+        lines.append(input())
+    return "\n".join(lines)
+
+
 async def chat(path: Path, *, in_place: bool, person: int, visual_research_mode: str = "default",
                structure_partition: str = "global", relative_engine: str = "original") -> None:
     from scripts.offline import console_files
@@ -438,7 +477,7 @@ async def chat(path: Path, *, in_place: bool, person: int, visual_research_mode:
                               structure_partition=structure_partition,relative_engine=relative_engine) as session:
         loop = asyncio.get_running_loop()
         while True:
-            line = await loop.run_in_executor(None, lambda: input("> "))
+            line = await loop.run_in_executor(None, _said)
             line = line.strip()
             if not line:
                 continue
@@ -483,6 +522,8 @@ def main() -> None:
     talking.add_argument("--in-place", action="store_true",
                          help="write into this database instead of a fresh copy")
     talking.add_argument("--person", type=int, default=0)
+    talking.add_argument("--whole", action="store_true",
+                         help="with the measured experiments of thought too")
     from scripts.offline.console_files import VISUAL_RESEARCH_MODES
     talking.add_argument("--visual-research-mode", choices=VISUAL_RESEARCH_MODES, default="default",
                          help="offline experiment: default=scalar video, structural still; explicit scalar, structure, motion, square, moving_square, forward_square, fill_square, stable_fill, color_square, boundary_choice, adaptive_overview or continuing_overview")
@@ -508,7 +549,7 @@ def main() -> None:
             parser.error(str(exc))
         return
     if args.command in {"chat", "tasks"}:
-        os.environ.setdefault("DEBILGI_THOUGHT", "all")
+        os.environ.setdefault("DEBILGI_THOUGHT", "whole" if getattr(args, "whole", False) else "all")
     if args.command == "tasks":
         from scripts.offline.batch_tasks import run
 
